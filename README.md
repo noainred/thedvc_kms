@@ -59,6 +59,25 @@ go build -o kmsd ./cmd/kmsd
 go test -race ./...
 ```
 
+### 자동 검사
+
+푸시와 풀 리퀘스트마다 `.github/workflows/ci.yml`이 아래를 돌립니다. 액션은 커밋 해시로, 도구는 버전으로 고정했고 읽기 전용 토큰만 씁니다.
+
+| 검사 | 내용 |
+| --- | --- |
+| 형식 · vet · 테스트 | `gofmt`, `go vet`, `go test -race`, `go mod tidy -diff`, `go mod verify` |
+| 정적 분석 | staticcheck |
+| 알려진 취약점 | govulncheck. 아무도 푸시하지 않아도 매주 월요일에 한 번 돕니다 |
+| 퍼즈 테스트 | 밖에서 들어오는 데이터를 읽는 곳 11군데를 30초씩: 릴리스 버전 · 목록 · 서명 파일 · 압축 파일, 암호문, 키 조각, 감사 로그 |
+
+퍼즈 테스트를 직접 더 오래 돌리려면:
+
+```bash
+scripts/fuzz.sh 5m
+```
+
+실패하는 입력이 나오면 Go가 그 패키지의 `testdata/fuzz/` 아래에 적어 둡니다. 고친 코드와 함께 저장소에 넣습니다.
+
 ### 띄워 보기
 
 설정 파일에는 리전과 저장 위치가 꼭 있어야 합니다. `listen`을 적지 않으면 네트워크로는 열지 않고 로컬 관리 소켓만 엽니다. 전체 항목은 `configs/kmsd.example.json`에 있습니다.

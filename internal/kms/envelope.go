@@ -62,8 +62,13 @@ func parseEnvelope(s string) (*envelope, error) {
 	if !ok {
 		return nil, ErrDecrypt
 	}
-	buf, err := base64.RawURLEncoding.DecodeString(rest)
+	buf, err := base64.RawURLEncoding.Strict().DecodeString(rest)
 	if err != nil || len(buf) < headerLen+tagSize {
+		return nil, ErrDecrypt
+	}
+	// One value has one spelling. The decoder skips line breaks, so compare
+	// with what encoding the bytes gives.
+	if base64.RawURLEncoding.EncodeToString(buf) != rest {
 		return nil, ErrDecrypt
 	}
 	e := &envelope{version: int(binary.BigEndian.Uint32(buf))}

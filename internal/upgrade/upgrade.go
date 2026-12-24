@@ -199,7 +199,7 @@ func writeAtomic(file string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("upgrade: %w", err)
 	}
-	if _, err := f.Write(data); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {

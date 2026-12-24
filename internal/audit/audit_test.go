@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func openLog(t *testing.T) (*Log, string) {
+func openLog(t testing.TB) (*Log, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "audit.log")
 	l, err := Open(path)
@@ -22,7 +22,7 @@ func openLog(t *testing.T) (*Log, string) {
 	return l, path
 }
 
-func add(t *testing.T, l *Log, action string) Entry {
+func add(t testing.TB, l *Log, action string) Entry {
 	t.Helper()
 	e, err := l.Append(Event{Actor: "tester", Action: action, Target: "t", Outcome: OutcomeOK, Detail: map[string]string{"b": "2", "a": "1"}})
 	if err != nil {
@@ -31,7 +31,7 @@ func add(t *testing.T, l *Log, action string) Entry {
 	return e
 }
 
-func signer(t *testing.T, version int) (Signer, ed25519.PublicKey) {
+func signer(t testing.TB, version int) (Signer, ed25519.PublicKey) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

@@ -421,3 +421,25 @@ func TestCheckChangesNothing(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A write that fails must not replace the file: the state on disk stays the
+// one that was there. /dev/full refuses every write with "no space left".
+func TestWriteAtomicKeepsTheOldFileWhenTheWriteFails(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("no /dev/full on this system")
+	}
+	file := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(file, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/full", file+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(file, []byte("new\n")); err == nil {
+		t.Fatal("a write that failed was reported as done")
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "old\n" {
+		t.Fatalf("the file is now %q, %v", got, err)
+	}
+}
