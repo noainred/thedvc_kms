@@ -16,7 +16,7 @@ a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
 .t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
 </style>
 </helmet>
-<div style="min-height: 880px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center">
+<div style="min-height: 900px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center">
 <main style="width: 100%; max-width: 420px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
 <div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">장비 접속 · 9443</span></span></div>
 <sc-if value="{{ a }}" hint-placeholder-val="{{ true }}"><div><h1 style="margin: 0; font-size: 24px; font-weight: 700">로그인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.</p></div>
@@ -29,11 +29,11 @@ a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
 <div style="display: flex; flex-direction: column; gap: 6px"><label for="ec" style="font-size: 13px; font-weight: 500">이메일 인증번호 6자리</label><input id="ec" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">계정 주소로 보냈습니다 · 5분 동안 유효</span></div>
 <a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
 <div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
-<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 모든 관리자에게 알립니다. 5분, 5번, 15분은 가정한 값입니다.</p></sc-if>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드는 메일을 받을 수 없을 때 이메일 인증번호를 대신합니다. 5분, 5번, 15분은 가정한 값입니다.</p></sc-if>
 </main>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":880}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":900}}'>
 class Component extends DCLogic {
 state = { step: 0 };
 renderVals() {
