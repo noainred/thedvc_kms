@@ -387,7 +387,7 @@ func TestSignupToFirstLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := r.d.LoginFinish(portal, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP)
+	id, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestSignupToFirstLogin(t *testing.T) {
 		t.Fatal("the first login did not make the account active")
 	}
 	// A ticket is good for one login.
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), "123456", "", hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "123456", "", hanIP)
 	want(t, err, ErrCode)
 }
 
@@ -694,7 +694,7 @@ func TestLoginRefusals(t *testing.T) {
 			t.Fatalf("%s: the first step told: %v", name, err)
 		}
 		r.noMail(MailLoginCode, han)
-		_, err = r.d.LoginFinish(portal, tk, r.otp(han), "123456", "", source)
+		_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "123456", "", source)
 		want(t, err, ErrCode)
 		if source != "" {
 			want(t, r.d.LoginResend(portal, tk, source), nil)
@@ -724,43 +724,43 @@ func TestLoginRefusals(t *testing.T) {
 	// One half right is not enough, whichever half it is, and the answer
 	// is the same.
 	tk, code := login()
-	_, err1 := r.d.LoginFinish(portal, tk, r.otp(han), other(code), "", hanIP)
+	_, err1 := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), other(code), "", hanIP)
 	r.tick(otpPeriod * time.Second)
-	_, err2 := r.d.LoginFinish(portal, tk, other(hotp(r.seeds[han], uint64(otpStep(r.clock)))), code, "", hanIP)
+	_, err2 := r.d.LoginFinish(portal, DoorConsole, tk, other(hotp(r.seeds[han], uint64(otpStep(r.clock)))), code, "", hanIP)
 	if err1 != ErrCode || err2 != ErrCode {
 		t.Fatalf("got %v and %v", err1, err2)
 	}
-	_, err := r.d.LoginFinish(portal, tk, r.otp(han), code, "ABCDE-FGHJK", hanIP)
+	_, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), code, "ABCDE-FGHJK", hanIP)
 	want(t, err, ErrInvalid)
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), "", "", hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "", "", hanIP)
 	want(t, err, ErrInvalid)
 	// The ticket survives wrong tries; the right pair still gets in.
-	if _, err := r.d.LoginFinish(portal, tk, r.otp(han), code, "", hanIP); err != nil {
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), code, "", hanIP); err != nil {
 		t.Fatal(err)
 	}
 
 	// An OTP that logged in does not log in again.
 	tk, code = login()
 	otp := r.otp(han)
-	if _, err := r.d.LoginFinish(portal, tk, otp, code, "", hanIP); err != nil {
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, otp, code, "", hanIP); err != nil {
 		t.Fatal(err)
 	}
 	tk, code = login()
-	_, err = r.d.LoginFinish(portal, tk, otp, code, "", hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, otp, code, "", hanIP)
 	want(t, err, ErrCode)
 
 	// A mail code is good for five minutes; a new one can be asked for
 	// twice.
 	tk, code = login()
 	r.tick(LoginCodeTTL)
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), code, "", hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), code, "", hanIP)
 	want(t, err, ErrCode)
 	tk, _ = login()
 	want(t, r.d.LoginResend(portal, tk, hanIP), nil)
 	code = r.mail(MailLoginCode, han).Code
 	want(t, r.d.LoginResend(portal, tk, hanIP), nil)
 	want(t, r.d.LoginResend(portal, tk, hanIP), ErrTooMany)
-	if _, err := r.d.LoginFinish(portal, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP); err != nil {
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP); err != nil {
 		t.Fatal(err)
 	}
 	_ = code
@@ -768,11 +768,11 @@ func TestLoginRefusals(t *testing.T) {
 	// A recovery code stands in for the mail code, once.
 	tk, _ = login()
 	rc := r.recovery[han][2]
-	if _, err := r.d.LoginFinish(portal, tk, r.otp(han), "", strings.ToLower(rc), hanIP); err != nil {
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "", strings.ToLower(rc), hanIP); err != nil {
 		t.Fatal(err)
 	}
 	tk, _ = login()
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), "", rc, hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "", rc, hanIP)
 	want(t, err, ErrCode)
 	for _, a := range mustAccounts(t, r) {
 		if a.Email == han && a.Recovery != RecoveryCodes-1 {
@@ -782,13 +782,13 @@ func TestLoginRefusals(t *testing.T) {
 	// The other five still work, each once.
 	for i, rc := range r.recovery[han] {
 		tk, _ = login()
-		_, err := r.d.LoginFinish(portal, tk, r.otp(han), "", rc, hanIP)
+		_, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "", rc, hanIP)
 		if (i == 2) != (err != nil) {
 			t.Fatalf("recovery code %d: %v", i, err)
 		}
 	}
 	tk, _ = login()
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), "", r.recovery[han][0], hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "", r.recovery[han][0], hanIP)
 	want(t, err, ErrCode)
 }
 
@@ -807,7 +807,7 @@ func TestDoors(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.noMail(MailLoginCode, han)
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), "123456", "", elsewhere)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "123456", "", elsewhere)
 	want(t, err, ErrCode)
 
 	tk, err = r.d.LoginStart(portal, DoorPortal, han, goodPassword, elsewhere)
@@ -816,10 +816,13 @@ func TestDoors(t *testing.T) {
 	}
 	code := r.mail(MailLoginCode, han).Code
 	// The second step has to come from where the first came from.
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), code, "", hanIP)
+	_, err = r.d.LoginFinish(portal, DoorPortal, tk, r.otp(han), code, "", hanIP)
 	want(t, err, ErrCode)
 	want(t, r.d.LoginResend(portal, tk, hanIP), ErrCode)
-	id, err := r.d.LoginFinish(portal, tk, r.otp(han), code, "", "::ffff:"+elsewhere)
+	// Nor does a ticket from the account pages open device access.
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), code, "", elsewhere)
+	want(t, err, ErrCode)
+	id, err := r.d.LoginFinish(portal, DoorPortal, tk, r.otp(han), code, "", "::ffff:"+elsewhere)
 	if err != nil || id.Door != DoorPortal || id.IP != hanIP {
 		t.Fatalf("portal login from elsewhere: %+v %v", id, err)
 	}
@@ -875,9 +878,9 @@ func TestEveryAnswerTakesTheSameSteps(t *testing.T) {
 	}
 
 	r.tick(time.Minute)
-	second := r.records(func() { r.d.LoginFinish(portal, real, "000000", "000000", "", hanIP) })
-	nothing := r.records(func() { r.d.LoginFinish(portal, decoy, "000000", "000000", "", hanIP) })
-	byRecovery := r.records(func() { r.d.LoginFinish(portal, real, "000000", "", "AAAAA-AAAAA", hanIP) })
+	second := r.records(func() { r.d.LoginFinish(portal, DoorConsole, real, "000000", "000000", "", hanIP) })
+	nothing := r.records(func() { r.d.LoginFinish(portal, DoorConsole, decoy, "000000", "000000", "", hanIP) })
+	byRecovery := r.records(func() { r.d.LoginFinish(portal, DoorConsole, real, "000000", "", "AAAAA-AAAAA", hanIP) })
 	same("a ticket and a decoy", second, nothing)
 	same("mail code and recovery code", second, byRecovery)
 
@@ -938,7 +941,7 @@ func TestFiveFailuresLockForFifteenMinutes(t *testing.T) {
 	r.noMail(MailLoginCode, han)
 	r.tick(LockFor)
 	tk, _ = r.d.LoginStart(portal, DoorConsole, han, goodPassword, hanIP)
-	if _, err := r.d.LoginFinish(portal, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP); err != nil {
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP); err != nil {
 		t.Fatalf("after the fifteen minutes: %v", err)
 	}
 
@@ -947,10 +950,10 @@ func TestFiveFailuresLockForFifteenMinutes(t *testing.T) {
 	tk, _ = r.d.LoginStart(portal, DoorConsole, han, goodPassword, hanIP)
 	code := r.mail(MailLoginCode, han).Code
 	for i := 0; i < LoginFailures; i++ {
-		_, err := r.d.LoginFinish(portal, tk, "00000x", code, "", hanIP)
+		_, err := r.d.LoginFinish(portal, DoorConsole, tk, "00000x", code, "", hanIP)
 		want(t, err, ErrCode)
 	}
-	_, err = r.d.LoginFinish(portal, tk, r.otp(han), code, "", hanIP)
+	_, err = r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), code, "", hanIP)
 	want(t, err, ErrCode)
 	id := "R-0001"
 	for i := 0; i < LoginFailures; i++ {
@@ -978,7 +981,7 @@ func TestLockShutsAnAccount(t *testing.T) {
 	r.mails = nil
 	tk, _ := r.d.LoginStart(portal, DoorConsole, han, goodPassword, hanIP)
 	r.noMail(MailLoginCode, han)
-	_, err := r.d.LoginFinish(portal, tk, r.otp(han), "123456", "", hanIP)
+	_, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), "123456", "", hanIP)
 	want(t, err, ErrCode)
 
 	// A locked approver approves nothing, and is no longer listed as one.
@@ -1025,7 +1028,7 @@ func TestNothingSecretIsStored(t *testing.T) {
 	tk, _ := r.d.LoginStart(portal, DoorConsole, han, goodPassword, hanIP)
 	lm := r.mail(MailLoginCode, han)
 	otp := r.otp(han)
-	if _, err := r.d.LoginFinish(portal, tk, otp, lm.Code, "", hanIP); err != nil {
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, otp, lm.Code, "", hanIP); err != nil {
 		t.Fatal(err)
 	}
 	secrets["login ticket"] = tk

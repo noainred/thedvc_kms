@@ -28,6 +28,8 @@ type fixture struct {
 	t     *testing.T
 	dir   string
 	core  *kms.Core
+	store *storage.Store
+	log   *audit.Log
 	srv   *Server
 	local *httptest.Server
 }
@@ -52,7 +54,7 @@ func newFixture(t *testing.T, clients []Client) *fixture {
 		t.Fatal(err)
 	}
 	srv.logf = t.Logf
-	f := &fixture{t: t, dir: dir, core: core, srv: srv, local: httptest.NewServer(srv.LocalHandler())}
+	f := &fixture{t: t, dir: dir, core: core, store: store, log: log, srv: srv, local: httptest.NewServer(srv.LocalHandler())}
 	t.Cleanup(func() {
 		f.local.Close()
 		log.Close()
@@ -140,19 +142,19 @@ func TestLocalAdminFlow(t *testing.T) {
 		Ciphertext string `json:"ciphertext"`
 	}
 	ctx := m{"user": "kim.storage"}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/encrypt", m{"plaintext": []byte("seed"), "context": ctx}, &enc); code != 200 {
+	if code := call(t, c, "POST", u+"/v1/keys/vault-cred-kr/encrypt", m{"plaintext": []byte("seed"), "context": ctx}, &enc); code != 200 {
 		t.Fatalf("encrypt: %d", code)
 	}
 	var dec struct {
 		Plaintext []byte `json:"plaintext"`
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/decrypt", m{"ciphertext": enc.Ciphertext, "context": ctx}, &dec); code != 200 || string(dec.Plaintext) != "seed" {
+	if code := call(t, c, "POST", u+"/v1/keys/vault-cred-kr/decrypt", m{"ciphertext": enc.Ciphertext, "context": ctx}, &dec); code != 200 || string(dec.Plaintext) != "seed" {
 		t.Fatalf("decrypt: %d %q", code, dec.Plaintext)
 	}
 	var errOut struct {
 		Error string `json:"error"`
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/decrypt", m{"ciphertext": enc.Ciphertext, "context": m{"user": "oh.san"}}, &errOut); code != 400 || errOut.Error != "decryption failed" {
+	if code := call(t, c, "POST", u+"/v1/keys/vault-cred-kr/decrypt", m{"ciphertext": enc.Ciphertext, "context": m{"user": "oh.san"}}, &errOut); code != 400 || errOut.Error != "decryption failed" {
 		t.Fatalf("decrypt with another context: %d %q", code, errOut.Error)
 	}
 
@@ -265,7 +267,7 @@ func TestLocalAdminFlow(t *testing.T) {
 	if code := call(t, c, "POST", u+"/v1/sys/seal", nil, &st); code != 200 || !st.Sealed {
 		t.Fatalf("seal: %d %+v", code, st)
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/encrypt", m{"plaintext": []byte("x")}, nil); code != 503 {
+	if code := call(t, c, "POST", u+"/v1/keys/vault-cred-kr/encrypt", m{"plaintext": []byte("x")}, nil); code != 503 {
 		t.Fatalf("encrypt while sealed: %d", code)
 	}
 
@@ -287,12 +289,12 @@ func TestBadRequests(t *testing.T) {
 		name, method, path, body string
 		want                     int
 	}{
-		{"not JSON", "POST", "/v1/keys/otp-seed/encrypt", "hello", 400},
-		{"unknown field", "POST", "/v1/keys/otp-seed/encrypt", `{"plaintext":"eA==","contxt":{}}`, 400},
-		{"two values", "POST", "/v1/keys/otp-seed/encrypt", `{"plaintext":"eA=="}{"plaintext":"eA=="}`, 400},
-		{"plaintext is not base64", "POST", "/v1/keys/otp-seed/encrypt", `{"plaintext":"***"}`, 400},
+		{"not JSON", "POST", "/v1/keys/vault-cred-kr/encrypt", "hello", 400},
+		{"unknown field", "POST", "/v1/keys/vault-cred-kr/encrypt", `{"plaintext":"eA==","contxt":{}}`, 400},
+		{"two values", "POST", "/v1/keys/vault-cred-kr/encrypt", `{"plaintext":"eA=="}{"plaintext":"eA=="}`, 400},
+		{"plaintext is not base64", "POST", "/v1/keys/vault-cred-kr/encrypt", `{"plaintext":"***"}`, 400},
 		{"share is not hex", "POST", "/v1/sys/unseal", `{"share":"zz"}`, 400},
-		{"too large", "POST", "/v1/keys/otp-seed/encrypt", `{"plaintext":"` + strings.Repeat("A", maxBody) + `"}`, 400},
+		{"too large", "POST", "/v1/keys/vault-cred-kr/encrypt", `{"plaintext":"` + strings.Repeat("A", maxBody) + `"}`, 400},
 		{"bad key name", "POST", "/v1/keys", `{"name":"Bad Name","type":"aes256-gcm"}`, 400},
 		{"wrong method", "DELETE", "/v1/keys/otp-seed", "", 405},
 		{"unknown path", "GET", "/v1/nothing", "", 404},
@@ -325,16 +327,16 @@ func TestClientListIsChecked(t *testing.T) {
 }
 
 func TestKeyPatterns(t *testing.T) {
-	gate := Client{Name: "gate-kr-01", Allow: []string{PermEncrypt}, Keys: []string{"vault-cred-*", "otp-seed"}}
+	gate := Client{Name: "gate-kr-01", Allow: []string{PermEncrypt}, Keys: []string{"vault-cred-*", "app-key"}}
 	for key, want := range map[string]bool{
-		"vault-cred-kr": true, "vault-cred-us": true, "vault-cred-": true, "otp-seed": true,
-		"vault-cred": false, "vault-kr": false, "otp-seed-2": false, "audit-sign": false, "xvault-cred-kr": false,
+		"vault-cred-kr": true, "vault-cred-us": true, "vault-cred-": true, "app-key": true,
+		"vault-cred": false, "vault-kr": false, "app-key-2": false, "audit-sign": false, "xvault-cred-kr": false, "otp-seed": false,
 	} {
 		if got := gate.allows(PermEncrypt, key); got != want {
-			t.Errorf("%q with vault-cred-* and otp-seed: %v, want %v", key, got, want)
+			t.Errorf("%q with vault-cred-* and app-key: %v, want %v", key, got, want)
 		}
 	}
-	if gate.allows(PermDecrypt, "otp-seed") {
+	if gate.allows(PermDecrypt, "app-key") {
 		t.Error("a permission that is not listed was allowed")
 	}
 	none := Client{Name: "monitor", Allow: []string{PermEncrypt}}
@@ -404,7 +406,7 @@ func (p *pki) issue(name string, server bool) tls.Certificate {
 
 func TestKeyAPINeedsACertificateAndAPolicy(t *testing.T) {
 	clients := []Client{
-		{Name: "gate-kr-01", Allow: []string{PermStatus, PermEncrypt, PermDecrypt, PermVaultRead}, Keys: []string{"otp-seed"}},
+		{Name: "gate-kr-01", Allow: []string{PermStatus, PermEncrypt, PermDecrypt, PermVaultRead}, Keys: []string{"vault-cred-kr"}},
 		{Name: "monitor", Allow: []string{PermStatus}},
 	}
 	f := newFixture(t, clients)
@@ -453,7 +455,7 @@ func TestKeyAPINeedsACertificateAndAPolicy(t *testing.T) {
 	var enc struct {
 		Ciphertext string `json:"ciphertext"`
 	}
-	if code := call(t, gate, "POST", u+"/v1/keys/otp-seed/encrypt", m{"plaintext": []byte("seed")}, &enc); code != 200 {
+	if code := call(t, gate, "POST", u+"/v1/keys/vault-cred-kr/encrypt", m{"plaintext": []byte("seed")}, &enc); code != 200 {
 		t.Fatalf("gate encrypt with its key: %d", code)
 	}
 	denied := []struct {
@@ -463,14 +465,15 @@ func TestKeyAPINeedsACertificateAndAPolicy(t *testing.T) {
 		path   string
 		body   any
 	}{
-		{"gate, a key not in its list", gate, "POST", "/v1/keys/vault-cred-kr/encrypt", m{"plaintext": []byte("x")}},
-		{"gate, a key not in its list (decrypt)", gate, "POST", "/v1/keys/vault-cred-kr/decrypt", m{"ciphertext": enc.Ciphertext}},
+		{"gate, the key of the account secrets", gate, "POST", "/v1/keys/otp-seed/encrypt", m{"plaintext": []byte("x")}},
+		{"gate, the key of the account secrets (decrypt)", gate, "POST", "/v1/keys/otp-seed/decrypt", m{"ciphertext": enc.Ciphertext}},
+		{"gate, a key not in its list", gate, "POST", "/v1/keys/vault-cred-us/encrypt", m{"plaintext": []byte("x")}},
 		{"gate, signing", gate, "POST", "/v1/keys/audit-sign/sign", m{"message": []byte("x")}},
 		{"gate, rotating", gate, "POST", "/v1/keys/otp-seed/rotate", nil},
 		{"gate, sealing", gate, "POST", "/v1/sys/seal", nil},
 		{"gate, vault write", gate, "PUT", "/v1/vault/isilon-prod-01/root", m{"kind": "password", "value": []byte("x")}},
 		{"gate, vault list", gate, "GET", "/v1/vault", nil},
-		{"monitor, decrypt", monitor, "POST", "/v1/keys/otp-seed/decrypt", m{"ciphertext": enc.Ciphertext}},
+		{"monitor, decrypt", monitor, "POST", "/v1/keys/vault-cred-kr/decrypt", m{"ciphertext": enc.Ciphertext}},
 		{"monitor, vault read", monitor, "GET", "/v1/vault/isilon-prod-01/svc-gate", nil},
 		{"monitor, key list", monitor, "GET", "/v1/keys", nil},
 		{"monitor, init", monitor, "POST", "/v1/sys/init", m{"shares": 5, "threshold": 3}},
@@ -487,7 +490,7 @@ func TestKeyAPINeedsACertificateAndAPolicy(t *testing.T) {
 	logText, _ := os.ReadFile(filepath.Join(f.dir, "audit.log"))
 	for _, want := range []string{
 		`"actor":"gate-kr-01"`, `"action":"api.denied"`, `"outcome":"denied"`,
-		`"actor":"gate-kr-99"`, `"target":"POST /v1/keys/vault-cred-kr/encrypt"`, `"reason":"keys.encrypt"`,
+		`"actor":"gate-kr-99"`, `"target":"POST /v1/keys/otp-seed/encrypt"`, `"reason":"keys.encrypt"`,
 	} {
 		if !strings.Contains(string(logText), want) {
 			t.Errorf("audit log lacks %s", want)

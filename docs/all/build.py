@@ -207,7 +207,7 @@ def design():
     ]))
 
     a('<h3>코드로 있는 부분: 계정 디렉터리</h3>')
-    a('<p>' + c('internal/account') + '는 키 노드 안에서 계정을 맡는 부분입니다. 아직 키 API와 ' + c('kmsd') + '에 연결하지 않아 테스트로만 확인했습니다. 독립 검토 전입니다.</p>')
+    a('<p>' + c('internal/account') + '는 키 노드 안에서 계정을 맡는 부분입니다. 키 API에 요청 경로가 있지만 ' + c('kmsd') + '가 아직 이 디렉터리를 띄우지 않아(메일 발송이 없음) 테스트로만 확인했습니다. 독립 검토 전입니다.</p>')
     a(table(['항목', '내용', '상태'], [
         ['신청 · 이메일 인증', '회사 도메인의 주소, 고정 IP 1개, 역할 1개. 인증번호 6자리 10분, 5번 틀리면 폐기, 주소당 하루 3번. 계정이 있는 주소에도 똑같이 응답하고 접수하지 않음', Y],
         ['결재', '결재 권한이 있는 서로 다른 2명, 승인 · 거부마다 OTP 재확인, 거부는 1명 · 사유 필수, 7일 뒤 만료', Y],
@@ -216,7 +216,8 @@ def design():
         ['비밀 값의 보관', '비밀번호는 Argon2id로 해시한 뒤 ' + c('otp-seed') + ' 키로 암호화. OTP 시드 · 복구 코드 · 인증번호 · 활성화 코드도 암호문으로만 저장. 봉인 중에는 로그인 불가', Y],
         ['같은 단계', '계정이 있든 없든, 비밀번호가 맞든 틀리든 키 사용 횟수와 기록 수가 같음(테스트로 비교). 응답 시간 자체는 재지 않음', Y],
         ['계정 잠금 · 허용 IP 목록', '보안 관리자가 사유와 함께 즉시 잠금. 활성화된 계정의 IP 목록을 내줌', Y],
-        ['키 API 연결, 메일 발송', '호출자 권한(계정 신청 · 계정 확인), ' + c('otp-seed') + ' 키를 호출자에게 닫기, 메일 본문 · 재시도 · 발송 기록', N],
+        ['키 API의 계정 요청', '호출자 권한 ' + c('accounts.apply') + ' · ' + c('accounts.login') + ' · ' + c('accounts.read') + ' · ' + c('accounts.decide') + ' · ' + c('accounts.manage') + '. 로그인 호출자는 설정에 문(portal · console)을 적음. ' + c('otp-seed') + ' 키는 어떤 호출자도 쓸 수 없음. 최초 관리자 등록은 로컬 관리 소켓으로만', Y],
+        ['kmsd 연결, 메일 발송', 'kmsd 설정과 최초 관리자 등록 명령, 메일 본문 · 재시도 · 발송 기록', N],
         ['화면, 방화벽 적용', '포털, 결재 · 사용자 화면, 최초 관리자 등록 화면, 방화벽에 IP 넣기', N],
         ['계정 변경', '잠금 해제, 역할 추가, 결재 권한 변경, 접속 IP 변경, MFA 초기화, 보안키(FIDO2)', N],
         ['메일을 보내는 노드', '키 노드가 직접 보낼지, 포털이 대신 보낼지', X],
@@ -272,6 +273,11 @@ def design():
         [c('POST /v1/keys/{name}/decrypt'), c('keys.decrypt'), '복호화 (허용된 키만)'],
         [c('POST /v1/keys/{name}/sign') + ' · ' + c('/verify'), c('keys.sign'), '서명과 검증 (허용된 키만)'],
         [c('GET /v1/vault'), c('vault.list'), '금고 목록. 값은 없음'],
+        [c('POST /v1/accounts/signup') + ' · ' + c('…/signup/verify') + ' · ' + c('…/activation/start') + ' · ' + c('…/activation/finish'), c('accounts.apply'), '계정 신청, 이메일 인증, 활성화'],
+        [c('POST /v1/accounts/login/start') + ' · ' + c('…/login/finish'), c('accounts.login'), '로그인 확인. 누가 로그인했는지만 돌려줌'],
+        [c('GET /v1/accounts') + ' · ' + c('…/requests') + ' · ' + c('…/approvers') + ' · ' + c('…/allowed-ips'), c('accounts.read'), '계정, 신청, 결재자, 허용 IP 목록'],
+        [c('POST /v1/accounts/requests/{id}/approve') + ' · ' + c('…/reject'), c('accounts.decide'), '승인, 거부. 결재자의 OTP 필요'],
+        [c('POST /v1/accounts/lock') + ' · ' + c('…/activation/resend'), c('accounts.manage'), '계정 잠금, 새 활성화 코드'],
         [c('GET /v1/vault/{device}/{account}'), c('vault.read'), '장비 계정의 비밀 값 꺼내기'],
         [c('PUT') + ' · ' + c('DELETE /v1/vault/{device}/{account}'), c('vault.write'), '비밀 값 넣기, 지우기'],
         [c('POST /v1/vault/rewrap'), c('keys.manage'), '금고 전체를 새 키 버전으로 다시 감싸기'],

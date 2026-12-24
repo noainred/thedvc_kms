@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/kms"
 )
 
@@ -42,12 +43,23 @@ const (
 	PermVaultRead  = "vault.read"   // read device account secrets
 	PermVaultWrite = "vault.write"  // store and delete device account secrets
 	PermVaultList  = "vault.list"   // list the vault without values
+
+	PermAccountsApply  = "accounts.apply"  // pass on applications, their mail codes and activations
+	PermAccountsLogin  = "accounts.login"  // pass on logins and get back who logged in
+	PermAccountsRead   = "accounts.read"   // list accounts, approvers and applications
+	PermAccountsDecide = "accounts.decide" // pass on approvals and rejections, each with the approver's OTP
+	PermAccountsManage = "accounts.manage" // pass on account locks and new activation codes
+
+	// permLocal is held by the local admin socket only. It cannot be
+	// listed for a client.
+	permLocal = "(local)"
 )
 
 var knownPerms = map[string]bool{
 	PermStatus: true, PermInit: true, PermUnseal: true, PermSeal: true,
 	PermKeysRead: true, PermKeysManage: true, PermEncrypt: true, PermDecrypt: true, PermSign: true,
 	PermVaultRead: true, PermVaultWrite: true, PermVaultList: true,
+	PermAccountsApply: true, PermAccountsLogin: true, PermAccountsRead: true, PermAccountsDecide: true, PermAccountsManage: true,
 }
 
 // Client is one caller of the key API: the common name of its certificate
@@ -58,8 +70,15 @@ type Client struct {
 	// Keys limits keys.encrypt, keys.decrypt and keys.sign to these key
 	// names. A name ending in "*" covers every key that starts with what
 	// comes before it ("vault-cred-*"); "*" alone means every key. Empty
-	// means none.
+	// means none. No pattern covers the key of the account secrets: the
+	// key node alone uses that one.
 	Keys []string `json:"keys,omitempty"`
+	// Door says which logins this client passes on: "portal" for the
+	// account pages, "console" for device access and the management
+	// console, where an account logs in only from its own IP. Required
+	// with accounts.login. It is set here and not in the request, so that
+	// a node cannot pick the laxer door for itself.
+	Door string `json:"door,omitempty"`
 }
 
 func (c *Client) allows(perm, key string) bool {
@@ -74,6 +93,9 @@ func (c *Client) allows(perm, key string) bool {
 	}
 	if key == "" {
 		return true
+	}
+	if key == kms.OTPSeedKey {
+		return false
 	}
 	for _, k := range c.Keys {
 		if k == key {
@@ -96,6 +118,7 @@ type Hardening struct {
 // Server serves the key node's HTTP interface.
 type Server struct {
 	core      *kms.Core
+	accounts  *account.Directory
 	clients   map[string]*Client
 	hardening Hardening
 	version   string
@@ -106,6 +129,11 @@ type Server struct {
 // installer reads it to know which release is really running. Call it
 // before serving.
 func (s *Server) SetVersion(v string) { s.version = v }
+
+// SetAccounts gives the server the account directory. Without one the
+// account routes answer that accounts are not set up. Call it before
+// serving.
+func (s *Server) SetAccounts(d *account.Directory) { s.accounts = d }
 
 // New builds a server. It refuses a client list with unknown permissions
 // or repeated names, so that a typing mistake cannot widen or silently
@@ -129,6 +157,18 @@ func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
 			if k == "" || strings.Contains(strings.TrimSuffix(k, "*"), "*") {
 				return nil, fmt.Errorf("api: client %q has key pattern %q; a pattern is a key name, optionally ending in one \"*\"", c.Name, k)
 			}
+			if k == kms.OTPSeedKey {
+				return nil, fmt.Errorf("api: client %q lists the key %q; it holds the account secrets and only the key node uses it. Give the client accounts.login instead", c.Name, k)
+			}
+		}
+		login := c.allows(PermAccountsLogin, "")
+		switch {
+		case c.Door != "" && c.Door != account.DoorPortal && c.Door != account.DoorConsole:
+			return nil, fmt.Errorf("api: client %q has door %q; it is %q or %q", c.Name, c.Door, account.DoorPortal, account.DoorConsole)
+		case login && c.Door == "":
+			return nil, fmt.Errorf("api: client %q has %s and no door", c.Name, PermAccountsLogin)
+		case !login && c.Door != "":
+			return nil, fmt.Errorf("api: client %q has a door and not %s", c.Name, PermAccountsLogin)
 		}
 		s.clients[c.Name] = &c
 	}
@@ -167,9 +207,18 @@ type caller struct {
 
 func (c caller) allows(perm, key string) bool {
 	if c.local {
+		// The local admin runs the key node. It does not log in for
+		// people, and it does not use the key of the account secrets
+		// either.
+		switch perm {
+		case PermAccountsApply, PermAccountsLogin, PermAccountsDecide, PermAccountsManage:
+			return false
+		case PermEncrypt, PermDecrypt:
+			return key != kms.OTPSeedKey
+		}
 		return true
 	}
-	return c.client != nil && c.client.allows(perm, key)
+	return perm != permLocal && c.client != nil && c.client.allows(perm, key)
 }
 
 // NetworkHandler serves the key API. It must sit behind TLSConfig.
@@ -238,6 +287,8 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 			writeJSON(w, http.StatusOK, out)
 		})
 	}
+
+	s.accountRoutes(add)
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
 		return statusOut{s.core.Status(), s.hardening, s.version}, nil
@@ -510,7 +561,7 @@ func decode(r *http.Request, v any) error {
 // to show the caller.
 func classify(err error) (int, string) {
 	switch {
-	case errors.Is(err, kms.ErrAudit):
+	case errors.Is(err, kms.ErrAudit), errors.Is(err, account.ErrAudit):
 		return http.StatusInternalServerError, "the audit log cannot be written; nothing was done"
 	case errors.Is(err, kms.ErrSealed):
 		return http.StatusServiceUnavailable, "the key node is sealed"
@@ -528,6 +579,9 @@ func classify(err error) (int, string) {
 		return http.StatusNotFound, trim(err)
 	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse), errors.Is(err, kms.ErrKeyState):
 		return http.StatusConflict, trim(err)
+	}
+	if status, msg := classifyAccount(err); status != 0 {
+		return status, msg
 	}
 	return http.StatusInternalServerError, "internal error"
 }

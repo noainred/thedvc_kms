@@ -128,7 +128,7 @@ func TestServeEndToEnd(t *testing.T) {
 		"tls": map[string]string{
 			"cert": filepath.Join(dir, "server.pem"), "key": filepath.Join(dir, "server.key"), "client_ca": filepath.Join(dir, "ca.pem"),
 		},
-		"clients": []api.Client{{Name: "gate-kr-01", Allow: []string{api.PermStatus, api.PermEncrypt}, Keys: []string{"otp-*"}}},
+		"clients": []api.Client{{Name: "gate-kr-01", Allow: []string{api.PermStatus, api.PermEncrypt}, Keys: []string{"vault-cred-*", "otp-*"}}},
 	})
 	cfg, err := loadConfig(path)
 	if err != nil {
@@ -176,10 +176,10 @@ func TestServeEndToEnd(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode, nil
 	}
-	if code, err := post(gate, "/v1/keys/otp-seed/encrypt", `{"plaintext":"c2VlZA=="}`); err != nil || code != 200 {
+	if code, err := post(gate, "/v1/keys/vault-cred-kr/encrypt", `{"plaintext":"c2VlZA=="}`); err != nil || code != 200 {
 		t.Fatalf("gate encrypt: %d %v", code, err)
 	}
-	if code, err := post(gate, "/v1/keys/vault-cred-kr/encrypt", `{"plaintext":"c2VlZA=="}`); err != nil || code != 403 {
+	if code, err := post(gate, "/v1/keys/otp-seed/encrypt", `{"plaintext":"c2VlZA=="}`); err != nil || code != 403 {
 		t.Fatalf("gate encrypt with a key not in its list: %d %v", code, err)
 	}
 	if code, err := post(gate, "/v1/sys/seal", ""); err != nil || code != 403 {

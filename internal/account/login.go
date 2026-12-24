@@ -540,8 +540,9 @@ func (d *Directory) LoginResend(a kms.Actor, tk, source string) error {
 // LoginFinish is the second step: the OTP together with the code from
 // the mail, or with a recovery code in its place when mail cannot be
 // read. Both must be right, and a failure does not say which was wrong.
-// It has to come from the address the first step came from.
-func (d *Directory) LoginFinish(a kms.Actor, tk, otp, mailCode, recovery, source string) (Identity, error) {
+// It has to come through the door and from the address the first step
+// came from.
+func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, source string) (Identity, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	const action = "account.login"
@@ -566,6 +567,8 @@ func (d *Directory) LoginFinish(a kms.Actor, tk, otp, mailCode, recovery, source
 		return Identity{}, err
 	case !now.Before(t.CodeExpires):
 		return Identity{}, d.refuse(a, action, t.Email, "the ticket ran out", ErrCode)
+	case t.Door != door:
+		return Identity{}, d.refuse(a, action, t.Email, "not through the door the login began at", ErrCode)
 	case t.Source == "" || t.Source != sourceOf(source):
 		return Identity{}, d.refuse(a, action, t.Email, "not from the address the login began at", ErrCode)
 	}
