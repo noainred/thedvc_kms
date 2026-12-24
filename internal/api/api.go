@@ -98,8 +98,14 @@ type Server struct {
 	core      *kms.Core
 	clients   map[string]*Client
 	hardening Hardening
+	version   string
 	logf      func(format string, args ...any)
 }
+
+// SetVersion sets the program version the status answer reports. The
+// installer reads it to know which release is really running. Call it
+// before serving.
+func (s *Server) SetVersion(v string) { s.version = v }
 
 // New builds a server. It refuses a client list with unknown permissions
 // or repeated names, so that a typing mistake cannot widen or silently
@@ -234,7 +240,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 	}
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
-		return statusOut{s.core.Status(), s.hardening}, nil
+		return statusOut{s.core.Status(), s.hardening, s.version}, nil
 	})
 	add("POST /v1/sys/init", PermInit, false, func(c caller, r *http.Request) (any, error) {
 		var in struct {
@@ -277,20 +283,20 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 		if err != nil {
 			return nil, err
 		}
-		return statusOut{st, s.hardening}, nil
+		return statusOut{st, s.hardening, s.version}, nil
 	})
 	add("POST /v1/sys/unseal/reset", PermUnseal, false, func(c caller, r *http.Request) (any, error) {
 		st, err := s.core.ResetUnseal(c.actor)
 		if err != nil {
 			return nil, err
 		}
-		return statusOut{st, s.hardening}, nil
+		return statusOut{st, s.hardening, s.version}, nil
 	})
 	add("POST /v1/sys/seal", PermSeal, false, func(c caller, r *http.Request) (any, error) {
 		if err := s.core.Seal(c.actor); err != nil {
 			return nil, err
 		}
-		return statusOut{s.core.Status(), s.hardening}, nil
+		return statusOut{s.core.Status(), s.hardening, s.version}, nil
 	})
 
 	add("GET /v1/keys", PermKeysRead, false, func(caller, *http.Request) (any, error) {
@@ -470,6 +476,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 type statusOut struct {
 	kms.Status
 	Hardening
+	Version string `json:"version"`
 }
 
 // PublicKeys is the answer of GET /v1/keys/{name}/public, and the file

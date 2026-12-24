@@ -12,6 +12,7 @@
 //	kmsd enable NAME   make a disabled purpose key usable again
 //	kmsd audit-keys    print the audit log's public keys
 //	kmsd audit-verify  check an audit log file, without the key node
+//	kmsd version       print the version of this program
 //
 // Every command but "server" and "audit-verify" talks to a running key node
 // through its local admin socket, so it has to run on the key node itself,
@@ -43,6 +44,14 @@ import (
 	"github.com/noainred/thedvc_kms/internal/kms"
 )
 
+// version is set when a release is built:
+//
+//	go build -ldflags "-X main.version=1.5.0" ./cmd/kmsd
+//
+// The installer accepts a new release only once the running key node
+// reports the version the signed manifest names.
+var version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -53,6 +62,8 @@ func main() {
 	switch cmd {
 	case "server":
 		err = runServer(args)
+	case "version":
+		fmt.Println(version)
 	case "status":
 		err = withAdmin(args, cmdStatus)
 	case "init":
@@ -122,6 +133,7 @@ func usage() {
   enable NAME   make a disabled purpose key usable again
   audit-keys    print the audit log's public keys
   audit-verify  check an audit log file                 (-log FILE [-keys FILE])
+  version       print the version of this program
 
 Commands other than server and audit-verify use the local admin socket:
   -socket PATH  the socket, or
@@ -212,6 +224,7 @@ func (a *admin) do(method, path string, in, out any) error {
 type status struct {
 	kms.Status
 	api.Hardening
+	Version string `json:"version"`
 }
 
 func printStatus(st status) {
@@ -222,6 +235,7 @@ func printStatus(st status) {
 		return "no"
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(w, "version\t%s\n", st.Version)
 	fmt.Fprintf(w, "initialized\t%s\n", yesNo(st.Initialized))
 	fmt.Fprintf(w, "sealed\t%s\n", yesNo(st.Sealed))
 	if st.Initialized {

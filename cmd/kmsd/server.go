@@ -71,6 +71,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	if err != nil {
 		return err
 	}
+	srv.SetVersion(version)
 
 	adminLn, err := listenAdmin(cfg.AdminSocket)
 	if err != nil {
