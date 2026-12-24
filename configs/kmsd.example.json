@@ -12,12 +12,30 @@
   "clients": [
     {
       "name": "gate-kr-01",
-      "allow": ["sys.status", "keys.encrypt", "keys.decrypt", "vault.read", "vault.write"],
-      "keys": ["vault-cred-*"]
+      "allow": ["sys.status", "keys.encrypt", "keys.decrypt", "vault.read", "vault.write",
+                "accounts.login", "accounts.read", "accounts.decide", "accounts.manage"],
+      "keys": ["vault-cred-*"],
+      "door": "console"
+    },
+    {
+      "name": "portal-kr-01",
+      "allow": ["accounts.apply", "accounts.login"],
+      "door": "portal"
     },
     {
       "name": "monitor",
       "allow": ["sys.status"]
     }
-  ]
+  ],
+  "accounts": {
+    "domains": ["corp.example"],
+    "management_nets": ["10.20.0.0/16"]
+  },
+  "mail": {
+    "server": "mail.corp.example:587",
+    "tls": "starttls",
+    "ca_file": "/etc/dvc-kms/tls/mail-ca.pem",
+    "from": "dvc-gate@corp.example",
+    "contact": "보안팀 내선 0000"
+  }
 }

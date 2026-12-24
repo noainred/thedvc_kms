@@ -828,6 +828,20 @@ func TestDoors(t *testing.T) {
 	}
 }
 
+// audited fails unless the audit log holds each of the given pieces.
+func (r *rig) audited(want ...string) {
+	r.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(r.dir, "audit.log"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, w := range want {
+		if !strings.Contains(string(raw), w) {
+			r.t.Errorf("the audit log lacks %s", w)
+		}
+	}
+}
+
 // records counts the audit records written while fn runs, by action.
 func (r *rig) records(fn func()) map[string]int {
 	r.t.Helper()
@@ -999,6 +1013,51 @@ func TestLockShutsAnAccount(t *testing.T) {
 	want(t, err, ErrDenied)
 }
 
+func TestUnlockTakesAnApprover(t *testing.T) {
+	r := ready(t)
+	r.account()
+	want(t, r.d.Unlock(portal, jung, r.otp(jung), han), ErrState) // not locked
+	if err := r.d.Lock(portal, park, han, "부서 이동"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Lock(portal, park, kim, "휴직"); err != nil {
+		t.Fatal(err)
+	}
+	// Who may not: someone who is no approver, a locked approver (also
+	// for their own account), an approver without the OTP, and the same
+	// OTP twice.
+	want(t, r.d.Unlock(portal, han, r.otp(han), han), ErrDenied)
+	want(t, r.d.Unlock(portal, kim, r.otp(kim), kim), ErrDenied)
+	want(t, r.d.Unlock(portal, kim, r.otp(kim), han), ErrDenied)
+	want(t, r.d.Unlock(portal, jung, "000000", han), ErrCode)
+	want(t, r.d.Unlock(portal, jung, r.otp(jung), "nobody@corp.example"), ErrNotFound)
+	if r.state(han) != StateLocked || r.allowed(hanIP) {
+		t.Fatal("a refused unlock opened the account")
+	}
+	code := r.otp(jung)
+	if err := r.d.Unlock(portal, jung, code, han); err != nil {
+		t.Fatal(err)
+	}
+	want(t, r.d.Unlock(portal, jung, code, kim), ErrCode)
+	if r.state(kim) != StateLocked {
+		t.Fatal("a used OTP unlocked an account")
+	}
+	// The account is back as it was, and its owner logs in again.
+	if r.state(han) != StateActivated || !r.allowed(hanIP) {
+		t.Fatalf("after the unlock: %s", r.state(han))
+	}
+	r.mails = nil
+	tk, _ := r.d.LoginStart(portal, DoorConsole, han, goodPassword, hanIP)
+	if _, err := r.d.LoginFinish(portal, DoorConsole, tk, r.otp(han), r.mail(MailLoginCode, han).Code, "", hanIP); err != nil {
+		t.Fatalf("login after the unlock: %v", err)
+	}
+	if r.state(han) != StateActive {
+		t.Fatalf("after the first login: %s", r.state(han))
+	}
+	// The record names who approved it.
+	r.audited(`"action":"account.unlock"`, `"by":"`+jung+`"`, `"locked_for":"부서 이동"`)
+}
+
 func TestNothingSecretIsStored(t *testing.T) {
 	r := ready(t)
 	secrets := map[string]string{}
@@ -1071,6 +1130,13 @@ func TestASealedKeyNodeStopsEverything(t *testing.T) {
 	if len(r.mails) != 0 {
 		t.Fatal("mail went out from a sealed key node")
 	}
+	// What time closes still closes while the keys are away: running
+	// out needs no key, and it is recorded like everything else.
+	r.tick(RequestTTL + time.Hour)
+	if n, err := r.d.Sweep(kms.System); n == 0 || err != nil {
+		t.Fatalf("a sweep on a sealed key node: %d %v", n, err)
+	}
+	r.audited(`"action":"account.sweep"`)
 }
 
 func TestWithoutTheAuditLogNothingChanges(t *testing.T) {

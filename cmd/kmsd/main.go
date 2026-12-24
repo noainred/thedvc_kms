@@ -106,6 +106,10 @@ func main() {
 		})
 	case "audit-verify":
 		err = cmdAuditVerify(args)
+	case "mail-test":
+		err = withAdmin(args, cmdMailTest)
+	case "accounts-setup":
+		err = withAdmin(args, cmdAccountsSetup)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -133,6 +137,8 @@ func usage() {
   enable NAME   make a disabled purpose key usable again
   audit-keys    print the audit log's public keys
   audit-verify  check an audit log file                 (-log FILE [-keys FILE])
+  mail-test ADDRESS    send one test mail to a company address
+  accounts-setup FILE  register the first administrators, once
   version       print the version of this program
 
 Commands other than server and audit-verify use the local admin socket:
@@ -437,5 +443,67 @@ What this does not show: entries cut off the end, and changes to entries
 after the last signed one. Compare the last entry number and hash with a
 copy kept outside this server.
 `)
+	return nil
+}
+
+// cmdMailTest sends one test mail. The first administrators are not
+// registered before a test mail was taken by the mail server.
+func cmdMailTest(a *admin, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: kmsd mail-test ADDRESS")
+	}
+	if err := a.do("POST", "/v1/mail/test", map[string]string{"to": args[0]}, nil); err != nil {
+		return err
+	}
+	fmt.Printf("The mail server took a test mail for %s. Check that it arrives.\n", args[0])
+	return nil
+}
+
+// firstAdmin is one line of the file accounts-setup reads.
+type firstAdmin struct {
+	Name     string   `json:"name"`
+	Email    string   `json:"email"`
+	Phone    string   `json:"phone"`
+	IP       string   `json:"ip"`
+	Roles    []string `json:"roles"`
+	Approver bool     `json:"approver"`
+}
+
+// cmdAccountsSetup registers the first administrators from a file. Right
+// after installation nobody can approve anybody, so this is done by hand,
+// once; every account after these is applied for and approved.
+func cmdAccountsSetup(a *admin, args []string) error {
+	if len(args) != 1 {
+		fmt.Fprint(os.Stderr, "FILE is a JSON list of the first administrators:\n"+
+			`  [{"name": "...", "email": "...", "phone": "...", "ip": "10.20.1.11", "roles": ["security", "key-admin"], "approver": true}, ...]`+
+			"\nroles: user, operator, security, key-admin, auditor. At least three approvers and one auditor.\n\n")
+		return errors.New("usage: kmsd accounts-setup FILE")
+	}
+	raw, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	var admins []firstAdmin
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&admins); err != nil {
+		return fmt.Errorf("%s: %w", args[0], err)
+	}
+	if err := a.do("POST", "/v1/accounts/setup", map[string]any{"admins": admins}, nil); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tMAIL\tROLES\tAPPROVER\tIP")
+	for _, ad := range admins {
+		approver := "-"
+		if ad.Approver {
+			approver = "yes"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ad.Name, ad.Email, strings.Join(ad.Roles, ","), approver, ad.IP)
+	}
+	w.Flush()
+	fmt.Printf("\nRegistered %d administrators. This cannot be done again.\n"+
+		"Each of them was mailed an activation code. It works once, for 24 hours:\n"+
+		"they set a password and register an OTP with it before they can log in.\n", len(admins))
 	return nil
 }

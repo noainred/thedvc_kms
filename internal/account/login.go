@@ -391,6 +391,50 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 	})
 }
 
+// Unlock opens an account a security administrator locked. Locking shuts
+// something and one administrator may do it at once; unlocking opens
+// something, so it takes the approval of one approver, who proves who
+// they are with a fresh OTP. Nobody unlocks their own account. The
+// account goes back to the state it was locked in, and its count of
+// wrong tries starts again.
+func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	const action = "account.unlock"
+	email = strings.ToLower(strings.TrimSpace(email))
+	who, step, err := d.reauth(a, approver, otp, action, email, func(acct *account) bool { return acct.Approver })
+	if err != nil {
+		return err
+	}
+	return d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
+		out := outcome{action: action, target: email, detail: map[string]string{"by": who.Email}}
+		if err := accepted(tx, who.Email, step); err != nil {
+			return outcome{}, err
+		}
+		acct, err := get[account](tx, storage.BucketAccounts, email)
+		if err == ErrNotFound {
+			out.result = ErrNotFound
+			return out, nil
+		} else if err != nil {
+			return outcome{}, err
+		}
+		switch {
+		case acct.State != StateLocked:
+			out.result = fmt.Errorf("%w: %s is not locked", ErrState, email)
+			return out, nil
+		case acct.Before != StateActivated && acct.Before != StateActive:
+			// A lock always remembers a usable state. One that does not is
+			// not opened on a guess.
+			out.result = fmt.Errorf("%w: %s was not in use when it was locked", ErrState, email)
+			return out, nil
+		}
+		out.detail["locked_for"] = acct.LockReason
+		acct.State, acct.Before, acct.LockReason = acct.Before, "", ""
+		acct.Failures, acct.LockedUntil = 0, time.Time{}
+		return out, put(tx, storage.BucketAccounts, email, acct)
+	})
+}
+
 // sourceOf takes the address a person connects from, as the node that
 // passes the request on saw it. An address that cannot be read is no
 // address.

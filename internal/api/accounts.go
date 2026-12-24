@@ -14,7 +14,10 @@ import (
 // person typed; passwords, OTPs and codes are checked here, in the key
 // node, and the callers get back yes or no.
 
-var errNoAccounts = errors.New("api: accounts are not set up on this key node")
+var (
+	errNoAccounts = errors.New("api: accounts are not set up on this key node")
+	errMail       = errors.New("api: the mail server did not take the mail")
+)
 
 type adminIn struct {
 	Name     string   `json:"name"`
@@ -117,8 +120,30 @@ func (s *Server) accountRoutes(add route) {
 	add("GET /v1/accounts/setup", permLocal, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		ok, err := d.SetupDone()
 		return struct {
-			Done bool `json:"done"`
-		}{ok}, err
+			Done       bool `json:"done"`
+			MailTested bool `json:"mail_tested"`
+		}{ok, s.mailTested.Load()}, err
+	}))
+	// The mail test of the installation: one mail to a company address.
+	add("POST /v1/mail/test", permLocal, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			To string `json:"to"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if s.mailTest == nil {
+			return nil, errNoAccounts
+		}
+		to, err := d.CompanyAddress(in.To)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.mailTest(r.Context(), to); err != nil {
+			return nil, fmt.Errorf("%w: %v", errMail, err)
+		}
+		s.mailTested.Store(true)
+		return done, nil
 	}))
 	add("POST /v1/accounts/setup", permLocal, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
@@ -126,6 +151,12 @@ func (s *Server) accountRoutes(add route) {
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
+		}
+		if !s.mailTested.Load() {
+			// They can be registered once and get their codes by mail: a
+			// mail server that does not work would leave nobody able to
+			// log in.
+			return nil, fmt.Errorf("%w: send a test mail first; the first administrators get their activation codes by mail", account.ErrState)
 		}
 		admins := make([]account.Admin, 0, len(in.Admins))
 		for _, a := range in.Admins {
@@ -344,6 +375,18 @@ func (s *Server) accountRoutes(add route) {
 	}))
 
 	// Steps that close something. The caller vouches for who is logged in.
+	// Unlocking opens an account, so it is an approver's decision.
+	add("POST /v1/accounts/unlock", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			Approver string `json:"approver"`
+			OTP      string `json:"otp"`
+			Email    string `json:"email"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return struct{}{}, d.Unlock(c.actor, in.Approver, in.OTP, in.Email)
+	}))
 	add("POST /v1/accounts/lock", PermAccountsManage, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
 			By     string `json:"by"`
@@ -374,6 +417,10 @@ func classifyAccount(err error) (int, string) {
 		return strings.TrimPrefix(strings.TrimPrefix(err.Error(), "account: "), prefix)
 	}
 	switch {
+	case errors.Is(err, errMail):
+		// Only the admin socket gets here; the reason helps whoever sets
+		// the mail server up, and holds nothing of a mail.
+		return http.StatusBadGateway, strings.TrimPrefix(err.Error(), "api: ")
 	case errors.Is(err, errNoAccounts):
 		return http.StatusServiceUnavailable, "accounts are not set up on this key node"
 	case errors.Is(err, account.ErrCode):

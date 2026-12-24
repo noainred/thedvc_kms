@@ -12,6 +12,7 @@
 package api
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/kms"
@@ -117,12 +119,16 @@ type Hardening struct {
 
 // Server serves the key node's HTTP interface.
 type Server struct {
-	core      *kms.Core
-	accounts  *account.Directory
-	clients   map[string]*Client
-	hardening Hardening
-	version   string
-	logf      func(format string, args ...any)
+	core     *kms.Core
+	accounts *account.Directory
+	// mailTest sends a test mail; mailTested is set once one arrived at
+	// the mail server since this process started.
+	mailTest   func(ctx context.Context, to string) error
+	mailTested atomic.Bool
+	clients    map[string]*Client
+	hardening  Hardening
+	version    string
+	logf       func(format string, args ...any)
 }
 
 // SetVersion sets the program version the status answer reports. The
@@ -134,6 +140,12 @@ func (s *Server) SetVersion(v string) { s.version = v }
 // account routes answer that accounts are not set up. Call it before
 // serving.
 func (s *Server) SetAccounts(d *account.Directory) { s.accounts = d }
+
+// SetMailTest gives the server the way to send a test mail. The first
+// administrators get their activation codes by mail and cannot be
+// registered twice, so they are registered only after a test mail was
+// taken by the mail server. Call it before serving.
+func (s *Server) SetMailTest(fn func(ctx context.Context, to string) error) { s.mailTest = fn }
 
 // New builds a server. It refuses a client list with unknown permissions
 // or repeated names, so that a typing mistake cannot widen or silently

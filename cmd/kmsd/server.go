@@ -12,12 +12,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/mailer"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -73,6 +76,31 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	}
 	srv.SetVersion(version)
 
+	// The account directory, and the mailer its codes go out through.
+	var dir *account.Directory
+	if cfg.Accounts != nil {
+		mails, err := mailer.New(mailer.Config{Server: cfg.Mail.Server, TLS: cfg.Mail.TLS, CAFile: cfg.Mail.CAFile,
+			From: cfg.Mail.From, Contact: cfg.Mail.Contact, Audit: auditLog, Logf: log.Printf})
+		if err != nil {
+			return err
+		}
+		dir, err = account.New(account.Config{Store: store, Audit: auditLog, Keys: core, Mail: mails,
+			Domains: cfg.Accounts.Domains, ManagementNets: cfg.Accounts.nets, Issuer: cfg.Accounts.Issuer})
+		if err != nil {
+			return err
+		}
+		srv.SetAccounts(dir)
+		srv.SetMailTest(func(ctx context.Context, to string) error {
+			return mails.SendNow(ctx, mailer.Test(to, time.Now()))
+		})
+		mailCtx, stopMail := context.WithCancel(context.Background())
+		defer stopMail()
+		go mails.Run(mailCtx)
+		log.Printf("accounts: on, for %s; mail goes through %s", strings.Join(cfg.Accounts.Domains, ", "), cfg.Mail.Server)
+	} else {
+		log.Print("accounts: off (no \"accounts\" in the configuration)")
+	}
+
 	adminLn, err := listenAdmin(cfg.AdminSocket)
 	if err != nil {
 		return err
@@ -114,8 +142,20 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 
 	purge := time.NewTicker(time.Hour)
 	defer purge.Stop()
+	// What time does to accounts: applications run out, accounts nobody
+	// activated are removed.
+	var sweep <-chan time.Time
+	if dir != nil {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		sweep = t.C
+	}
 	for {
 		select {
+		case <-sweep:
+			if _, err := dir.Sweep(kms.System); err != nil && !errors.Is(err, kms.ErrSealed) && !errors.Is(err, kms.ErrNotInitialized) {
+				log.Printf("accounts: clearing what ran out: %v", err)
+			}
 		case <-purge.C:
 			n, err := core.PurgeDue(kms.System)
 			if err != nil && !errors.Is(err, kms.ErrSealed) && !errors.Is(err, kms.ErrNotInitialized) {

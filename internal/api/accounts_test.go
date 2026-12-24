@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base32"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -100,12 +102,45 @@ func TestAccountRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.srv.SetAccounts(dir)
-	// A sealed key node takes no accounts.
+	mailUp := false
+	f.srv.SetMailTest(func(_ context.Context, to string) error {
+		if !mailUp {
+			return errors.New("connection refused")
+		}
+		box.Send(account.Mail{Kind: "test", To: to})
+		return nil
+	})
 	admins := []m{
 		{"name": "정○○", "email": "jung.ciso@corp.example", "phone": "02-555-0101", "ip": "10.20.1.11", "roles": []string{"auditor"}, "approver": true},
 		{"name": "박○○", "email": "park.sec@corp.example", "phone": "02-555-0102", "ip": "10.20.1.30", "roles": []string{"security", "key-admin"}, "approver": true},
 		{"name": "김○○", "email": "kim.storage@corp.example", "phone": "02-555-0103", "ip": "10.20.1.15", "roles": []string{"user", "operator"}, "approver": true},
 	}
+	var errOut struct {
+		Error string `json:"error"`
+	}
+	// Not before a test mail was taken by the mail server: the codes
+	// of the first administrators go out by mail, once.
+	if code := call(t, local, "POST", f.local.URL+"/v1/accounts/setup", m{"admins": admins}, &errOut); code != 409 || !strings.Contains(errOut.Error, "test mail") {
+		t.Fatalf("setup before the mail test: %d %q", code, errOut.Error)
+	}
+	if code := call(t, gate, "POST", u+"/v1/mail/test", m{"to": "park.sec@corp.example"}, nil); code != 403 {
+		t.Fatalf("a mail test over the network: %d", code)
+	}
+	if code := call(t, local, "POST", f.local.URL+"/v1/mail/test", m{"to": "park.sec@corp.example"}, &errOut); code != 502 || !strings.Contains(errOut.Error, "connection refused") {
+		t.Fatalf("a mail test with the mail server down: %d %q", code, errOut.Error)
+	}
+	if code := call(t, local, "POST", f.local.URL+"/v1/accounts/setup", m{"admins": admins}, nil); code != 409 {
+		t.Fatalf("setup after a failed mail test: %d", code)
+	}
+	mailUp = true
+	if code := call(t, local, "POST", f.local.URL+"/v1/mail/test", m{"to": "someone@elsewhere.example"}, nil); code != 400 {
+		t.Fatalf("a test mail to an outside address: %d", code)
+	}
+	if code := call(t, local, "POST", f.local.URL+"/v1/mail/test", m{"to": "park.sec@corp.example"}, nil); code != 200 {
+		t.Fatalf("mail test: %d", code)
+	}
+	box.take(t, "test", "park.sec@corp.example")
+	// A key node without its keys takes no accounts.
 	if code := call(t, local, "POST", f.local.URL+"/v1/accounts/setup", m{"admins": admins}, nil); code != 503 {
 		t.Fatalf("setup on a key node that is not initialized: %d", code)
 	}
@@ -169,9 +204,6 @@ func TestAccountRoutes(t *testing.T) {
 		t.Fatalf("an application through a gate node: %d", code)
 	}
 	bad := m{"name": "한○○", "email": "han@elsewhere.example", "dept": "x", "phone": "02-555-0131", "ip": "10.20.2.31", "role": "operator", "reason": "x"}
-	var errOut struct {
-		Error string `json:"error"`
-	}
 	if code := call(t, portal, "POST", u+"/v1/accounts/signup", bad, &errOut); code != 400 || !strings.Contains(errOut.Error, "company mail") {
 		t.Fatalf("an application from another domain: %d %q", code, errOut.Error)
 	}
@@ -292,6 +324,28 @@ func TestAccountRoutes(t *testing.T) {
 	}
 	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 3 {
 		t.Fatalf("allowed IPs after the lock: %d %v", code, ips.IPs)
+	}
+	// Unlocking is an approver's decision, with the approver's OTP.
+	unlock := func(c *http.Client, approver, code string) int {
+		return call(t, c, "POST", u+"/v1/accounts/unlock", m{"approver": approver, "otp": code, "email": han}, nil)
+	}
+	if code := unlock(portal, "jung.ciso@corp.example", otp("jung.ciso@corp.example")); code != 403 {
+		t.Fatalf("an unlock through the portal: %d", code)
+	}
+	if code := unlock(gate, "jung.ciso@corp.example", "000000"); code != 403 {
+		t.Fatalf("an unlock without the OTP: %d", code)
+	}
+	if code := unlock(gate, "jung.ciso@corp.example", otp("jung.ciso@corp.example")); code != 200 {
+		t.Fatalf("unlock: %d", code)
+	}
+	if code := unlock(gate, "kim.storage@corp.example", otp("kim.storage@corp.example")); code != 409 {
+		t.Fatalf("unlocking what is not locked: %d", code)
+	}
+	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
+		t.Fatalf("allowed IPs after the unlock: %d %v", code, ips.IPs)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/lock", m{"by": "park.sec@corp.example", "email": han, "reason": "부서 이동"}, nil); code != 200 {
+		t.Fatalf("lock again: %d", code)
 	}
 	var list struct {
 		Accounts []accountOut `json:"accounts"`

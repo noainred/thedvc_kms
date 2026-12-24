@@ -397,6 +397,19 @@ func normEmail(s string) (email, domain string, err error) {
 	return s, dom, nil
 }
 
+// CompanyAddress checks that s is a mail address in one of the company's
+// domains and returns it as the directory writes addresses.
+func (d *Directory) CompanyAddress(s string) (string, error) {
+	email, domain, err := normEmail(s)
+	if err != nil {
+		return "", err
+	}
+	if !d.domains[domain] {
+		return "", invalid("use your company mail address")
+	}
+	return email, nil
+}
+
 // text checks a line a person typed: not empty unless allowed, not long,
 // no control characters.
 func text(field, s string, max int, required bool) (string, error) {

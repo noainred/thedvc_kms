@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 
@@ -39,6 +40,46 @@ type Config struct {
 	} `json:"tls"`
 	// Clients lists who may call the key API and what each may do.
 	Clients []api.Client `json:"clients,omitempty"`
+	// Accounts turns on the account directory: applications, approvals
+	// and logins are kept and checked in the key node. It needs Mail.
+	Accounts *AccountsConfig `json:"accounts,omitempty"`
+	// Mail is the company mail server the key node sends the account
+	// mails through.
+	Mail *MailConfig `json:"mail,omitempty"`
+}
+
+// AccountsConfig is the "accounts" part of the configuration.
+type AccountsConfig struct {
+	// Domains are the company's mail domains. An address in another
+	// domain cannot apply for an account.
+	Domains []string `json:"domains"`
+	// ManagementNets are the networks, such as "10.20.0.0/16", an
+	// applicant's IP is expected in. An IP outside them is shown to the
+	// approvers with a warning.
+	ManagementNets []string `json:"management_nets,omitempty"`
+	// Issuer is the name the authenticator app shows for the OTP.
+	// Defaults to "the DVC Gate KMS".
+	Issuer string `json:"issuer,omitempty"`
+
+	nets []netip.Prefix
+}
+
+// MailConfig is the "mail" part of the configuration. The connection is
+// always encrypted and the server's certificate always checked.
+type MailConfig struct {
+	// Server is the mail server as "host:port". The host has to be the
+	// name in the server's certificate.
+	Server string `json:"server"`
+	// TLS is "starttls" (the default; port 587) or "tls" (port 465).
+	TLS string `json:"tls,omitempty"`
+	// CAFile is the CA that signed the mail server's certificate, as a
+	// PEM file. Empty means the CAs the system trusts.
+	CAFile string `json:"ca_file,omitempty"`
+	// From is the sender address.
+	From string `json:"from"`
+	// Contact is printed in the mails as who to tell when a mail was not
+	// expected: the security team's address or phone number.
+	Contact string `json:"contact"`
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -66,6 +107,27 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.Listen != "" && (cfg.TLS.Cert == "" || cfg.TLS.Key == "" || cfg.TLS.ClientCA == "") {
 		return nil, errors.New("configuration: listen needs tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
+	}
+	switch {
+	case cfg.Accounts != nil && cfg.Mail == nil:
+		return nil, errors.New("configuration: accounts needs mail; codes for applying and logging in go out by mail")
+	case cfg.Accounts == nil && cfg.Mail != nil:
+		return nil, errors.New("configuration: mail is set but accounts is not; the key node sends account mails only")
+	}
+	if cfg.Accounts != nil {
+		if len(cfg.Accounts.Domains) == 0 {
+			return nil, errors.New("configuration: accounts.domains is required: the company's mail domains")
+		}
+		for _, s := range cfg.Accounts.ManagementNets {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("configuration: accounts.management_nets: %q is not a network such as 10.20.0.0/16", s)
+			}
+			cfg.Accounts.nets = append(cfg.Accounts.nets, p.Masked())
+		}
+		if cfg.Accounts.Issuer == "" {
+			cfg.Accounts.Issuer = "the DVC Gate KMS"
+		}
 	}
 	return &cfg, nil
 }
