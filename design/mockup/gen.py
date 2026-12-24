@@ -27,7 +27,7 @@ def stats(items):
 def sec(title, body, note=''):
     n=f'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
     return f'<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">{title}</h2>{body}{n}</section>'
-GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 승인'),('Sessions','세션 기록'),('Policy','접근 정책'),('Vault','금고'),('AclCheck','보안 점검'),('Admins','사용자 · 역할'),('Requests','계정 · 권한 결재'),('Network','방화벽')]),
+GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 승인'),('Sessions','세션 기록'),('Policy','접근 정책'),('Vault','금고'),('AclCheck','보안 점검'),('LogCheck','로그 점검'),('Admins','사용자 · 역할'),('Requests','계정 · 권한 결재'),('Network','방화벽')]),
  ('키 관리',[('Main','개요'),('Keys','키'),('Unseal','봉인 · 백업'),('Clients','호출자 · 정책'),('Certs','인증서 · CA'),('Approvals','키 작업 승인')]),
  ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그')])]
 def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
@@ -318,10 +318,11 @@ body+=sec('알림 규칙',table([('조건',26,L),('기준',22,L),('보낼 곳',2
  ['방화벽 적용 실패','노드 1대라도','운영자','없음',chip('켜짐')],
  ['방화벽 차단 접속 급증','10분에 20회','보안 관리자 · SIEM',mono('12-24 08:02'),chip('켜짐')],
  ['장비 ACL 지정 외 항목','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
+ ['허가되지 않은 장비 접속','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
 ]),'지표는 외부 수집기가 가져갈 수 있는 형식으로도 내보냅니다. 기준 값은 가정한 값입니다.')
 steps=''.join(f'<li style="font-size: 14px; line-height: 1.7; color: #374151">{t}</li>' for t in ['주 리전 3노드가 모두 멈췄는지 확인합니다.','운영자가 승격을 요청하고 결재자 1명이 승인합니다.','대기 리전에서 키 조각 3개로 봉인을 해제합니다.','게이트 노드가 바라보는 키 노드 주소를 대기 리전으로 바꿉니다.'])
 body+=sec('대기 복제본 승격',f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 24px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start"><div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 13px; color: #4B5563">현재 주 리전</div><div style="font-size: 18px; font-weight: 700">한국 · 2노드 동작</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">대기 복제본 {mono("kms-us-01")} · 지연 1.2 초<br>마지막 절체 훈련 [훈련 일자]</div><div>{btn("승격 요청","r")}</div></div><ol style="flex: 2 1 420px; margin: 0; padding-left: 20px">{steps}</ol></div>','주 리전이 살아 있는데 승격하면 두 리전이 따로 동작해 키 버전이 갈라집니다. 그래서 주 리전 정지 확인을 첫 단계로 둡니다.')
-P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2280))
+P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2337))
 # ---- Login
 html=open(os.path.join(R,'Main.dc.html')).read()
 head=html[:html.index('<div>\n<header')]
@@ -476,7 +477,7 @@ body+=sec('그 밖의 계정 · 권한 결재',table([('번호',8,L),('종류',1
  [mono('C-0012'),'접속 IP 변경',mono('oh.san'),mono('10.20.1.22')+' → '+mono('10.20.1.44')+' · 자리 이동','1명',chip('0 / 1','n'),ab2()],
  [mono('C-0011'),'역할 추가',mono('park.sec'),'oh.san 에게 운영자 역할 추가 · 야간 점검 교대','2명',chip('1 / 2 · jung.ciso','a'),ab2()],
  [mono('C-0010'),'ACL 예외 등록',mono('park.sec'),'san-array-01 · 벤더 주소 '+mono('10.30.9.5')+' 를 01-10까지 유지','2명',chip('0 / 2','n'),ab2()],
-],1120),'접속 IP 변경과 접근 정책을 넓히는 변경은 결재자 1명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
+],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경은 결재자 1명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
 body+=sec('최근 처리',table([('접수 번호',9,L),('계정',11,L),('역할',10,L),('결과',11,L),('처리한 사람',17,L),('처리 시각',12,L),('통보 메일',14,L),('동작',16,Rr)],[
  [mono('R-0030'),mono('nam.ops'),'운영자',chip('거부','r'),mono('park.sec'),mono('12-23 16:38'),chip('발송 실패','r'),btn('메일 재발송')],
  [mono('R-0029'),mono('moon.ext'),'키 관리자',chip('거부','r'),mono('jung.ciso'),mono('12-22 11:05'),chip('발송됨'),'<br>'],
@@ -524,11 +525,11 @@ body=stats([('허용된 접속 IP','4','계정마다 1개 · 그 밖은 모두 �
 body+=sec('접속 창구 분리',table([('창구',12,L),('포트',8,L),('닿을 수 있는 곳',20,L),('하는 일',36,L),('인증',24,L)],[
  ['포털',mono('8443'),'사내망 전체','계정 신청, 이메일 인증, 계정 활성화, 내 보안 설정, 접속 IP 변경 신청. 장비와 키 정보는 보이지 않습니다.','신청은 이메일 인증번호 · 내 설정은 로그인'],
  ['장비 접속',mono('9443'),'장비 사용자 역할이 있는 계정의 IP만','접속 대상 목록, SSH와 웹 세션, 접속과 명령 요청, 내 요청의 진행 상황','이메일 + 비밀번호, 그리고 OTP + 이메일 인증번호'],
- ['관리 콘솔',mono('9444'),'관리 역할이나 결재 권한이 있는 계정의 IP만','결재, 모니터링, 세션 기록, 접근 정책, 금고, 보안 점검, 사용자, 키, 서버 상태, 감사 로그','장비 접속과 같은 로그인 · 역할에 따라 보이는 메뉴가 다름'],
+ ['관리 콘솔',mono('9444'),'관리 역할이나 결재 권한이 있는 계정의 IP만','결재, 모니터링, 세션 기록, 접근 정책, 금고, 보안 점검, 로그 점검, 사용자, 키, 서버 상태, 감사 로그','장비 접속과 같은 로그인 · 역할에 따라 보이는 메뉴가 다름'],
  ['키 API',mono('8200'),'게이트 노드만','금고 비밀번호를 감싸고 푸는 요청','노드 인증서 (상호 인증)'],
  ['클러스터',mono('8201'),'키 노드끼리만','복제와 리더 선출','노드 인증서'],
  ['복구 전송',mono('8300'),'키 노드 → 복구 저장 서버','복구용 데이터 실시간 전송','노드 인증서'],
- ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검으로 확인합니다.','금고의 장비 계정'],
+ ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검과 로그 점검으로 확인합니다.','금고의 장비 계정'],
  ['설치 화면','로컬','서버 자신에서만','최초 관리자 등록. 설치를 마치면 닫히고 다시 열 수 없습니다.','설치 토큰'],
  ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구 · 2명 입회','[비상 절차 미정]'],
 ],1080),'포털, 게이트 노드(장비 접속과 관리 콘솔), 키 노드는 서로 다른 서버에서 돌립니다. 사내망 전체에 열린 포털이나 사용자가 드나드는 게이트 노드가 뚫려도 키 노드에는 닿지 않게 하기 위해서입니다. 포트 번호와 서버 구성은 가정한 값입니다.')
@@ -552,7 +553,7 @@ body+=sec('주의할 점',cards([
  ('IP는 본인 확인이 아님','로그인 인증은 그대로','같은 주소를 다른 사람이 쓸 수 있으므로 방화벽은 문을 하나 더하는 것일 뿐입니다'),
  ('유동 IP · 공용 주소','신청 불가','주소가 바뀌는 PC나 여러 사람이 함께 나가는 주소는 허용하지 않습니다'),
  ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 서버실에서 2명 입회로 되돌립니다')]))
-P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,2095))
+P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,2115))
 # ---- Recovery
 body=stats([('복구 저장 서버','연결됨','kms-rec-01 · [다른 전산실 위치]'),('전송 지연','0.4초','변경이 생기는 즉시 전송'),('마지막 전체 스냅샷','12-24 02:00','하루 1회 · 이후는 변경 기록'),('마지막 복구 훈련','[훈련 일자]','분기 1회 권장')])
 body+=sec('실시간으로 보내는 데이터',table([('데이터',20,L),('내용',38,L),('전송',22,L),('상태',20,L)],[
@@ -600,7 +601,7 @@ body+=sec('지정 외 항목',table([('장비',13,L),('장비에서 발견된 �
  [mono('san-sw-core-a'),'관리 접속 허용 주소에 '+mono('10.20.3.0/24')+' 추가됨','게이트 노드 3대만','허용 IP 추가',mono('12-24 09:30'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('예외 등록')+'</span>'],
  [mono('san-sw-core-a'),'telnet 접속이 켜져 있음','SSH만','접근 방식 추가',mono('12-24 09:30'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('예외 등록')+'</span>'],
  [mono('san-array-01'),'허용 호스트에 벤더 주소 '+mono('10.30.9.5')+' 가 남아 있음','작업이 끝나면 삭제','만료된 허용',mono('12-24 02:00'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('예외 등록')+'</span>'],
-],1120),'san-sw-core-a의 추가된 대역은 모니터링 화면의 우회 접속 경보(출발지 10.20.3.77)와 같은 대역입니다. 이 시스템은 장비 설정을 스스로 고치지 않고 알리기만 합니다. 고치는 일은 승인된 세션에서 사람이 하고, 다음 점검에서 사라졌는지 확인합니다. 예외 등록은 결재자 2명의 승인이 필요하고 <a href="Requests.dc.html">계정 · 권한 결재</a> 화면에서 처리합니다.')
+],1120),'san-sw-core-a의 추가된 대역은 모니터링 화면의 우회 접속 경보(출발지 10.20.3.77)와 같은 대역이고, 그 접속은 <a href="LogCheck.dc.html">로그 점검</a>에서 볼 수 있습니다. 이 시스템은 장비 설정을 스스로 고치지 않고 알리기만 합니다. 고치는 일은 승인된 세션에서 사람이 하고, 다음 점검에서 사라졌는지 확인합니다. 예외 등록은 결재자 2명의 승인이 필요하고 <a href="Requests.dc.html">계정 · 권한 결재</a> 화면에서 처리합니다.')
 am=mail('보안 점검 알람','보안 관리자 · 감사자','[the DVC Gate KMS] 장비 ACL에서 지정하지 않은 설정이 발견됐습니다',['점검 시각: 12-24 09:30','san-sw-core-a · 지정 외 항목 2건 (허용 IP 추가 1, 접근 방식 추가 1)','san-array-01 · 지정 외 항목 1건 (만료된 허용 1)','관리 콘솔의 "보안 점검" 화면에서 내용을 확인하고 조사하거나 예외로 등록해 주세요.'],'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">발견된 IP와 설정 값은 메일에 싣지 않고 콘솔에서만 보여 줍니다.</p>')
 body+=sec('알람 메일',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px">{am}'+cards([
  ('보내는 때','처음 발견한 즉시','해결되거나 예외로 등록될 때까지 하루 1번 다시 보냄'),
@@ -680,16 +681,89 @@ body+=sec('처리된 요청',table([('번호',8,L),('요청자',12,L),('대상',
  [mono('#214'),mono('kim.storage'),mono('isilon-prod-01'),'녹화 파일 내려받기 · 감사 대응',mono('park.sec')+' · '+mono('jung.ciso'),chip('승인 · 완료')],
 ],1000),'승인된 접근은 정해진 시간이 지나면 자동으로 회수됩니다. 요청자는 장비 접속 화면의 내 요청에서 진행 상황과 결재자 연락처를 봅니다.')
 P.append(page('AccessApprovals','접속 · 명령 결재','접속 승인','민감한 장비 접속과 파괴적인 명령은 결재 권한이 있는 사람 2명의 승인을 받아야 실행됩니다. 결재자는 감사자처럼 장비 접속 화면에 들어오지 않는 사람도 있으므로, 결재는 관리 콘솔에서 합니다.',body,960))
-# session log, console
-st=gsrc('Audit',[
- ('비밀번호 불일치 5회 · 계정 잠금 · 알림 발송','포털 · 비상 계정은 원격 로그인 불가 · 5회 시도 · 알림 발송'),
- ('>TOTP<','>OTP + 이메일 인증번호<'),
- (('승인 park.sec',2),'승인 park.sec · jung.ciso'),
- ('접근 부여 (만료 12-30)','접근 부여 (만료 12-30) · 승인 jung.ciso'),
- ('font-weight: 700">감사 로그</h2>','font-weight: 700">접속 감사 로그</h2>'),
- ('관리자도 수정·삭제할 수 없습니다.','어떤 역할도 수정·삭제할 수 없습니다.')])
+# session log, console: search and export
+st=gsrc('Audit')
 banner=re.search(r'<div style="display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: #DCFCE7[^\n]*</div>',st).group(0)
-P.append(page('Sessions','세션 기록 · 접속 감사 로그','세션 기록 · 접속 감사 로그','장비에 접속한 모든 세션의 녹화와 접속 기록입니다. 감사자와 보안 관리자가 관리 콘솔에서 보고, 장비 사용자는 다른 사람의 기록을 볼 수 없습니다.',banner+st[st.index('<section'):st.rindex('</div>\n</x-dc>')],1020))
+def lab(i,l,x,hint=''):
+    h2=f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else ''
+    return f'<div style="display: flex; flex-direction: column; gap: 6px; min-width: 0"><label for="{i}" style="font-size: 13px; font-weight: 500">{l}</label>{x}{h2}</div>'
+def sel(i,opts,cur=0):
+    o=''.join(f'<option{" selected" if k==cur else ""}>{v}</option>' for k,v in enumerate(opts))
+    return f'<select id="{i}" style="{inp}; background: #FFFFFF">{o}</select>'
+def tin(i,typ='text',ph='',val=''):
+    v=f' value="{val}"' if val else ''
+    return f'<input id="{i}" type="{typ}" placeholder="{ph}"{v} style="{inp}; background: #FFFFFF">'
+pb='height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap'
+def sech(title,count='',right=''):
+    c=f'<span style="font-size: 13px; color: #4B5563">{count}</span>' if count else ''
+    return f'<div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap"><div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap"><h2 style="margin: 0; font-size: 18px; font-weight: 700">{title}</h2>{c}</div>{right}</div>'
+def secx(head,body,note=''):
+    n=f'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
+    return f'<section style="display: flex; flex-direction: column; gap: 12px">{head}{body}{n}</section>'
+card='background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px'
+DEV=['모든 장비','isilon-prod-01','isilon-prod-01 WebUI','isilon-dr-01','san-array-01','san-sw-core-a','san-sw-core-b']
+flt=f'<div role="search" aria-label="기록 검색" style="{card}; display: flex; flex-direction: column; gap: 16px"><div style="display: grid; grid-template-columns: 1fr 1.1fr 0.8fr 1fr 1fr 1.4fr; gap: 16px; align-items: start">'
+flt+=lab('q-user','사용자',tin('q-user',ph='계정 이름'))+lab('q-dev','장비',sel('q-dev',DEV))+lab('q-how','방식',sel('q-how',['전체','SSH','HTTPS']))
+flt+=lab('q-from','시작일',tin('q-from','date',val='2026-12-18'))+lab('q-to','종료일',tin('q-to','date',val='2026-12-24'))+lab('q-text','검색어',tin('q-text',ph='사유, 변경 번호, 내용'))
+flt+=f'</div><div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">검색</button>'+btn('조건 지우기')+'<span style="font-size: 13px; color: #4B5563">조건은 아래 두 목록에 함께 적용됩니다. 기본은 최근 7일이고, 보존 기간 [보존 기간] 안의 기록만 찾을 수 있습니다.</span></div></div>'
+more='<div style="display: flex; justify-content: center">'+btn('더 보기')+'</div>'
+ing=chip('녹화 중','r')
+body=banner+secx(sech('검색 조건'),flt)
+body+=secx(sech('세션 기록','조건에 맞는 세션 32건 · 최근 6건 표시',btn('내보내기 (CSV)')),table([('시작',10,L),('종료',8,L),('사용자',10,L),('접속 IP',10,L),('장비',17,L),('방식',7,L),('길이',8,L),('사유 · 승인',22,L),('녹화',8,Rr)],[
+ [mono('12-24 09:11'),'진행 중','oh.san',mono('10.20.1.22'),'san-array-01','SSH','—','LUN 확인 CHG-1193 · 승인 park.sec · jung.ciso',ing],
+ [mono('12-24 09:02'),'진행 중','kim.storage',mono('10.20.1.15'),'isilon-prod-01','SSH','—','정기 점검 CHG-1182',ing],
+ [mono('12-24 08:54'),'진행 중','oh.san',mono('10.20.1.22'),'isilon-prod-01 WebUI','HTTPS','—','용량 점검 CHG-1188',ing],
+ [mono('12-23 18:42'),mono('19:13'),'kim.storage',mono('10.20.1.15'),'isilon-prod-01','SSH',mono('00:31:10'),'CHG-1179',btn('재생')],
+ [mono('12-23 14:05'),mono('14:13'),'oh.san',mono('10.20.1.22'),'san-array-01','SSH',mono('00:08:54'),'LUN 증설 CHG-1190 · 승인 park.sec · jung.ciso',btn('재생')],
+ [mono('12-22 16:17'),mono('16:31'),'oh.san',mono('10.20.1.22'),'san-sw-core-a','SSH',mono('00:14:02'),'조닝 변경 · 승인 park.sec · jung.ciso',btn('재생')],
+],1100)+more,'내보내기는 지금 조건에 맞는 기록 전체를 CSV 파일로 만듭니다. 녹화는 들어가지 않습니다. 내보낼 때 OTP로 다시 인증하고, 누가 어떤 조건으로 몇 건을 내보냈는지 접속 감사 로그에 남습니다. 녹화 파일을 내려받으려면 결재자 2명의 승인이 필요합니다. 게이트 노드를 거치지 않은 접속은 세션이 없어 이 목록에 나오지 않으며, <a href="LogCheck.dc.html">로그 점검</a>에서 따로 찾습니다.')
+body+=secx(sech('접속 감사 로그','조건에 맞는 기록 412건 · 최근 7건 표시',btn('내보내기 (CSV)')),table([('시각',13,L),('행위자',11,L),('IP',11,L),('이벤트',12,L),('내용',43,L),('결과',10,Rr)],[
+ [mono('12-24 09:30:12'),'시스템','—','로그 점검','san-sw-core-a · 게이트 노드를 거치지 않은 SSH 로그인 · 알람 메일 발송',chip('경보','r')],
+ [mono('12-24 09:15:31'),'kim.storage',mono('10.20.1.15'),'명령 차단','isilon-prod-01 · 스냅샷 일괄 삭제 → 승인 요청 #218',chip('차단','a')],
+ [mono('12-24 09:02:44'),'kim.storage',mono('10.20.1.15'),'세션 시작','isilon-prod-01 · SSH · 호스트 키 일치',chip('정상')],
+ [mono('12-24 09:02:10'),'kim.storage',mono('10.20.1.15'),'MFA 성공','OTP + 이메일 인증번호',chip('정상')],
+ [mono('12-24 03:41:07'),'admin',mono('10.99.4.200'),'로그인 실패','포털 · 비상 계정은 원격 로그인 불가 · 5회 시도 · 알림 발송',chip('실패','r')],
+ [mono('12-23 18:10:02'),'park.sec',mono('10.20.1.30'),'권한 변경','oh.san 에게 san-array-01 접근 부여 (만료 12-30) · 승인 jung.ciso',chip('정상')],
+ [mono('12-23 17:02:40'),'jung.ciso',mono('10.20.1.11'),'기록 내보내기','세션 기록 · 12-01 ~ 12-23 · 사용자 oh.san · 41건 · CSV',chip('정상')],
+],1100)+more,'감사 로그는 추가만 가능하며, 어떤 역할도 수정·삭제할 수 없습니다. 검색과 내보내기는 이 화면을 볼 수 있는 감사자와 보안 관리자만 할 수 있습니다.')
+P.append(page('Sessions','세션 기록 · 접속 감사 로그','세션 기록 · 접속 감사 로그','장비에 접속한 모든 세션의 녹화와 접속 기록입니다. 사용자, 장비, 기간으로 찾아보고 파일로 내보낼 수 있습니다. 감사자와 보안 관리자가 관리 콘솔에서 보고, 장비 사용자는 다른 사람의 기록을 볼 수 없습니다.',body,1785))
+# ---- LogCheck: device login logs against gate sessions
+body=stats([('점검 대상 장비','5','스토리지 2 · SAN 어레이 1 · FC 스위치 2'),('마지막 점검','12-24 09:30','30분마다 · 다음 10:00'),('허가되지 않은 접속','2','새 항목 1 · 조사 중 1'),('알람 메일','2건 발송','12-19 17:00 · 12-24 09:30')])
+body+=sec('대조 기준',table([('확인하는 것',14,L),('장비 로그에서 읽는 값',22,L),('게이트 노드 기록과 비교',36,L),('어긋나면',28,L)],[
+ ['출발지','로그인한 쪽의 주소','게이트 노드 3대 (gate-kr-01 ~ 03) 중 하나인지','게이트 노드를 거치지 않은 접속'],
+ ['세션','로그인 · 로그아웃 시각','같은 시각에 그 장비로 연 게이트 세션이 있는지 (오차 2분 이내)','짝이 되는 세션이 없는 접속'],
+ ['계정','로그인한 장비 계정','금고가 그 세션에 꺼내 준 계정인지','금고에 없는 계정 · 꺼내 주지 않은 계정'],
+ ['방식','SSH · HTTPS · 콘솔 등','접근 정책이 허용한 방식인지','허용하지 않은 방식 (telnet, 직렬 콘솔 등)'],
+],1000),'네 가지가 모두 맞아야 "세션과 일치"입니다. 하나라도 어긋나면 허가되지 않은 접속으로 보고 알립니다. 등록한 예외(모니터링 서버의 읽기 전용 수집)와 이 시스템이 점검하려고 한 로그인은 빼고 셉니다. 반대로 게이트 세션은 있는데 장비 로그에 흔적이 없거나, 로그가 줄거나 비는 구간이 있어도 알립니다. 2분은 가정한 값입니다.')
+bad1=chip('1건','r')
+body+=secx(sech('점검 결과','로그인 기록은 최근 7일',btn('지금 점검')),table([('장비',14,L),('종류',13,L),('수집 방식',17,L),('마지막 수집',12,L),('로그인 기록',12,L),('세션과 일치',11,L),('허가되지 않은 접속',13,L),('동작',8,Rr)],[
+ [mono('isilon-prod-01'),'Isilon (OneFS)','읽기 전용 계정 · SSH',mono('12-24 09:30'),'21','21','0','<br>'],
+ [mono('isilon-dr-01'),'Isilon (OneFS)','읽기 전용 계정 · SSH',mono('12-24 09:30'),'3','3','0','<br>'],
+ [mono('san-array-01'),'SAN 스토리지','읽기 전용 계정 · SSH',mono('12-24 09:30'),'6','5',bad1,btn('보기')],
+ [mono('san-sw-core-a'),'FC 스위치','읽기 전용 계정 · SSH',mono('12-24 09:30'),'4','3',bad1,btn('보기')],
+ [mono('san-sw-core-b'),'FC 스위치','읽기 전용 계정 · SSH',mono('12-24 09:30'),chip('수집 실패 · 로그인 불가','a'),'알 수 없음','알 수 없음',btn('재시도')],
+],1000),'세션과 일치한 32건은 <a href="Sessions.dc.html">세션 기록</a> 화면의 최근 7일 세션 32건과 같은 건수입니다. 수집에 실패한 장비는 "이상 없음"으로 치지 않고 따로 알립니다. san-sw-core-b는 보안 점검의 수집 실패와 같은 원인입니다.')
+body+=sec('허가되지 않은 접속',table([('장비',12,L),('장비 로그의 로그인',14,L),('출발지',9,L),('계정',8,L),('어긋난 점',24,L),('발견',10,L),('알람 메일',8,L),('상태 · 동작',15,Rr)],[
+ [mono('san-sw-core-a'),mono('12-24 09:21')+' · SSH',mono('10.20.3.77'),mono('admin'),'출발지가 게이트 노드가 아님 · 짝이 되는 세션 없음',mono('12-24 09:30'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('닫기')+'</span>'],
+ [mono('san-array-01'),mono('12-19 16:40')+' · SSH',mono('10.30.9.5'),mono('support2'),'금고에 없는 계정 · 출발지가 게이트 노드가 아님',mono('12-19 17:00'),chip('발송됨'),chip('조사 중 · park.sec','a')],
+],1120),'san-sw-core-a의 출발지는 <a href="AclCheck.dc.html">보안 점검</a>에서 발견된 추가 대역(10.20.3.0/24) 안의 주소이고, 모니터링 화면의 우회 접속 경보와 같은 건입니다. san-array-01의 support2는 금고의 미관리 계정 탐지에도 올라 있습니다. 이 시스템은 장비의 계정이나 설정을 스스로 바꾸지 않고 알리기만 합니다. 닫을 때는 사유를 적어야 하고, 닫은 사람과 사유가 감사 로그에 남으며 감사자에게 메일로 갑니다.')
+cfg=f'<div style="{card}; display: flex; flex-direction: column; gap: 16px"><div style="display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 16px; align-items: start">'
+cfg+=lab('c-int','로그를 가져오는 주기',sel('c-int',['5분마다','10분마다','15분마다','30분마다 (기본)','1시간마다'],3),'지금 30분마다 · 다음 점검 10:00')
+cfg+=lab('c-skew','시각 오차 허용',sel('c-skew',['1분','2분 (기본)','5분'],1),'장비와 게이트 노드의 시계 차이')
+cfg+='<div style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 13px; font-weight: 500">세션이 끝난 직후</span><label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px"><input type="checkbox" checked style="width: 20px; height: 20px"> 그 장비를 바로 한 번 더 점검</label></div>'
+cfg+=f'</div><div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">설정 저장</button><span style="font-size: 13px; color: #4B5563">마지막 변경 없음 · 기본값 사용 중</span></div></div>'
+body+=sec('점검 설정',cfg,'주기는 보안 관리자가 바꿉니다. 주기를 줄이는 변경은 바로 적용됩니다. 주기를 늘리거나 세션 종료 직후 점검을 끄는 변경은 탐지를 늦추므로 결재자 1명의 승인을 받은 뒤 적용되고, <a href="Requests.dc.html">계정 · 권한 결재</a> 화면에서 처리합니다. 누가 언제 바꿨는지는 감사 로그에 남습니다. 고를 수 있는 범위(5분 ~ 1시간)와 기본값 30분은 가정한 값입니다.')
+am=mail('로그 점검 알람','보안 관리자 · 감사자','[the DVC Gate KMS] 허가되지 않은 장비 접속이 발견됐습니다',['점검 시각: 12-24 09:30','san-sw-core-a · 허가되지 않은 접속 1건 (게이트 노드를 거치지 않은 SSH 로그인)','관리 콘솔의 "로그 점검" 화면에서 내용을 확인하고 조사해 주세요.','확인을 마치면 사유를 적어 닫을 수 있고, 그 내용은 감사자에게 전달됩니다.'],'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">출발지 주소와 계정 이름은 메일에 싣지 않고 콘솔에서만 보여 줍니다.</p>')
+body+=sec('알람 메일',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px">{am}'+cards([
+ ('보내는 때','처음 발견한 즉시','닫을 때까지 하루 1번 다시 보냄'),
+ ('받는 사람','보안 관리자 · 감사자','받는 사람은 알림 규칙에서 바꿀 수 있고 SIEM에도 함께 보냄'),
+ ('수집 실패','따로 알림','로그를 못 가져온 장비도 메일로 알려 빈틈을 숨기지 않음')],200)+'</div>')
+body+=sec('점검 방식과 한계',cards([
+ ('수집 계정','금고의 읽기 전용 계정','보안 점검과 같은 계정으로 읽기만 하고, 로그를 지울 수 없음'),
+ ('읽는 로그','[장비와 OS 버전별 확정 필요]','Isilon, SAN 어레이, FC 스위치마다 로그인 기록을 읽는 방법이 다름'),
+ ('시계','시각 동기화 필요','장비와 게이트 노드의 시계가 어긋나면 정상 접속도 어긋나 보여서 오차를 허용함'),
+ ('한계','로그를 지운 접속','관리자 권한으로 들어와 로그를 지우면 놓칠 수 있음 · 실시간 전송(syslog)을 더할지는 아직 정하지 않음')],220))
+P.append(page('LogCheck','장비 로그 점검 · 허가되지 않은 접속','로그 점검 · 허가되지 않은 접속','장비에 남은 로그인 기록을 주기적으로 가져와 게이트 노드의 세션 기록과 대조합니다. 짝이 맞지 않는 로그인은 허가되지 않은 접속으로 보고 메일로 알립니다.',body,2365))
 ipsec=sec('접속 IP',cards([
  ('허용된 내 접속 IP','10.20.1.15','방화벽 적용됨 · 3 / 3 노드 · 장비 접속과 관리 콘솔'),
  ('변경하려면','신청 → 결재자 1명 승인','승인되면 이전 IP를 빼고 새 IP를 넣습니다 · 접수 메일에 결재자 연락처 표시'),
@@ -705,13 +779,16 @@ gpage('Monitor','Monitor','실시간 모니터링',1110,[
  ('admin 계정 5회 실패 후 잠금','포털 · 비상 계정 admin 로그인 5회 시도'),
  ('margin-top: 4px">2</div><div style="font-size: 13px; color: #4B5563; margin-top: 4px">가장 오래된 요청 09:12</div>','margin-top: 4px">3</div><div style="font-size: 13px; color: #4B5563; margin-top: 4px">가장 오래된 요청 09:12</div>'),
  ('스냅샷 삭제 1 · 계정 변경 3','스냅샷 삭제 2 · 계정 변경 2'),
+ ('>12-24 09:31<','>12-24 09:30<'),
+ ('(출발지 10.20.3.77)</td>'+mtd+chip('높음','r')+'</td><td style="padding: 14px 16px; font-size: 14px; line-height: 1.5; border-bottom: 1px solid #EEF0F4; text-align: right; padding-top: 8px; padding-bottom: 8px; white-space: nowrap">'+btn('조사')+'</td></tr>','(출발지 10.20.3.77)</td>'+mtd+chip('높음','r')+'</td><td style="padding: 14px 16px; font-size: 14px; line-height: 1.5; border-bottom: 1px solid #EEF0F4; text-align: right; padding-top: 8px; padding-bottom: 8px; white-space: nowrap"><a href="LogCheck.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; font-size: 14px; font-weight: 500">로그 점검</a></td></tr>'),
+ ('우회 접속은 장비의 로그인 기록과 게이트 노드 세션 기록을 대조해 찾습니다.','우회 접속은 <a href="LogCheck.dc.html">로그 점검</a>이 장비의 로그인 기록과 게이트 노드 세션 기록을 대조해 찾습니다.'),
  (mrow('12-24 09:15'),mrow('12-24 09:30')+mtd+'장비 ACL</td>'+mtd+'san-sw-core-a 지정 외 항목 2건 · san-array-01 1건</td>'+mtd+chip('높음','r')+'</td><td style="padding: 14px 16px; font-size: 14px; line-height: 1.5; border-bottom: 1px solid #EEF0F4; text-align: right; padding-top: 8px; padding-bottom: 8px; white-space: nowrap"><a href="AclCheck.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; font-size: 14px; font-weight: 500">보안 점검</a></td></tr>'+mrow('12-24 09:15'))])
 poladd=sec('정책을 바꿀 때',cards([
  ('넓히는 변경','결재자 1명 승인 뒤 적용','사용자, 장비, 시간, IP를 더하거나 명령 차단을 푸는 변경'),
  ('좁히는 변경','바로 적용','막는 방향의 변경은 보안 관리자가 바로 실행하고 기록을 남김'),
  ('장비 ACL 기준','자동으로 따라감','정책이 바뀌면 보안 점검의 기준도 함께 바뀜')]),'넓히는 변경은 <a href="Requests.dc.html">계정 · 권한 결재</a> 화면에서 승인합니다. 승인 인원은 가정한 값입니다.')
 gpage('Policy','Policy','접근 정책 · 명령어 통제',1230,[('padding-bottom: 8px">1건</td>','padding-bottom: 8px">2건</td>')],add=poladd)
-gpage('Vault','Vault','계정 · 비밀번호 금고',1080,[('매일 장비의 계정 목록을 수집해 금고와 비교합니다.','보안 점검과 같은 수집(30분마다)으로 장비의 계정 목록을 받아 금고와 비교합니다.')])
+gpage('Vault','Vault','계정 · 비밀번호 금고',1080,[('12-22 22:31 (세션 종료)','12-22 16:31 (세션 종료)'),('12-23 18:43 (세션 종료)','12-23 19:13 (세션 종료)'),('매일 장비의 계정 목록을 수집해 금고와 비교합니다.','보안 점검과 같은 수집(30분마다)으로 장비의 계정 목록을 받아 금고와 비교합니다.')])
 # ---- Setup (install time)
 adm=table([('이름',10,L),('회사 이메일',27,L),('전화번호',13,L),('역할',24,L),('결재 권한',10,L),('접속 IP',16,L)],[
  ['정○○',mono('jung.ciso@[회사 도메인]'),'[전화번호]','감사자',chip('있음'),mono('10.20.1.11')],
@@ -738,7 +815,7 @@ W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('포털 · 포트 8443 · 사내망 전체',['Signup','Activate','MfaSettings','MfaEnroll']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
- ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','Admins','Requests','Network']),
+ ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
