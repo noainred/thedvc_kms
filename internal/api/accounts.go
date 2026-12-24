@@ -15,8 +15,9 @@ import (
 // node, and the callers get back yes or no.
 
 var (
-	errNoAccounts = errors.New("api: accounts are not set up on this key node")
-	errMail       = errors.New("api: the mail server did not take the mail")
+	errNoAccounts  = errors.New("api: accounts are not set up on this key node")
+	errMail        = errors.New("api: the mail server did not take the mail")
+	errNoMailLogin = errors.New("api: this key node is not set up to log in to a mail server (no mail.username in the configuration)")
 )
 
 type adminIn struct {
@@ -124,6 +125,45 @@ func (s *Server) accountRoutes(add route) {
 			MailTested bool `json:"mail_tested"`
 		}{ok, s.mailTested.Load()}, err
 	}))
+	// The password at the mail server: entered at the server itself,
+	// kept encrypted, never given back.
+	add("GET /v1/mail/password", permLocal, false, func(c caller, r *http.Request) (any, error) {
+		if s.mailLogin == nil {
+			return nil, errNoMailLogin
+		}
+		set, at, err := s.mailLogin.IsSet()
+		out := struct {
+			Set bool       `json:"set"`
+			At  *time.Time `json:"at,omitempty"`
+		}{Set: set}
+		if set {
+			out.At = &at
+		}
+		return out, err
+	})
+	add("PUT /v1/mail/password", permLocal, false, func(c caller, r *http.Request) (any, error) {
+		if s.mailLogin == nil {
+			return nil, errNoMailLogin
+		}
+		var in struct {
+			Password string `json:"password"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if err := s.mailLogin.Set(c.actor, in.Password); err != nil {
+			return nil, err
+		}
+		// A new password has not been seen to work yet.
+		s.mailTested.Store(false)
+		return done, nil
+	})
+	add("DELETE /v1/mail/password", permLocal, false, func(c caller, r *http.Request) (any, error) {
+		if s.mailLogin == nil {
+			return nil, errNoMailLogin
+		}
+		return done, s.mailLogin.Clear(c.actor)
+	})
 	// The mail test of the installation: one mail to a company address.
 	add("POST /v1/mail/test", permLocal, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
@@ -421,6 +461,8 @@ func classifyAccount(err error) (int, string) {
 		// Only the admin socket gets here; the reason helps whoever sets
 		// the mail server up, and holds nothing of a mail.
 		return http.StatusBadGateway, strings.TrimPrefix(err.Error(), "api: ")
+	case errors.Is(err, errNoMailLogin):
+		return http.StatusConflict, strings.TrimPrefix(err.Error(), "api: ")
 	case errors.Is(err, errNoAccounts):
 		return http.StatusServiceUnavailable, "accounts are not set up on this key node"
 	case errors.Is(err, account.ErrCode):

@@ -378,6 +378,7 @@ func TestAccountClientsAreChecked(t *testing.T) {
 		"a door without login":      {Name: "gate", Allow: []string{PermStatus}, Door: account.DoorConsole},
 		"an unknown door":           {Name: "gate", Allow: []string{PermAccountsLogin}, Door: "back"},
 		"the account secrets' key":  {Name: "gate", Allow: []string{PermDecrypt}, Keys: []string{"otp-seed"}},
+		"the mail login's key":      {Name: "gate", Allow: []string{PermDecrypt}, Keys: []string{"mail-cred"}},
 		"the setup permission":      {Name: "gate", Allow: []string{permLocal}},
 		"a misspelt account permit": {Name: "gate", Allow: []string{"accounts.logins"}, Door: account.DoorConsole},
 	} {
@@ -386,13 +387,17 @@ func TestAccountClientsAreChecked(t *testing.T) {
 		}
 	}
 	// No pattern reaches the key of the account secrets.
-	for _, keys := range [][]string{{"*"}, {"otp-*"}, {"otp-seed*"}} {
+	for _, keys := range [][]string{{"*"}, {"otp-*"}, {"otp-seed*"}, {"mail-*"}, {"m*"}} {
 		c := Client{Name: "gate", Allow: []string{PermEncrypt, PermDecrypt}, Keys: keys}
-		if c.allows(PermEncrypt, "otp-seed") || c.allows(PermDecrypt, "otp-seed") {
-			t.Errorf("%v reaches the key of the account secrets", keys)
+		for _, key := range []string{"otp-seed", "mail-cred"} {
+			if c.allows(PermEncrypt, key) || c.allows(PermDecrypt, key) {
+				t.Errorf("%v reaches %s", keys, key)
+			}
 		}
 	}
-	if (caller{local: true}).allows(PermDecrypt, "otp-seed") {
-		t.Error("the admin socket may decrypt account secrets")
+	for _, key := range []string{"otp-seed", "mail-cred"} {
+		if (caller{local: true}).allows(PermDecrypt, key) || (caller{local: true}).allows(PermEncrypt, key) {
+			t.Errorf("the admin socket may use %s", key)
+		}
 	}
 }

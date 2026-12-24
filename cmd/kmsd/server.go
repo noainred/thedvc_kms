@@ -79,8 +79,14 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	// The account directory, and the mailer its codes go out through.
 	var dir *account.Directory
 	if cfg.Accounts != nil {
-		mails, err := mailer.New(mailer.Config{Server: cfg.Mail.Server, TLS: cfg.Mail.TLS, CAFile: cfg.Mail.CAFile,
-			From: cfg.Mail.From, Contact: cfg.Mail.Contact, Audit: auditLog, Logf: log.Printf})
+		mcfg := mailer.Config{Server: cfg.Mail.Server, TLS: cfg.Mail.TLS, CAFile: cfg.Mail.CAFile,
+			From: cfg.Mail.From, Contact: cfg.Mail.Contact, Audit: auditLog, Logf: log.Printf}
+		if cfg.Mail.Username != "" {
+			login := &mailer.Password{Store: store, Keys: core, Audit: auditLog, Server: cfg.Mail.Server, Username: cfg.Mail.Username}
+			mcfg.Username, mcfg.Password = cfg.Mail.Username, login.Get
+			srv.SetMailLogin(login)
+		}
+		mails, err := mailer.New(mcfg)
 		if err != nil {
 			return err
 		}

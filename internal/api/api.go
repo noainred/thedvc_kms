@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/kms"
@@ -96,7 +97,7 @@ func (c *Client) allows(perm, key string) bool {
 	if key == "" {
 		return true
 	}
-	if key == kms.OTPSeedKey {
+	if kms.Internal(key) {
 		return false
 	}
 	for _, k := range c.Keys {
@@ -125,6 +126,7 @@ type Server struct {
 	// the mail server since this process started.
 	mailTest   func(ctx context.Context, to string) error
 	mailTested atomic.Bool
+	mailLogin  MailLogin
 	clients    map[string]*Client
 	hardening  Hardening
 	version    string
@@ -146,6 +148,17 @@ func (s *Server) SetAccounts(d *account.Directory) { s.accounts = d }
 // registered twice, so they are registered only after a test mail was
 // taken by the mail server. Call it before serving.
 func (s *Server) SetMailTest(fn func(ctx context.Context, to string) error) { s.mailTest = fn }
+
+// MailLogin keeps the key node's password at the mail server.
+type MailLogin interface {
+	Set(a kms.Actor, password string) error
+	Clear(a kms.Actor) error
+	IsSet() (bool, time.Time, error)
+}
+
+// SetMailLogin gives the server the place the mail server password is
+// kept, for a mail server that wants a login. Call it before serving.
+func (s *Server) SetMailLogin(l MailLogin) { s.mailLogin = l }
 
 // New builds a server. It refuses a client list with unknown permissions
 // or repeated names, so that a typing mistake cannot widen or silently
@@ -169,8 +182,8 @@ func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
 			if k == "" || strings.Contains(strings.TrimSuffix(k, "*"), "*") {
 				return nil, fmt.Errorf("api: client %q has key pattern %q; a pattern is a key name, optionally ending in one \"*\"", c.Name, k)
 			}
-			if k == kms.OTPSeedKey {
-				return nil, fmt.Errorf("api: client %q lists the key %q; it holds the account secrets and only the key node uses it. Give the client accounts.login instead", c.Name, k)
+			if kms.Internal(k) {
+				return nil, fmt.Errorf("api: client %q lists the key %q; only the key node itself uses it. For logins give the client accounts.login instead", c.Name, k)
 			}
 		}
 		login := c.allows(PermAccountsLogin, "")
@@ -226,7 +239,7 @@ func (c caller) allows(perm, key string) bool {
 		case PermAccountsApply, PermAccountsLogin, PermAccountsDecide, PermAccountsManage:
 			return false
 		case PermEncrypt, PermDecrypt:
-			return key != kms.OTPSeedKey
+			return !kms.Internal(key)
 		}
 		return true
 	}

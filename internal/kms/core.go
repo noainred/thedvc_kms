@@ -55,9 +55,25 @@ func isNotFound(err error) bool { return errors.Is(err, ErrNotFound) }
 // Names of the purpose keys made at initialization.
 const (
 	AuditKey       = "audit-sign"  // signs the audit log
-	OTPSeedKey     = "otp-seed"    // encrypts users' OTP seeds
+	OTPSeedKey     = "otp-seed"    // encrypts what proves who a user is: OTP seeds, password hashes
+	MailCredKey    = "mail-cred"   // encrypts the key node's own login at the mail server
 	vaultKeyPrefix = "vault-cred-" // + region: encrypts device account secrets
 )
+
+// Internal reports whether only the key node itself uses the key. No
+// caller of the key API encrypts or decrypts with such a key, whatever
+// its client entry says.
+func Internal(name string) bool { return name == OTPSeedKey || name == MailCredKey }
+
+// systemKeys are the keys the key node needs, in the order they are made.
+func (c *Core) systemKeys() []struct{ name, typ string } {
+	return []struct{ name, typ string }{
+		{AuditKey, TypeEd25519},
+		{VaultKey(c.region), TypeAES},
+		{OTPSeedKey, TypeAES},
+		{MailCredKey, TypeAES},
+	}
+}
 
 const (
 	storeKeySeal    = "seal"
@@ -145,7 +161,7 @@ func VaultKey(region string) string { return vaultKeyPrefix + region }
 // isSystemKey reports whether the key node itself needs the key: the keys
 // made at initialization. They can be rotated and disabled, never deleted.
 func (c *Core) isSystemKey(name string) bool {
-	return name == AuditKey || name == OTPSeedKey || name == VaultKey(c.region)
+	return name == AuditKey || name == OTPSeedKey || name == MailCredKey || name == VaultKey(c.region)
 }
 
 // holdsValuesOf reports whether the values encrypted with a key are stored
@@ -201,11 +217,7 @@ func (c *Core) Init(a Actor, shares, threshold int) ([][]byte, error) {
 	now := c.now().UTC()
 	ring := &keyring{Keys: map[string]*keyEntry{}}
 	defer ring.wipe()
-	for _, k := range []struct{ name, typ string }{
-		{AuditKey, TypeEd25519},
-		{VaultKey(c.region), TypeAES},
-		{OTPSeedKey, TypeAES},
-	} {
+	for _, k := range c.systemKeys() {
 		if err := ring.add(k.name, k.typ, now); err != nil {
 			return nil, err
 		}
@@ -303,6 +315,20 @@ func (c *Core) Unseal(a Actor, share []byte) (Status, error) {
 		// No audit record, no unsealed key node.
 		c.sealLocked()
 		return c.statusLocked(), err
+	}
+	// A key node initialized by an earlier version may lack a key this
+	// version needs. It is made now and recorded; without it the key
+	// node does not stay unsealed.
+	for _, k := range c.systemKeys() {
+		if _, ok := c.ring.Keys[k.name]; ok {
+			continue
+		}
+		err := c.mutateRing(System, "key.create", k.name, map[string]string{"type": k.typ, "reason": "a key this version needs was missing"},
+			func(r *keyring) error { return r.add(k.name, k.typ, c.now().UTC()) })
+		if err != nil {
+			c.sealLocked()
+			return c.statusLocked(), err
+		}
 	}
 	return c.statusLocked(), nil
 }

@@ -108,6 +108,8 @@ func main() {
 		err = cmdAuditVerify(args)
 	case "mail-test":
 		err = withAdmin(args, cmdMailTest)
+	case "mail-password":
+		err = withAdmin(args, cmdMailPassword)
 	case "accounts-setup":
 		err = withAdmin(args, cmdAccountsSetup)
 	case "help", "-h", "--help":
@@ -138,6 +140,8 @@ func usage() {
   audit-keys    print the audit log's public keys
   audit-verify  check an audit log file                 (-log FILE [-keys FILE])
   mail-test ADDRESS    send one test mail to a company address
+  mail-password        enter the password of a mail server that wants a login
+                       ("mail-password clear" removes it, "mail-password status" shows whether one is kept)
   accounts-setup FILE  register the first administrators, once
   version       print the version of this program
 
@@ -505,5 +509,44 @@ func cmdAccountsSetup(a *admin, args []string) error {
 	fmt.Printf("\nRegistered %d administrators. This cannot be done again.\n"+
 		"Each of them was mailed an activation code. It works once, for 24 hours:\n"+
 		"they set a password and register an OTP with it before they can log in.\n", len(admins))
+	return nil
+}
+
+// cmdMailPassword enters, removes or reports the key node's password at
+// the mail server. It is typed here, at the server, and kept encrypted in
+// the key node; it is in no file and is never shown again.
+func cmdMailPassword(a *admin, args []string) error {
+	switch {
+	case len(args) == 1 && args[0] == "clear":
+		if err := a.do("DELETE", "/v1/mail/password", nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("The mail server password was removed.")
+		return nil
+	case len(args) == 1 && args[0] == "status":
+		var st struct {
+			Set bool       `json:"set"`
+			At  *time.Time `json:"at"`
+		}
+		if err := a.do("GET", "/v1/mail/password", nil, &st); err != nil {
+			return err
+		}
+		if st.Set && st.At != nil {
+			fmt.Printf("A mail server password is kept, entered %s.\n", st.At.Local().Format("2006-01-02 15:04"))
+		} else {
+			fmt.Println("No mail server password is kept.")
+		}
+		return nil
+	case len(args) != 0:
+		return errors.New("usage: kmsd mail-password [clear|status]")
+	}
+	pw, err := readSecretLine("Mail server password: ")
+	if err != nil {
+		return err
+	}
+	if err := a.do("PUT", "/v1/mail/password", map[string]string{"password": pw}, nil); err != nil {
+		return err
+	}
+	fmt.Println("The password is kept, encrypted. Send a test mail next: kmsd mail-test ADDRESS")
 	return nil
 }

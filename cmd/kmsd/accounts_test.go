@@ -48,7 +48,8 @@ func otpNow(t *testing.T, uri string, at time.Time) string {
 func TestAccountsEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	clientTLS := testCA(t, dir, "portal-kr-01")
-	smtp := &mailtest.Server{StartTLS: true}
+	const mailPassword = "Mail-Server-Pass-1!"
+	smtp := &mailtest.Server{StartTLS: true, Login: "\x00dvc-gate\x00" + mailPassword, NeedLogin: true}
 	mailAddr, mailCA := mailtest.Start(t, smtp)
 	addr := freeAddr(t)
 	path := writeConfig(t, map[string]any{
@@ -59,7 +60,7 @@ func TestAccountsEndToEnd(t *testing.T) {
 		},
 		"clients":  []api.Client{{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin}, Door: "portal"}},
 		"accounts": map[string]any{"domains": []string{"corp.example"}, "management_nets": []string{"10.20.0.0/16"}},
-		"mail":     map[string]string{"server": mailAddr, "ca_file": mailCA, "from": "dvc-gate@corp.example", "contact": "보안팀(내선 1234)"},
+		"mail":     map[string]string{"server": mailAddr, "ca_file": mailCA, "username": "dvc-gate", "from": "dvc-gate@corp.example", "contact": "보안팀(내선 1234)"},
 	})
 	cfg, err := loadConfig(path)
 	if err != nil {
@@ -106,7 +107,30 @@ func TestAccountsEndToEnd(t *testing.T) {
 	if err := cmdMailTest(a, []string{"someone@elsewhere.example"}); err == nil {
 		t.Fatal("a test mail went to an outside address")
 	}
+	// The mail server wants a login. Without the password nothing goes
+	// out; a wrong one is refused by the mail server; the right one is
+	// kept encrypted and works.
+	if err := cmdMailTest(a, []string{"park.sec@corp.example"}); err == nil || !strings.Contains(err.Error(), "mail-password") {
+		t.Fatalf("a test mail without the mail server password: %v", err)
+	}
+	setPassword := func(pw string) {
+		t.Helper()
+		if err := a.do("PUT", "/v1/mail/password", map[string]string{"password": pw}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPassword("not-the-password")
+	if err := cmdMailTest(a, []string{"park.sec@corp.example"}); err == nil {
+		t.Fatal("a test mail with a wrong mail server password")
+	}
+	setPassword(mailPassword)
+	if err := cmdAccountsSetup(a, []string{admins}); err == nil {
+		t.Fatal("setup right after a new password, before it was seen to work")
+	}
 	if err := cmdMailTest(a, []string{"park.sec@corp.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdMailPassword(a, []string{"status"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmdAccountsSetup(a, []string{admins}); err != nil {
@@ -222,10 +246,24 @@ func TestAccountsEndToEnd(t *testing.T) {
 			t.Errorf("the audit log lacks %s", want)
 		}
 	}
-	for what, secret := range map[string]string{"activation code": code[1], "login code": mailCode[1], "password": password, "recovery code": fin.RecoveryCodes[0]} {
+	secrets := map[string]string{"activation code": code[1], "login code": mailCode[1], "password": password, "recovery code": fin.RecoveryCodes[0],
+		"mail server password": mailPassword, "wrong mail server password": "not-the-password"}
+	for what, secret := range secrets {
 		if strings.Contains(string(logText), secret) {
 			t.Errorf("the audit log holds the %s", what)
 		}
+	}
+	// Nor is the mail server password in the store, in any form a
+	// reader of the file could use.
+	db, err := os.ReadFile(filepath.Join(dir, "data", "kms.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(db, []byte(mailPassword)) {
+		t.Error("the store holds the mail server password in plain")
+	}
+	if !strings.Contains(string(logText), `"action":"mail.password.set"`) {
+		t.Error("the audit log lacks the entering of the mail server password")
 	}
 }
 

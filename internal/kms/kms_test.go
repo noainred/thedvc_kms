@@ -163,7 +163,7 @@ func TestInitUnsealSeal(t *testing.T) {
 	for _, k := range keys {
 		names = append(names, k.Name)
 	}
-	if got := strings.Join(names, ","); got != "audit-sign,otp-seed,vault-cred-kr" {
+	if got := strings.Join(names, ","); got != "audit-sign,mail-cred,otp-seed,vault-cred-kr" {
 		t.Fatalf("keys after init: %s", got)
 	}
 
@@ -997,5 +997,48 @@ func TestConcurrentUse(t *testing.T) {
 	rep, err := audit.Verify(strings.NewReader(n.auditText()), nil)
 	if err != nil {
 		t.Fatalf("audit chain after concurrent use: %v (%+v)", err, rep)
+	}
+}
+
+// A key node set up by a version that did not know a system key gets it
+// at the next unseal, with a record, and it cannot be deleted either.
+func TestAMissingSystemKeyIsMadeAtUnseal(t *testing.T) {
+	n := ready(t)
+	n.core.mu.Lock()
+	err := n.core.mutateRing(tester, "test.drop", MailCredKey, nil, func(r *keyring) error {
+		delete(r.Keys, MailCredKey)
+		return nil
+	})
+	n.core.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.core.Key(MailCredKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the key is still there: %v", err)
+	}
+	n.restart()
+	n.unseal(1, 2, 3)
+	k, err := n.core.Key(MailCredKey)
+	if err != nil || k.Type != TypeAES {
+		t.Fatalf("after the unseal: %+v %v", k, err)
+	}
+	if !strings.Contains(n.auditText(), `"action":"key.create","target":"mail-cred"`) {
+		t.Fatal("making the key was not recorded")
+	}
+	ct, err := n.core.Encrypt(tester, MailCredKey, []byte("x"), map[string]string{"use": "mail-server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The next unseal makes nothing new: what was encrypted still opens.
+	n.restart()
+	n.unseal(0, 1, 2)
+	if pt, err := n.core.Decrypt(tester, MailCredKey, ct, map[string]string{"use": "mail-server"}); err != nil || string(pt) != "x" {
+		t.Fatalf("after another unseal: %q %v", pt, err)
+	}
+	if _, err := n.core.ScheduleKeyDeletion(tester, MailCredKey); err == nil {
+		t.Fatal("a system key was scheduled for deletion")
+	}
+	if !Internal(MailCredKey) || !Internal(OTPSeedKey) || Internal(AuditKey) || Internal(VaultKey("kr")) {
+		t.Fatal("which keys only the key node uses")
 	}
 }

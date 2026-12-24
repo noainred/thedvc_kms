@@ -18,9 +18,10 @@ const (
 	BucketAccounts = "accounts"         // user accounts, by email
 	BucketRequests = "account-requests" // account applications
 	BucketAcctAux  = "account-aux"      // counters, activation codes, login tickets
+	BucketMail     = "mail"             // the key node's encrypted login at the mail server
 )
 
-var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketAcctAux}
+var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketAcctAux, BucketMail}
 
 // Store is an open store file.
 type Store struct {

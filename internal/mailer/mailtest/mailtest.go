@@ -26,9 +26,10 @@ import (
 
 // Server is the mail server. Set the fields before Start.
 type Server struct {
-	Implicit bool   // TLS from the first byte
-	StartTLS bool   // offers STARTTLS
-	Login    string // the AUTH PLAIN answer it accepts, "\x00user\x00password"
+	Implicit  bool   // TLS from the first byte
+	StartTLS  bool   // offers STARTTLS
+	Login     string // the AUTH PLAIN answer it accepts, "\x00user\x00password"
+	NeedLogin bool   // refuses mail from a client that has not logged in
 
 	ln   net.Listener
 	cert tls.Certificate
@@ -108,7 +109,7 @@ func (s *Server) serve() {
 func (s *Server) talk(conn net.Conn) {
 	defer func() { conn.Close() }()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	secure := false
+	secure, authed := false, false
 	if s.Implicit {
 		tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{s.cert}})
 		if tc.Handshake() != nil {
@@ -149,11 +150,16 @@ func (s *Server) talk(conn net.Conn) {
 		case strings.HasPrefix(cmd, "AUTH PLAIN "):
 			raw, _ := base64.StdEncoding.DecodeString(line[len("AUTH PLAIN "):])
 			if s.Login != "" && string(raw) == s.Login {
+				authed = true
 				say("235 welcome")
 			} else {
 				say("535 no")
 			}
 		case strings.HasPrefix(cmd, "MAIL FROM"), strings.HasPrefix(cmd, "RCPT TO"):
+			if s.NeedLogin && !authed {
+				say("530 log in first")
+				continue
+			}
 			say("250 ok")
 		case cmd == "DATA":
 			say("354 send it")

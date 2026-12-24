@@ -75,6 +75,11 @@ type MailConfig struct {
 	// CAFile is the CA that signed the mail server's certificate, as a
 	// PEM file. Empty means the CAs the system trusts.
 	CAFile string `json:"ca_file,omitempty"`
+	// Username is the key node's user name at a mail server that wants
+	// a login. The password is not written here or in any file: it is
+	// entered with "kmsd mail-password" and kept encrypted in the key
+	// node. Empty means the mail server takes mail without a login.
+	Username string `json:"username,omitempty"`
 	// From is the sender address.
 	From string `json:"from"`
 	// Contact is printed in the mails as who to tell when a mail was not
