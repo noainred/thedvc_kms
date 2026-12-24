@@ -29,7 +29,7 @@ def sec(title, body, note=''):
     return f'<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">{title}</h2>{body}{n}</section>'
 GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 승인'),('Sessions','세션 기록'),('Policy','접근 정책'),('Vault','금고'),('AclCheck','보안 점검'),('LogCheck','로그 점검'),('Admins','사용자 · 역할'),('Requests','계정 · 권한 결재'),('Network','방화벽')]),
  ('키 관리',[('Main','개요'),('Keys','키'),('Unseal','봉인 · 백업'),('Clients','호출자 · 정책'),('Certs','인증서 · CA'),('Approvals','키 작업 승인')]),
- ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정'),('Upgrade','업그레이드')])]
+ ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정'),('Upgrade','업그레이드'),('Signing','릴리스 서명')])]
 def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     h+=56
     gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==name for f,_ in it)),0)
@@ -322,10 +322,11 @@ body+=sec('알림 규칙',table([('조건',26,L),('기준',22,L),('보낼 곳',2
  ['원격지 로그 전송 실패','3번 다시 시도한 뒤','보안 관리자 · 운영자 · 메일','없음',chip('켜짐')],
  ['새 버전 발견','발견 즉시','운영자 · 보안 관리자 · 메일',mono('12-24 03:10'),chip('켜짐')],
  ['업그레이드 실패 · 되돌림 · 서명 불일치','즉시','보안 관리자 · 운영자 · 감사자 · 메일','없음',chip('켜짐')],
+ ['릴리스 서명 방식 · 신뢰 키 변경','즉시','보안 관리자 · 감사자 · 메일','없음',chip('켜짐')],
 ]),'지표는 외부 수집기가 가져갈 수 있는 형식으로도 내보냅니다. 기준 값은 가정한 값입니다.')
 steps=''.join(f'<li style="font-size: 14px; line-height: 1.7; color: #374151">{t}</li>' for t in ['주 리전 3노드가 모두 멈췄는지 확인합니다.','운영자가 승격을 요청하고 결재자 1명이 승인합니다.','대기 리전에서 키 조각 3개로 봉인을 해제합니다.','게이트 노드가 바라보는 키 노드 주소를 대기 리전으로 바꿉니다.'])
 body+=sec('대기 복제본 승격',f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 24px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start"><div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 13px; color: #4B5563">현재 주 리전</div><div style="font-size: 18px; font-weight: 700">한국 · 2노드 동작</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">대기 복제본 {mono("kms-us-01")} · 지연 1.2 초<br>마지막 절체 훈련 [훈련 일자]</div><div>{btn("승격 요청","r")}</div></div><ol style="flex: 2 1 420px; margin: 0; padding-left: 20px">{steps}</ol></div>','주 리전이 살아 있는데 승격하면 두 리전이 따로 동작해 키 버전이 갈라집니다. 그래서 주 리전 정지 확인을 첫 단계로 둡니다.')
-P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2485))
+P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2541))
 # ---- Login
 html=open(os.path.join(R,'Main.dc.html')).read()
 head=html[:html.index('<div>\n<header')]
@@ -480,7 +481,7 @@ body+=sec('그 밖의 계정 · 권한 결재',table([('번호',8,L),('종류',1
  [mono('C-0012'),'접속 IP 변경',mono('oh.san'),mono('10.20.1.22')+' → '+mono('10.20.1.44')+' · 자리 이동','1명',chip('0 / 1','n'),ab2()],
  [mono('C-0011'),'역할 추가',mono('park.sec'),'oh.san 에게 운영자 역할 추가 · 야간 점검 교대','2명',chip('1 / 2 · jung.ciso','a'),ab2()],
  [mono('C-0010'),'ACL 예외 등록',mono('park.sec'),'san-array-01 · 벤더 주소 '+mono('10.30.9.5')+' 를 01-10까지 유지','2명',chip('0 / 2','n'),ab2()],
-],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경, 포트 · 저장 위치 · 원격지 보관 · 업그레이드 설정 변경은 결재자 1명, 키 노드 업그레이드는 결재자 2명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
+],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경, 포트 · 저장 위치 · 원격지 보관 · 업그레이드 설정 · 서명 유효 기간 변경은 결재자 1명, 키 노드 업그레이드와 릴리스 서명 방식 변경은 결재자 2명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
 body+=sec('최근 처리',table([('접수 번호',9,L),('계정',11,L),('역할',10,L),('결과',11,L),('처리한 사람',17,L),('처리 시각',12,L),('통보 메일',14,L),('동작',16,Rr)],[
  [mono('R-0030'),mono('nam.ops'),'운영자',chip('거부','r'),mono('park.sec'),mono('12-23 16:38'),chip('발송 실패','r'),btn('메일 재발송')],
  [mono('R-0029'),mono('moon.ext'),'키 관리자',chip('거부','r'),mono('jung.ciso'),mono('12-22 11:05'),chip('발송됨'),'<br>'],
@@ -824,7 +825,7 @@ body=stats([('현재 버전','v1.4.2','서버 9대 모두 같은 버전'),('새 
 st='<div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: stretch">'
 st+=cardt('자동 업그레이드 동작',kv([('상태',chip('자동 확인 + 자동 적용')),('다음 자동 확인',mono('12-24 10:10')),('마지막 자동 확인',mono('12-24 09:10')+' · 새 버전 v1.5.0'),('받아 오는 서버',mono('gate-kr-01'))]))
 st+=cardt('최근 확인 결과',kv([('새 버전',mono('v1.5.0')),('업그레이드 가능',chip('예')),('내용','보안 수정 2건 · 기능 3건'),('크기 · 해시','48 MB · SHA-256 일치')]))
-st+=cardt('릴리스 서명',kv([('정책',chip('필수 · 끌 수 없음','i')),('신뢰 공개키','2개 · '+mono('SHA256:[지문]')),('마지막 검증',mono('12-24 03:10')+' · '+chip('일치')),('폐기된 키','없음')]))
+st+=cardt('릴리스 서명',kv([('정책',chip('필수 · 끌 수 없음','i')),('서명 방식','비밀번호 키 · 서명 1개 필요'),('유효 기간','90일 · '+mono('2027-03-24')+'까지'),('마지막 검증',mono('12-24 03:10')+' · '+chip('일치'))])+'<a href="Signing.dc.html" style="font-size: 14px; font-weight: 500">서명 방식과 유효 기간 설정 →</a>')
 st+='</div>'
 body+=sec('현재 상태',st+f'<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">업그레이드 적용 요청</button>'+btn('새 버전 확인')+btn('이전 버전으로 되돌리기 요청','r')+'<span style="font-size: 13px; color: #4B5563">지금은 적용 시간대가 아닙니다. 요청하면 다음 시간대에 시작합니다.</span></div>','서명이 맞지 않는 릴리스는 내려받지 않고, 받은 파일도 설치하지 않습니다. 서명 확인은 어떤 권한으로도 끌 수 없습니다. 같거나 낮은 버전은 새 버전으로 보지 않습니다. 버전과 날짜는 예시입니다.')
 body+=sec('적용 순서와 진행',table([('순서',6,L),('서버',15,L),('하는 일',17,L),('지금 버전',11,L),('적용 조건',29,L),('상태',22,Rr)],[
@@ -861,7 +862,48 @@ body+=sec('업그레이드 이력',table([('일시',15,L),('버전',16,L),('대�
 ],1100),'사람이 시작한 것과 자동으로 시작한 것 모두 감사 로그에 남고, 실패와 되돌림은 보안 관리자와 감사자에게 메일로 갑니다. 이력은 예시입니다.')
 ml=mail('알람 · 업그레이드','운영자 · 보안 관리자','[the DVC Gate KMS] 새 버전 v1.5.0이 있습니다',['릴리스 저장소에서 새 버전을 확인했고 서명이 맞습니다.','포털, 게이트 노드, 복구 저장 서버는 다음 적용 시간대(12-25 02:00)에 자동으로 올라갑니다.','키 노드 4대는 결재자 2명의 승인과 키 조각 보유자 3명이 필요합니다. 관리 콘솔의 "업그레이드" 화면에서 일정을 정해 요청해 주세요.'])
 body+=sec('알람 메일',f'<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start">{ml}'+cardt('서버 안에서 일어나는 일','<ol style="margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.9; color: #374151"><li>서명된 목록에서 버전, 크기, 해시를 읽고 신뢰 공개키로 서명을 확인합니다.</li><li>파일을 받아 해시와 안에 적힌 버전이 목록과 같은지 확인합니다.</li><li>서비스 계정이 아닌 별도의 설치 도구가 프로그램을 교체하고, 이전 버전은 2개까지 남깁니다.</li><li>재시작한 뒤 상태 점검을 통과하면 끝내고, 실패하면 이전 버전으로 되돌립니다.</li></ol>')+'</div>','설정과 데이터(키 저장 파일, 감사 로그, 녹화)는 프로그램과 다른 디렉터리에 있어 교체해도 그대로입니다. 서비스 계정은 자기 프로그램 파일을 고칠 수 없습니다.')
-P.append(page('Upgrade','시스템 자동 업그레이드','시스템 자동 업그레이드','새 버전을 주기적으로 확인하고, 서명이 맞는 릴리스만 정해 둔 시간대에 한 대씩 올립니다. 문제가 생기면 이전 버전으로 되돌립니다.',body,2680))
+P.append(page('Upgrade','시스템 자동 업그레이드','시스템 자동 업그레이드','새 버전을 주기적으로 확인하고, 서명이 맞는 릴리스만 정해 둔 시간대에 한 대씩 올립니다. 문제가 생기면 이전 버전으로 되돌립니다.',body,2710))
+# ---- Signing: how releases are signed, and what a server accepts
+def opt(i,title,sub,rows,on=False,tag=''):
+    bd='2px solid #1D4ED8' if on else '1px solid #DFE3EA'
+    bg='#EFF6FF' if on else '#FFFFFF'
+    c=' checked' if on else ''
+    return (f'<label for="{i}" style="background: {bg}; border: {bd}; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 12px">'
+            f'<span style="display: flex; align-items: center; gap: 10px; min-height: 28px"><input type="radio" name="sg-method" id="{i}"{c} style="width: 20px; height: 20px"><b style="font-size: 16px">{title}</b>{tag}</span>'
+            f'<span style="font-size: 14px; color: #374151">{sub}</span>{kv(rows)}</label>')
+def term(lines):
+    return '<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: \'JetBrains Mono\', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">'+'\n'.join(lines)+'</pre>'
+def cm(x): return f'<span style="color: #93C5FD">$ {x}</span>'
+def dim(x): return f'<span style="color: #6B7280">{x}</span>'
+body=stats([('서명 방식','비밀번호 키','처음 설치할 때의 방식'),('필요한 서명','1개','키 1개 중 1개'),('서명 유효 기간','90일','지나면 그 릴리스는 설치하지 않음'),('신뢰 공개키','1개','폐기 1개 · 전환 중인 키 없음')])
+ops='<div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: stretch">'
+ops+=opt('sg-pw','비밀번호로 보호한 키','서명 키를 비밀번호로 암호화한 파일로 두고, 서명할 때마다 비밀번호를 입력합니다.',[('키','1개'),('필요한 서명','1개'),('보유자','1명'),('준비물','없음')],True,chip('지금','i'))
+ops+=opt('sg-t2','보안 토큰 2개','서명 키를 토큰 안에서 만들어 2명이 하나씩 갖습니다. 키는 토큰 밖으로 나오지 않습니다.',[('키','2개'),('필요한 서명','2개 모두'),('보유자','2명'),('준비물','토큰 2개')])
+ops+=opt('sg-t3','보안 토큰 3개','3명이 하나씩 갖고, 세 사람이 모두 서명해야 설치됩니다.',[('키','3개'),('필요한 서명','3개 모두'),('보유자','3명'),('준비물','토큰 3개')])
+ops+='</div>'
+ops+=f'<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">서명 방식 변경 요청</button><span style="font-size: 13px; color: #4B5563">결재자 2명의 승인이 필요합니다. 승인 뒤에는 아래 "강화하는 절차"대로 진행합니다.</span></div>'
+body+=sec('서명 방식',ops,'토큰 방식은 가진 토큰 수만큼 서명이 모두 있어야 합니다. 그래서 토큰 하나를 잃거나 보유자 한 명이 없으면 새 릴리스를 낼 수 없습니다. 이 화면에서는 강화하는 방향으로만 바꿀 수 있고, 약한 방식으로 되돌리는 변경은 받지 않습니다.')
+vf=f'<div style="{card}; display: flex; flex-direction: column; gap: 16px"><div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start">'
+vf+=lab('sg-days','서명 유효 기간 (일)',tin('sg-days','number',val='90'),'7 ~ 365일 · 기본 90일')
+vf+=lab('sg-warn','만료 전 알림 (일)',tin('sg-warn','number',val='14'),'설치하지 않은 릴리스가 곧 만료되면 메일')
+vf+=lab('sg-cur','지금 릴리스 v1.5.0',ro('2027-03-24까지 유효 · 90일 남음'),'서명한 날 2026-12-24')
+vf+=f'</div><div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">유효 기간 변경 요청</button>'+btn('서명 도구 설정 파일 내려받기')+'<span style="font-size: 13px; color: #4B5563">결재자 1명의 승인이 필요합니다.</span></div></div>'
+body+=sec('유효 기간',vf,'서명 도구는 서명할 때 만료일을 릴리스에 적고, 서버는 만료된 릴리스와 이 기간보다 길게 서명된 릴리스를 설치하지 않습니다. 이미 설치되어 돌고 있는 버전은 만료와 상관없이 계속 동작합니다. 설정 파일에는 방식, 필요한 서명 수, 유효 기간만 들어 있고 비밀 값은 없습니다. 90일과 14일은 가정한 값입니다.')
+body+=sec('신뢰 공개키',table([('지문',26,L),('종류',14,L),('보유자',14,L),('등록',12,L),('마지막 서명',16,L),('상태',18,Rr)],[
+ [mono('SHA256:[지문 1]'),'비밀번호 키','park.sec',mono('12-01'),mono('12-24')+' · v1.5.0',chip('신뢰')],
+ [mono('SHA256:[지문 0]'),'비밀번호 키','시험용',mono('11-01'),mono('11-12')+' · v1.3.9',chip('폐기 · 11-12','r')],
+],1100),'서버는 여기 있는 공개키로 서명된 릴리스만 받습니다. 폐기한 키는 다시 신뢰로 돌릴 수 없고, 그 키로 서명된 릴리스는 설치되지 않습니다. 키와 보유자는 예시입니다.')
+body+=sec('강화하는 절차 · 비밀번호 키에서 토큰으로',cards([
+ ('1. 요청과 승인','결재자 2명','보안 관리자가 방식 변경을 요청하고 결재자 2명이 승인합니다'),
+ ('2. 토큰 준비','토큰에서 키 생성','보유자마다 자기 토큰 안에서 키를 만들고, 공개키 지문을 이 화면에 등록합니다'),
+ ('3. 신뢰 키 변경 배포','지금 키로 서명','"새 키를 믿고 서명 N개를 요구한다"는 변경을 지금의 키로 서명해 모든 서버에 보냅니다'),
+ ('4. 옛 키 폐기','모든 서버가 받은 뒤','서버 9대가 모두 받은 것을 확인하면 비밀번호 키를 폐기합니다. 그 뒤로는 토큰 서명이 모두 있어야 합니다')],220),
+ '서버는 지금 믿는 키의 서명이 있는 변경만 받아들입니다. 그래서 관리 콘솔이나 릴리스 저장소가 뚫려도 서명 키 없이는 신뢰 키를 바꿀 수 없습니다. 토큰을 잃었을 때는 서버마다 2명이 입회해 신뢰 키 파일을 직접 바꿔야 합니다. 이 복구 절차와 입회 인원은 가정한 값입니다.')
+t1=term([cm('dvc-release sign -version 1.5.0 -bundle dvc-gate-kms-1.5.0.tar.gz'),'서명 방식   비밀번호 키 · 1개 중 1개 필요','서명 키 비밀번호: ' + dim('(입력한 글자는 보이지 않습니다)'),'유효 기간   90일 · 2027-03-24까지','서명 1 / 1 · manifest.json 과 manifest.json.sig 를 만들었습니다.'])
+t2=term([cm('dvc-release sign -version 1.6.0 -bundle dvc-gate-kms-1.6.0.tar.gz'),'서명 방식   보안 토큰 · 2개 중 2개 필요','토큰 PIN: ' + dim('(첫 번째 보유자)'),'서명 1 / 2 · 아직 설치할 수 없습니다.','',cm('dvc-release sign -add manifest.json'),'토큰 PIN: ' + dim('(두 번째 보유자 · 자기 PC에서)'),'서명 2 / 2 · 이제 설치할 수 있습니다.'])
+tb=f'<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start"><div style="display: flex; flex-direction: column; gap: 8px"><div style="font-size: 14px; font-weight: 500">지금 · 비밀번호 키</div>{t1}</div><div style="display: flex; flex-direction: column; gap: 8px"><div style="font-size: 14px; font-weight: 500">강화한 뒤 · 토큰 2개</div>{t2}</div></div>'
+body+=sec('서명 도구',tb,'서명은 서버가 아니라 릴리스를 만드는 사람의 PC에서 서명 도구로 합니다. 서명 키와 비밀번호는 서버와 관리 콘솔에 올라오지 않습니다. 비밀번호 키 파일은 비밀번호로 암호화되어 있고, 비밀번호는 12자 이상이어야 합니다. 토큰 방식에서는 두 번째 보유자가 같은 소스로 직접 빌드해 해시가 같은지 확인한 뒤 서명합니다. 12자는 가정한 값입니다.')
+P.append(page('Signing','릴리스 서명','릴리스 서명','릴리스에 서명하는 방식과 서버가 받아들이는 서명의 조건을 정합니다. 비밀번호로 보호한 키로 시작하고, 필요하면 보안 토큰으로 강화합니다.',body,1950))
 ipsec=sec('접속 IP',cards([
  ('허용된 내 접속 IP','10.20.1.15','방화벽 적용됨 · 3 / 3 노드 · 장비 접속과 관리 콘솔'),
  ('변경하려면','신청 → 결재자 1명 승인','승인되면 이전 IP를 빼고 새 IP를 넣습니다 · 접수 메일에 결재자 연락처 표시'),
@@ -915,7 +957,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
  ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
- ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade']),
+ ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
