@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // The fuzz targets feed the parts of this package that read data from
@@ -36,9 +37,13 @@ func FuzzParseVersion(f *testing.F) {
 	})
 }
 
-const fuzzManifest = `{"product":"dvc-gate-kms","version":"1.5.0","created":"2026-12-24T03:10:00Z",` +
+const fuzzManifest = `{"product":"dvc-gate-kms","version":"1.5.0","created":"2026-12-24T03:10:00Z","expires":"2027-03-24T03:10:00Z",` +
 	`"artifacts":[{"name":"dvc-gate-kms-1.5.0-linux-amd64.tar.gz","os":"linux","arch":"amd64","size":1024,` +
 	`"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}`
+
+var fuzzNow = time.Date(2026, 12, 24, 4, 0, 0, 0, time.UTC)
+
+const fuzzValidity = 90 * 24 * time.Hour
 
 func FuzzParseManifest(f *testing.F) {
 	f.Add([]byte(fuzzManifest))
@@ -68,6 +73,9 @@ func FuzzParseManifest(f *testing.F) {
 				t.Fatalf("accepted bundle %+v", a)
 			}
 		}
+		if !m.ExpiresAt().After(m.CreatedAt()) {
+			t.Fatalf("accepted a release that expires (%s) before it was made (%s)", m.Expires, m.Created)
+		}
 		// And it survives being written out again.
 		again, err := json.Marshal(m)
 		if err != nil {
@@ -84,13 +92,13 @@ func FuzzParseManifest(f *testing.F) {
 func FuzzVerifyChangedManifest(f *testing.F) {
 	seed := bytes.Repeat([]byte{7}, ed25519.SeedSize)
 	priv := ed25519.NewKeyFromSeed(seed)
-	trust, err := NewTrust(priv.Public().(ed25519.PublicKey))
+	trust, err := NewTrust(1, priv.Public().(ed25519.PublicKey))
 	if err != nil {
 		f.Fatal(err)
 	}
 	good := []byte(fuzzManifest)
 	sigs := EncodeSignatures(Sign(good, priv))
-	if _, _, err := Verify(good, sigs, trust); err != nil {
+	if _, _, err := Verify(good, sigs, trust, fuzzNow, fuzzValidity); err != nil {
 		f.Fatal(err)
 	}
 	f.Add(good)
@@ -98,7 +106,7 @@ func FuzzVerifyChangedManifest(f *testing.F) {
 	f.Add(append(append([]byte{}, good...), '\n'))
 	f.Add(bytes.Replace(good, []byte("1.5.0"), []byte("1.5.1"), 1))
 	f.Fuzz(func(t *testing.T, manifest []byte) {
-		m, signers, err := Verify(manifest, sigs, trust)
+		m, signers, err := Verify(manifest, sigs, trust, fuzzNow, fuzzValidity)
 		if bytes.Equal(manifest, good) {
 			if err != nil {
 				t.Fatalf("the signed manifest was refused: %v", err)
@@ -116,7 +124,7 @@ func FuzzVerifyChangedManifest(f *testing.F) {
 func FuzzVerifySignatureFile(f *testing.F) {
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
 	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
-	trust, err := NewTrust(priv.Public().(ed25519.PublicKey))
+	trust, err := NewTrust(1, priv.Public().(ed25519.PublicKey))
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -128,7 +136,7 @@ func FuzzVerifySignatureFile(f *testing.F) {
 	f.Add(EncodeSignatures())
 	f.Add([]byte(`{"signatures":null}`))
 	f.Fuzz(func(t *testing.T, sigFile []byte) {
-		_, signers, err := Verify(good, sigFile, trust)
+		_, signers, err := Verify(good, sigFile, trust, fuzzNow, fuzzValidity)
 		if err != nil {
 			return
 		}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/noainred/thedvc_kms/internal/release"
 )
@@ -82,6 +83,24 @@ func Key(t testing.TB) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return pub, priv
 }
 
+// Releases made by Write are signed at Created for MaxValidity. Now is a
+// moment inside that period, for tests that fix the clock.
+const (
+	Created     = "2026-12-24T03:10:00Z"
+	Expires     = "2027-03-24T03:10:00Z"
+	MaxValidity = 90 * 24 * time.Hour
+)
+
+var Now = time.Date(2026, 12, 24, 4, 0, 0, 0, time.UTC)
+
+// Fresh dates a manifest from the real clock, for tests that run a program
+// which reads the time itself.
+func Fresh(m *release.Manifest) {
+	created := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	m.Created = created.Format(time.RFC3339)
+	m.Expires = created.Add(MaxValidity).Format(time.RFC3339)
+}
+
 // Files is a release written to a directory.
 type Files struct{ Manifest, Signatures, Bundle string }
 
@@ -91,7 +110,7 @@ func Write(t testing.TB, dir, version string, bundle []byte, edit func(*release.
 	t.Helper()
 	sum := sha256.Sum256(bundle)
 	m := release.Manifest{
-		Product: release.Product, Version: version, Created: "2026-12-24T03:10:00Z",
+		Product: release.Product, Version: version, Created: Created, Expires: Expires,
 		Artifacts: []release.Artifact{{
 			Name: "dvc-gate-kms-" + version + "-linux-amd64.tar.gz", OS: "linux", Arch: "amd64",
 			Size: int64(len(bundle)), SHA256: hex.EncodeToString(sum[:]),

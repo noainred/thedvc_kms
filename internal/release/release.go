@@ -6,11 +6,13 @@
 // The checks run in this order, and each one has to pass before the next
 // looks at more data:
 //
-//  1. the manifest carries an Ed25519 signature from a key this server has
-//     pinned and has not seen revoked,
+//  1. the manifest carries as many Ed25519 signatures as this server asks
+//     for, each from a different key it has pinned and has not seen revoked,
 //  2. the manifest is well formed and names this product,
-//  3. the bundle has the size and SHA-256 the manifest gives,
-//  4. the bundle unpacks to plain files and directories only, inside the
+//  3. the release is inside the validity period it was signed for, and that
+//     period is not longer than this server allows,
+//  4. the bundle has the size and SHA-256 the manifest gives,
+//  5. the bundle unpacks to plain files and directories only, inside the
 //     target directory, and says the same version as the manifest.
 //
 // There is no setting that turns a check off.
@@ -54,16 +56,23 @@ const (
 	maxUnpacked   = 1 << 30
 	maxEntries    = 10000
 	maxSignatures = 16
+	// clockSkew is how far ahead of this server's clock the clock of the
+	// signing machine may be.
+	clockSkew = 10 * time.Minute
 	// sigContext is signed in front of the manifest, so that a signature
 	// made with the same key for anything else is not a release signature.
 	sigContext = "dvc-gate-kms release manifest v1\n"
 )
 
 var (
-	// ErrSignature: no acceptable signature. The manifest was not read.
-	ErrSignature = errors.New("release: no valid signature from a trusted key")
+	// ErrSignature: fewer acceptable signatures than required. The manifest
+	// is not trusted.
+	ErrSignature = errors.New("release: not enough valid signatures from trusted keys")
 	// ErrManifest: signed, but not a manifest this server accepts.
 	ErrManifest = errors.New("release: manifest not acceptable")
+	// ErrValidity: signed and well formed, but not inside a validity period
+	// this server accepts.
+	ErrValidity = errors.New("release: outside an acceptable validity period")
 	// ErrBundle: the bundle is not what the manifest describes.
 	ErrBundle = errors.New("release: bundle not acceptable")
 )
@@ -119,13 +128,29 @@ type Artifact struct {
 
 // Manifest describes one release. It is trusted only as returned by Verify.
 type Manifest struct {
-	Product   string     `json:"product"`
-	Version   string     `json:"version"`
+	Product string `json:"product"`
+	Version string `json:"version"`
+	// Created is when the release was signed, Expires the moment after
+	// which no server installs it any more. Both are RFC 3339.
 	Created   string     `json:"created"`
+	Expires   string     `json:"expires"`
 	Artifacts []Artifact `json:"artifacts"`
 	// RevokedKeys lists signing keys that must not be accepted any more.
 	// A server that sees this list keeps it.
 	RevokedKeys []string `json:"revoked_keys,omitempty"`
+}
+
+// CreatedAt is Created as a time. A manifest returned by Verify always
+// has one.
+func (m *Manifest) CreatedAt() time.Time {
+	t, _ := time.Parse(time.RFC3339, m.Created)
+	return t
+}
+
+// ExpiresAt is Expires as a time.
+func (m *Manifest) ExpiresAt() time.Time {
+	t, _ := time.Parse(time.RFC3339, m.Expires)
+	return t
 }
 
 // Artifact returns the bundle for one platform.
@@ -156,62 +181,127 @@ func KeyID(pub ed25519.PublicKey) string {
 
 var keyIDPattern = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
-// Trust is the set of release signing keys a server accepts.
+// Trust is the set of release signing keys a server accepts and the number
+// of them that have to sign a release.
 type Trust struct {
-	keys map[string]ed25519.PublicKey
+	keys     map[string]ed25519.PublicKey
+	required int
 }
 
-// NewTrust pins the given keys.
-func NewTrust(pubs ...ed25519.PublicKey) (Trust, error) {
-	t := Trust{keys: map[string]ed25519.PublicKey{}}
+// NewTrust pins the given keys. required is how many of them have to sign.
+func NewTrust(required int, pubs ...ed25519.PublicKey) (Trust, error) {
+	t := Trust{keys: map[string]ed25519.PublicKey{}, required: required}
 	for _, p := range pubs {
 		if len(p) != ed25519.PublicKeySize {
 			return Trust{}, errors.New("release: a trusted key is not an Ed25519 public key")
 		}
+		if _, twice := t.keys[KeyID(p)]; twice {
+			return Trust{}, errors.New("release: a trusted key is listed twice")
+		}
 		t.keys[KeyID(p)] = p
+	}
+	if err := t.check(); err != nil {
+		return Trust{}, err
 	}
 	return t, nil
 }
 
+func (t Trust) check() error {
+	switch {
+	case len(t.keys) == 0:
+		return errors.New("release: no trusted key listed")
+	case len(t.keys) > maxSignatures:
+		return fmt.Errorf("release: more than %d trusted keys", maxSignatures)
+	case t.required < 1:
+		return errors.New("release: the number of required signatures has to be given, and at least 1")
+	case t.required > len(t.keys):
+		return fmt.Errorf("release: %d signatures required, but only %d keys are listed", t.required, len(t.keys))
+	}
+	return nil
+}
+
 // LoadTrust reads the pinned keys from a file:
 //
-//	{"keys": [{"id": "SHA256:…", "public_key": "base64"}]}
+//	{"required": 1, "keys": [{"id": "SHA256:…", "public_key": "base64"}]}
 //
-// The id has to be the fingerprint of the key next to it, so that what a
-// person compared by eye is what gets used.
+// required has to be there: how many signatures a release needs is never
+// assumed. The id has to be the fingerprint of the key next to it, so that
+// what a person compared by eye is what gets used.
 func LoadTrust(file string) (Trust, error) {
 	raw, err := readCapped(file, MaxManifest)
 	if err != nil {
 		return Trust{}, fmt.Errorf("release: trusted keys: %w", err)
 	}
-	var in struct {
-		Keys []struct {
-			ID        string `json:"id"`
-			PublicKey []byte `json:"public_key"`
-		} `json:"keys"`
-	}
-	if err := strictJSON(raw, &in); err != nil {
+	t, err := ParseTrust(raw)
+	if err != nil {
 		return Trust{}, fmt.Errorf("release: trusted keys %s: %w", file, err)
-	}
-	if len(in.Keys) == 0 {
-		return Trust{}, fmt.Errorf("release: trusted keys %s: no key listed", file)
-	}
-	t := Trust{keys: map[string]ed25519.PublicKey{}}
-	for _, k := range in.Keys {
-		if len(k.PublicKey) != ed25519.PublicKeySize {
-			return Trust{}, fmt.Errorf("release: trusted keys %s: %q is not an Ed25519 public key", file, clip(k.ID))
-		}
-		if id := KeyID(k.PublicKey); id != k.ID {
-			return Trust{}, fmt.Errorf("release: trusted keys %s: id %q does not match its key (%s)", file, clip(k.ID), id)
-		}
-		t.keys[k.ID] = k.PublicKey
 	}
 	return t, nil
 }
 
-// Without returns the trust set with the given keys taken out.
+// TrustedKey is one entry of a trusted keys file.
+type TrustedKey struct {
+	ID        string `json:"id"`
+	PublicKey []byte `json:"public_key"`
+}
+
+type trustFile struct {
+	Required *int         `json:"required"`
+	Keys     []TrustedKey `json:"keys"`
+}
+
+// ParseTrust reads the content of a trusted keys file.
+func ParseTrust(raw []byte) (Trust, error) {
+	var in trustFile
+	if err := strictJSON(raw, &in); err != nil {
+		return Trust{}, err
+	}
+	if in.Required == nil {
+		return Trust{}, errors.New("\"required\" is missing: say how many signatures a release needs")
+	}
+	t := Trust{keys: map[string]ed25519.PublicKey{}, required: *in.Required}
+	for _, k := range in.Keys {
+		if len(k.PublicKey) != ed25519.PublicKeySize {
+			return Trust{}, fmt.Errorf("%q is not an Ed25519 public key", clip(k.ID))
+		}
+		if id := KeyID(k.PublicKey); id != k.ID {
+			return Trust{}, fmt.Errorf("id %q does not match its key (%s)", clip(k.ID), id)
+		}
+		if _, twice := t.keys[k.ID]; twice {
+			return Trust{}, fmt.Errorf("%s is listed twice", k.ID)
+		}
+		t.keys[k.ID] = ed25519.PublicKey(k.PublicKey)
+	}
+	if err := t.check(); err != nil {
+		return Trust{}, err
+	}
+	return t, nil
+}
+
+// EncodeTrust writes a trusted keys file.
+func EncodeTrust(required int, pubs ...ed25519.PublicKey) ([]byte, error) {
+	if _, err := NewTrust(required, pubs...); err != nil {
+		return nil, err
+	}
+	f := trustFile{Required: &required}
+	for _, p := range pubs {
+		f.Keys = append(f.Keys, TrustedKey{ID: KeyID(p), PublicKey: p})
+	}
+	out, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
+
+// Required is the number of signatures a release needs.
+func (t Trust) Required() int { return t.required }
+
+// Without returns the trust set with the given keys taken out. The number
+// of required signatures stays: when fewer keys are left than that, no
+// release passes until the trusted keys file is replaced.
 func (t Trust) Without(ids []string) Trust {
-	out := Trust{keys: map[string]ed25519.PublicKey{}}
+	out := Trust{keys: map[string]ed25519.PublicKey{}, required: t.required}
 	for id, k := range t.keys {
 		out.keys[id] = k
 	}
@@ -252,11 +342,19 @@ func signedMessage(manifest []byte) []byte {
 }
 
 // Verify checks the signature file against the exact bytes of the manifest
-// and, only if a trusted key signed them, reads the manifest. It returns
-// the manifest and the ids of the keys whose signatures counted.
-func Verify(manifest, signatures []byte, trust Trust) (*Manifest, []string, error) {
+// and, only if enough trusted keys signed them, reads the manifest. Then it
+// checks the validity period against the time at and against maxValidity,
+// the longest period this server accepts. It returns the manifest and the
+// ids of the keys whose signatures counted.
+func Verify(manifest, signatures []byte, trust Trust, at time.Time, maxValidity time.Duration) (*Manifest, []string, error) {
 	if len(manifest) == 0 || len(manifest) > MaxManifest || len(signatures) > MaxManifest {
 		return nil, nil, fmt.Errorf("%w: manifest or signature file is empty or too large", ErrSignature)
+	}
+	if trust.required < 1 || maxValidity <= 0 {
+		return nil, nil, errors.New("release: the number of required signatures and the longest validity period have to be set")
+	}
+	if len(trust.keys) < trust.required {
+		return nil, nil, fmt.Errorf("%w: %d signatures are required, but only %d trusted keys are left", ErrSignature, trust.required, len(trust.keys))
 	}
 	var sf signatureFile
 	if err := strictJSON(signatures, &sf); err != nil {
@@ -266,6 +364,7 @@ func Verify(manifest, signatures []byte, trust Trust) (*Manifest, []string, erro
 		return nil, nil, fmt.Errorf("%w: too many signatures", ErrSignature)
 	}
 	msg := signedMessage(manifest)
+	// By key id: two signatures of one key count once.
 	valid := map[string]bool{}
 	for _, s := range sf.Signatures {
 		pub, pinned := trust.keys[s.KeyID]
@@ -280,19 +379,29 @@ func Verify(manifest, signatures []byte, trust Trust) (*Manifest, []string, erro
 			valid[s.KeyID] = true
 		}
 	}
-	if len(valid) == 0 {
-		return nil, nil, ErrSignature
+	if len(valid) < trust.required {
+		return nil, nil, fmt.Errorf("%w: %d of %d required", ErrSignature, len(valid), trust.required)
 	}
 	m, err := parseManifest(manifest)
 	if err != nil {
 		return nil, nil, err
 	}
-	// A key this very manifest revokes cannot be the one that vouches for it.
+	// A key this very manifest revokes cannot be one that vouches for it.
 	for _, id := range m.RevokedKeys {
 		delete(valid, id)
 	}
-	if len(valid) == 0 {
-		return nil, nil, fmt.Errorf("%w: the only signatures are from keys the manifest revokes", ErrSignature)
+	if len(valid) < trust.required {
+		return nil, nil, fmt.Errorf("%w: %d of %d required, not counting keys the manifest itself revokes", ErrSignature, len(valid), trust.required)
+	}
+	created, expires := m.CreatedAt(), m.ExpiresAt()
+	switch {
+	case created.After(at.Add(clockSkew)):
+		return nil, nil, fmt.Errorf("%w: release %s is dated %s, which is in the future", ErrValidity, m.Version, m.Created)
+	case !at.Before(expires):
+		return nil, nil, fmt.Errorf("%w: release %s expired on %s", ErrValidity, m.Version, m.Expires)
+	case expires.Sub(created) > maxValidity:
+		return nil, nil, fmt.Errorf("%w: release %s is signed for %s, this server accepts at most %s",
+			ErrValidity, m.Version, days(expires.Sub(created)), days(maxValidity))
 	}
 	signers := make([]string, 0, len(valid))
 	for id := range valid {
@@ -300,6 +409,13 @@ func Verify(manifest, signatures []byte, trust Trust) (*Manifest, []string, erro
 	}
 	sort.Strings(signers)
 	return m, signers, nil
+}
+
+func days(d time.Duration) string {
+	if d%(24*time.Hour) == 0 {
+		return fmt.Sprintf("%d days", d/(24*time.Hour))
+	}
+	return d.String()
 }
 
 var (
@@ -323,8 +439,16 @@ func parseManifest(raw []byte) (*Manifest, error) {
 	if v.String() != m.Version {
 		return nil, fmt.Errorf("%w: version %q", ErrManifest, clip(m.Version))
 	}
-	if _, err := time.Parse(time.RFC3339, m.Created); err != nil {
+	created, err := time.Parse(time.RFC3339, m.Created)
+	if err != nil {
 		return nil, fmt.Errorf("%w: created is not a time", ErrManifest)
+	}
+	expires, err := time.Parse(time.RFC3339, m.Expires)
+	if err != nil {
+		return nil, fmt.Errorf("%w: expires is missing or not a time", ErrManifest)
+	}
+	if !expires.After(created) {
+		return nil, fmt.Errorf("%w: it expires before it was made", ErrManifest)
 	}
 	if len(m.Artifacts) == 0 || len(m.Artifacts) > 32 {
 		return nil, fmt.Errorf("%w: it lists %d bundles", ErrManifest, len(m.Artifacts))

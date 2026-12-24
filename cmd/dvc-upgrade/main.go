@@ -65,6 +65,10 @@ type config struct {
 	HealthTimeoutSeconds int `json:"health_timeout_seconds"`
 	// Keep is how many previous versions stay on disk. Default 2.
 	Keep *int `json:"keep"`
+	// MaxValidityDays is the longest validity period a release may be
+	// signed for. Default 90. An expired release, or one signed for longer,
+	// is not installed.
+	MaxValidityDays *int `json:"max_validity_days"`
 }
 
 func loadConfig(file string) (*config, error) {
@@ -98,6 +102,13 @@ func loadConfig(file string) (*config, error) {
 	}
 	if *c.Keep < 1 || *c.Keep > 10 {
 		return nil, fmt.Errorf("%s: keep must be between 1 and 10", file)
+	}
+	if c.MaxValidityDays == nil {
+		ninety := 90
+		c.MaxValidityDays = &ninety
+	}
+	if *c.MaxValidityDays < 7 || *c.MaxValidityDays > 365 {
+		return nil, fmt.Errorf("%s: max_validity_days must be between 7 and 365", file)
 	}
 	return &c, nil
 }
@@ -164,6 +175,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	in := &upgrade.Installer{
 		Root: cfg.Root, Trust: trust, Keep: *cfg.Keep, OS: runtime.GOOS, Arch: runtime.GOARCH,
+		MaxValidity:   time.Duration(*cfg.MaxValidityDays) * 24 * time.Hour,
 		HealthTimeout: time.Duration(cfg.HealthTimeoutSeconds) * time.Second,
 		Restart:       restarter(cfg.Restart),
 		Healthy:       keyNodeReports(cfg.AdminSocket),
@@ -179,6 +191,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "kept           %s\n", orNone(strings.Join(st.Previous, ", ")))
 		fmt.Fprintf(out, "trusted keys   %s\n", strings.Join(trust.Without(st.Revoked).IDs(), ", "))
 		fmt.Fprintf(out, "revoked keys   %s\n", orNone(strings.Join(st.Revoked, ", ")))
+		fmt.Fprintf(out, "signatures     %d required\n", trust.Required())
+		fmt.Fprintf(out, "validity       at most %d days\n", *cfg.MaxValidityDays)
 		if st.Pending != nil {
 			fmt.Fprintf(out, "interrupted    %s to %s; run recover\n", orNone(st.Pending.From), st.Pending.To)
 		}
@@ -191,7 +205,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "release %s: signature valid (%s)\n", m.Version, strings.Join(signers, ", "))
+		fmt.Fprintf(out, "release %s: %d of %d required signatures valid (%s)\n", m.Version, len(signers), trust.Required(), strings.Join(signers, ", "))
+		fmt.Fprintf(out, "valid until %s\n", m.Expires)
 		if *bundle != "" {
 			fmt.Fprintln(out, "bundle: size, SHA-256, contents and version match the manifest")
 		}

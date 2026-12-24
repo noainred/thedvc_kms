@@ -85,7 +85,12 @@ type Installer struct {
 	HealthTimeout  time.Duration
 	HealthInterval time.Duration
 	// Keep is how many previous versions stay on disk.
-	Keep     int
+	Keep int
+	// MaxValidity is the longest validity period a release may be signed
+	// for. A release that is expired, or signed for longer, is refused.
+	MaxValidity time.Duration
+	// Now is the clock. Nil means the system clock.
+	Now      func() time.Time
 	OS, Arch string
 }
 
@@ -95,6 +100,13 @@ type Result struct {
 	Signers  []string
 }
 
+func (i *Installer) now() time.Time {
+	if i.Now != nil {
+		return i.Now()
+	}
+	return time.Now()
+}
+
 func (i *Installer) dir(version string) string { return filepath.Join(i.Root, "releases", version) }
 func (i *Installer) link() string              { return filepath.Join(i.Root, "current") }
 func (i *Installer) statePath() string         { return filepath.Join(i.Root, "state.json") }
@@ -102,7 +114,7 @@ func (i *Installer) staging() string           { return filepath.Join(i.Root, "s
 
 // open takes the lock, reads the state and checks it against the disk.
 func (i *Installer) open(allowPending bool) (*State, func(), error) {
-	if i.Audit == nil || i.Restart == nil || i.Healthy == nil {
+	if i.Audit == nil || i.Restart == nil || i.Healthy == nil || i.MaxValidity <= 0 {
 		return nil, nil, errors.New("upgrade: installer is not fully configured")
 	}
 	if err := checkOwned(i.Root); err != nil {
@@ -342,7 +354,7 @@ func (i *Installer) verify(st *State, manifestFile, signatureFile string) (*rele
 	if err != nil {
 		return nil, nil, release.Artifact{}, fmt.Errorf("upgrade: signature file: %w", err)
 	}
-	m, signers, err := release.Verify(manifest, signatures, i.Trust.Without(st.Revoked))
+	m, signers, err := release.Verify(manifest, signatures, i.Trust.Without(st.Revoked), i.now(), i.MaxValidity)
 	if err != nil {
 		return nil, nil, release.Artifact{}, err
 	}

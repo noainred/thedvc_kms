@@ -2,12 +2,14 @@ package release_test
 
 import (
 	"archive/tar"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noainred/thedvc_kms/internal/release"
 	rt "github.com/noainred/thedvc_kms/internal/release/releasetest"
@@ -45,14 +47,14 @@ func TestVerify(t *testing.T) {
 	dir := t.TempDir()
 	pub, priv := rt.Key(t)
 	_, stranger := rt.Key(t)
-	trust, err := release.NewTrust(pub)
+	trust, err := release.NewTrust(1, pub)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := rt.Write(t, dir, "1.5.0", rt.Plain(t, "1.5.0"), nil, priv)
 	manifest, sigs := read(t, f.Manifest), read(t, f.Signatures)
 
-	m, signers, err := release.Verify(manifest, sigs, trust)
+	m, signers, err := release.Verify(manifest, sigs, trust, rt.Now, rt.MaxValidity)
 	if err != nil {
 		t.Fatalf("a correctly signed manifest was refused: %v", err)
 	}
@@ -62,28 +64,28 @@ func TestVerify(t *testing.T) {
 
 	t.Run("one changed byte", func(t *testing.T) {
 		changed := []byte(strings.Replace(string(manifest), "1.5.0", "1.5.1", 1))
-		if _, _, err := release.Verify(changed, sigs, trust); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(changed, sigs, trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("signed by a key that is not pinned", func(t *testing.T) {
 		g := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), nil, stranger)
-		if _, _, err := release.Verify(read(t, g.Manifest), read(t, g.Signatures), trust); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(read(t, g.Manifest), read(t, g.Signatures), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("no signature", func(t *testing.T) {
-		if _, _, err := release.Verify(manifest, release.EncodeSignatures(), trust); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(manifest, release.EncodeSignatures(), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
-		if _, _, err := release.Verify(manifest, nil, trust); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(manifest, nil, trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("pinned key id with a stranger's signature", func(t *testing.T) {
 		forged := release.Sign(manifest, stranger)
 		forged.KeyID = release.KeyID(pub)
-		if _, _, err := release.Verify(manifest, release.EncodeSignatures(forged), trust); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(manifest, release.EncodeSignatures(forged), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -91,18 +93,18 @@ func TestVerify(t *testing.T) {
 		// A bare Ed25519 signature over the manifest, without the
 		// release context in front, is not a release signature.
 		bare := release.Sign(nil, priv)
-		if _, _, err := release.Verify(manifest, release.EncodeSignatures(bare), trust); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(manifest, release.EncodeSignatures(bare), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("key taken out of the trust set", func(t *testing.T) {
-		if _, _, err := release.Verify(manifest, sigs, trust.Without([]string{release.KeyID(pub)})); !errors.Is(err, release.ErrSignature) {
+		if _, _, err := release.Verify(manifest, sigs, trust.Without([]string{release.KeyID(pub)}), rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a stranger's signature next to a good one does not hurt", func(t *testing.T) {
 		both := release.EncodeSignatures(release.Sign(manifest, stranger), release.Sign(manifest, priv))
-		if _, signers, err := release.Verify(manifest, both, trust); err != nil || len(signers) != 1 {
+		if _, signers, err := release.Verify(manifest, both, trust, rt.Now, rt.MaxValidity); err != nil || len(signers) != 1 {
 			t.Fatalf("signers %v, err %v", signers, err)
 		}
 	})
@@ -111,12 +113,12 @@ func TestVerify(t *testing.T) {
 func TestVerifyRevocation(t *testing.T) {
 	pubA, privA := rt.Key(t)
 	pubB, privB := rt.Key(t)
-	trust, _ := release.NewTrust(pubA, pubB)
+	trust, _ := release.NewTrust(1, pubA, pubB)
 	revokeA := func(m *release.Manifest) { m.RevokedKeys = []string{release.KeyID(pubA)} }
 
 	// B revokes A: accepted, and only B counts as a signer.
 	f := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), revokeA, privA, privB)
-	m, signers, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust)
+	m, signers, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust, rt.Now, rt.MaxValidity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,14 +127,124 @@ func TestVerifyRevocation(t *testing.T) {
 	}
 	// A alone cannot vouch for a manifest that revokes A.
 	g := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), revokeA, privA)
-	if _, _, err := release.Verify(read(t, g.Manifest), read(t, g.Signatures), trust); !errors.Is(err, release.ErrSignature) {
+	if _, _, err := release.Verify(read(t, g.Manifest), read(t, g.Signatures), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrSignature) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The number of signatures a server asks for is a floor: fewer never pass,
+// whoever they are from.
+func TestVerifyRequiredSignatures(t *testing.T) {
+	pubA, privA := rt.Key(t)
+	pubB, privB := rt.Key(t)
+	pubC, privC := rt.Key(t)
+	_, stranger := rt.Key(t)
+	verify := func(trust release.Trust, edit func(*release.Manifest), signers ...ed25519.PrivateKey) ([]string, error) {
+		f := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), edit, signers...)
+		_, got, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust, rt.Now, rt.MaxValidity)
+		return got, err
+	}
+	two, _ := release.NewTrust(2, pubA, pubB)
+	three, _ := release.NewTrust(3, pubA, pubB, pubC)
+
+	if got, err := verify(two, nil, privA, privB); err != nil || len(got) != 2 {
+		t.Errorf("both of two keys signed: signers %v, err %v", got, err)
+	}
+	if got, err := verify(three, nil, privC, privA, privB); err != nil || len(got) != 3 {
+		t.Errorf("all three keys signed: signers %v, err %v", got, err)
+	}
+	for name, c := range map[string]struct {
+		trust   release.Trust
+		edit    func(*release.Manifest)
+		signers []ed25519.PrivateKey
+	}{
+		"one of two":                          {two, nil, []ed25519.PrivateKey{privA}},
+		"the same key twice":                  {two, nil, []ed25519.PrivateKey{privA, privA}},
+		"one of two and a stranger":           {two, nil, []ed25519.PrivateKey{privA, stranger}},
+		"two of three":                        {three, nil, []ed25519.PrivateKey{privA, privB}},
+		"two of three, one of them twice":     {three, nil, []ed25519.PrivateKey{privA, privB, privB}},
+		"no signature":                        {two, nil, nil},
+		"both, but the manifest revokes one":  {two, func(m *release.Manifest) { m.RevokedKeys = []string{release.KeyID(pubA)} }, []ed25519.PrivateKey{privA, privB}},
+		"all three, the manifest revokes one": {three, func(m *release.Manifest) { m.RevokedKeys = []string{release.KeyID(pubC)} }, []ed25519.PrivateKey{privA, privB, privC}},
+	} {
+		if got, err := verify(c.trust, c.edit, c.signers...); !errors.Is(err, release.ErrSignature) || got != nil {
+			t.Errorf("%s: signers %v, err %v", name, got, err)
+		}
+	}
+	// A revoked key leaves fewer keys than signatures are asked for. The
+	// requirement does not shrink with it: nothing passes any more.
+	left := two.Without([]string{release.KeyID(pubA)})
+	if left.Required() != 2 {
+		t.Fatalf("taking a key out changed the requirement to %d", left.Required())
+	}
+	if _, err := verify(left, nil, privA, privB); !errors.Is(err, release.ErrSignature) {
+		t.Errorf("one key left, two signatures required: err %v", err)
+	}
+	if _, err := release.NewTrust(0, pubA); err == nil {
+		t.Error("a trust set that asks for no signature was made")
+	}
+	if _, err := release.NewTrust(2, pubA, pubA); err == nil {
+		t.Error("a trust set with one key twice was made")
+	}
+}
+
+// A release is installed only inside the period it was signed for, and
+// only if that period is not longer than the server allows.
+func TestVerifyValidity(t *testing.T) {
+	pub, priv := rt.Key(t)
+	trust, _ := release.NewTrust(1, pub)
+	f := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), nil, priv)
+	manifest, sigs := read(t, f.Manifest), read(t, f.Signatures)
+	created, _ := time.Parse(time.RFC3339, rt.Created)
+	expires, _ := time.Parse(time.RFC3339, rt.Expires)
+	day := 24 * time.Hour
+
+	for name, c := range map[string]struct {
+		at  time.Time
+		max time.Duration
+		ok  bool
+	}{
+		"right after signing":                  {created, rt.MaxValidity, true},
+		"on the last second":                   {expires.Add(-time.Second), rt.MaxValidity, true},
+		"the moment it expires":                {expires, rt.MaxValidity, false},
+		"a year later":                         {expires.Add(365 * day), rt.MaxValidity, false},
+		"signing clock 9 minutes ahead":        {created.Add(-9 * time.Minute), rt.MaxValidity, true},
+		"dated an hour into the future":        {created.Add(-time.Hour), rt.MaxValidity, false},
+		"server allows longer than signed":     {rt.Now, 365 * day, true},
+		"server allows 89 days, signed for 90": {rt.Now, 89 * day, false},
+		"server allows a week":                 {rt.Now, 7 * day, false},
+	} {
+		_, _, err := release.Verify(manifest, sigs, trust, c.at, c.max)
+		if c.ok && err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		}
+		if !c.ok && !errors.Is(err, release.ErrValidity) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// No limit set is not "no limit".
+	for _, max := range []time.Duration{0, -day} {
+		if _, _, err := release.Verify(manifest, sigs, trust, rt.Now, max); err == nil {
+			t.Errorf("verified with a validity limit of %s", max)
+		}
+	}
+	// A manifest without an end, or one that ends before it starts.
+	for name, edit := range map[string]func(*release.Manifest){
+		"no expires":             func(m *release.Manifest) { m.Expires = "" },
+		"expires is not a time":  func(m *release.Manifest) { m.Expires = "2027-03-24" },
+		"expires before created": func(m *release.Manifest) { m.Expires = "2026-12-24T03:09:59Z" },
+		"expires equals created": func(m *release.Manifest) { m.Expires = m.Created },
+	} {
+		g := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), edit, priv)
+		if _, _, err := release.Verify(read(t, g.Manifest), read(t, g.Signatures), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrManifest) {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }
 
 func TestVerifyRefusesBadManifests(t *testing.T) {
 	pub, priv := rt.Key(t)
-	trust, _ := release.NewTrust(pub)
+	trust, _ := release.NewTrust(1, pub)
 	cases := map[string]func(*release.Manifest){
 		"other product":   func(m *release.Manifest) { m.Product = "the-dvc" },
 		"bad version":     func(m *release.Manifest) { m.Version = "v1.5.0" },
@@ -154,21 +266,21 @@ func TestVerifyRefusesBadManifests(t *testing.T) {
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), edit, priv)
-			if _, _, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust); !errors.Is(err, release.ErrManifest) {
+			if _, _, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrManifest) {
 				t.Fatalf("err = %v", err)
 			}
 		})
 	}
 	t.Run("unknown field", func(t *testing.T) {
 		raw := []byte(`{"product":"dvc-gate-kms","version":"1.5.0","created":"2026-12-24T03:10:00Z","artifacts":[],"skip_checks":true}`)
-		if _, _, err := release.Verify(raw, release.EncodeSignatures(release.Sign(raw, priv)), trust); !errors.Is(err, release.ErrManifest) {
+		if _, _, err := release.Verify(raw, release.EncodeSignatures(release.Sign(raw, priv)), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrManifest) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("two JSON values", func(t *testing.T) {
 		f := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), nil, priv)
 		raw := append(read(t, f.Manifest), []byte(` {"product":"x"}`)...)
-		if _, _, err := release.Verify(raw, release.EncodeSignatures(release.Sign(raw, priv)), trust); !errors.Is(err, release.ErrManifest) {
+		if _, _, err := release.Verify(raw, release.EncodeSignatures(release.Sign(raw, priv)), trust, rt.Now, rt.MaxValidity); !errors.Is(err, release.ErrManifest) {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -191,20 +303,42 @@ func TestLoadTrust(t *testing.T) {
 		PublicKey []byte `json:"public_key"`
 	}
 	type file struct {
-		Keys []key `json:"keys"`
+		Required *int  `json:"required,omitempty"`
+		Keys     []key `json:"keys"`
 	}
-	trust, err := release.LoadTrust(write(file{[]key{{release.KeyID(pub), pub}}}))
-	if err != nil || len(trust.IDs()) != 1 || trust.IDs()[0] != release.KeyID(pub) {
-		t.Fatalf("ids %v, err %v", trust.IDs(), err)
+	n := func(i int) *int { return &i }
+	mine, theirs := key{release.KeyID(pub), pub}, key{release.KeyID(other), other}
+	trust, err := release.LoadTrust(write(file{n(1), []key{mine}}))
+	if err != nil || len(trust.IDs()) != 1 || trust.IDs()[0] != release.KeyID(pub) || trust.Required() != 1 {
+		t.Fatalf("ids %v, required %d, err %v", trust.IDs(), trust.Required(), err)
 	}
-	if _, err := release.LoadTrust(write(file{[]key{{release.KeyID(other), pub}}})); err == nil {
-		t.Error("an id that is not the key's fingerprint was accepted")
+	if trust, err := release.LoadTrust(write(file{n(2), []key{mine, theirs}})); err != nil || trust.Required() != 2 {
+		t.Errorf("two keys, both required: %v", err)
 	}
-	if _, err := release.LoadTrust(write(file{})); err == nil {
-		t.Error("an empty key list was accepted")
+	for name, f := range map[string]file{
+		"an id that is not the key's fingerprint": {n(1), []key{{release.KeyID(other), pub}}},
+		"an empty key list":                       {Required: n(1)},
+		"a short key":                             {n(1), []key{{"x", []byte("short")}}},
+		"no number of required signatures":        {nil, []key{mine}},
+		"zero required signatures":                {n(0), []key{mine}},
+		"a negative number of signatures":         {n(-1), []key{mine}},
+		"more signatures required than keys":      {n(2), []key{mine}},
+		"the same key twice":                      {n(2), []key{mine, mine}},
+	} {
+		if _, err := release.LoadTrust(write(f)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
-	if _, err := release.LoadTrust(write(file{[]key{{"x", []byte("short")}}})); err == nil {
-		t.Error("a short key was accepted")
+	// What EncodeTrust writes, LoadTrust reads.
+	raw, err := release.EncodeTrust(2, pub, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := release.ParseTrust(raw); err != nil || got.Required() != 2 || len(got.IDs()) != 2 {
+		t.Errorf("round trip: %v", err)
+	}
+	if _, err := release.EncodeTrust(3, pub, other); err == nil {
+		t.Error("EncodeTrust wrote a file that asks for more signatures than it has keys")
 	}
 	if _, err := release.LoadTrust(filepath.Join(dir, "missing.json")); err == nil {
 		t.Error("a missing file was accepted")
@@ -214,10 +348,10 @@ func TestLoadTrust(t *testing.T) {
 func unpack(t *testing.T, version string, bundle []byte, edit func(*release.Manifest), swap []byte) (string, error) {
 	t.Helper()
 	pub, priv := rt.Key(t)
-	trust, _ := release.NewTrust(pub)
+	trust, _ := release.NewTrust(1, pub)
 	dir := t.TempDir()
 	f := rt.Write(t, dir, version, bundle, edit, priv)
-	m, _, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust)
+	m, _, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust, rt.Now, rt.MaxValidity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,9 +444,9 @@ func TestUnpackDropsSpecialModeBits(t *testing.T) {
 
 func TestArtifactForPlatform(t *testing.T) {
 	pub, priv := rt.Key(t)
-	trust, _ := release.NewTrust(pub)
+	trust, _ := release.NewTrust(1, pub)
 	f := rt.Write(t, t.TempDir(), "1.5.0", rt.Plain(t, "1.5.0"), nil, priv)
-	m, _, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust)
+	m, _, err := release.Verify(read(t, f.Manifest), read(t, f.Signatures), trust, rt.Now, rt.MaxValidity)
 	if err != nil {
 		t.Fatal(err)
 	}

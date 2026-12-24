@@ -5,5 +5,6 @@
   "restart": ["/usr/bin/systemctl", "restart", "dvc-kmsd.service"],
   "admin_socket": "/var/lib/dvc-kms/admin.sock",
   "health_timeout_seconds": 60,
-  "keep": 2
+  "keep": 2,
+  "max_validity_days": 90
 }

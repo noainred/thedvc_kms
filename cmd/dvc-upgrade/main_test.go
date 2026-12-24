@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noainred/thedvc_kms/internal/release"
 	rt "github.com/noainred/thedvc_kms/internal/release/releasetest"
@@ -23,6 +25,8 @@ type site struct {
 	dir    string
 	config string
 	answer func() string
+	// signed writes a release whose manifest edit changed before signing.
+	signed func(version string, edit func(*release.Manifest)) rt.Files
 }
 
 func newSite(t *testing.T) (*site, func(version string) rt.Files) {
@@ -33,7 +37,7 @@ func newSite(t *testing.T) (*site, func(version string) rt.Files) {
 		t.Fatal(err)
 	}
 	pub, priv := rt.Key(t)
-	keys, _ := json.Marshal(map[string]any{"keys": []map[string]any{{"id": release.KeyID(pub), "public_key": []byte(pub)}}})
+	keys, _ := json.Marshal(map[string]any{"required": 1, "keys": []map[string]any{{"id": release.KeyID(pub), "public_key": []byte(pub)}}})
 	keysFile := filepath.Join(dir, "release-keys.json")
 	if err := os.WriteFile(keysFile, keys, 0o644); err != nil {
 		t.Fatal(err)
@@ -70,9 +74,10 @@ func newSite(t *testing.T) (*site, func(version string) rt.Files) {
 	}
 	incoming := filepath.Join(dir, "incoming")
 	os.Mkdir(incoming, 0o755)
-	return s, func(version string) rt.Files {
-		return rt.Write(t, incoming, version, rt.Plain(t, version), nil, priv)
+	s.signed = func(version string, edit func(*release.Manifest)) rt.Files {
+		return rt.Write(t, incoming, version, rt.Plain(t, version), edit, priv)
 	}
+	return s, func(version string) rt.Files { return s.signed(version, rt.Fresh) }
 }
 
 func (s *site) run(args ...string) (string, error) {
@@ -86,7 +91,7 @@ func TestInstallVerifyRollback(t *testing.T) {
 	a, b := make("1.4.2"), make("1.5.0")
 
 	out, err := s.run("verify", "-manifest", a.Manifest, "-sig", a.Signatures, "-bundle", a.Bundle)
-	if err != nil || !strings.Contains(out, "release 1.4.2: signature valid") {
+	if err != nil || !strings.Contains(out, "release 1.4.2: 1 of 1 required signatures valid") || !strings.Contains(out, "valid until ") {
 		t.Fatalf("verify: %q, %v", out, err)
 	}
 	if out, err := s.run("status"); err != nil || !strings.Contains(out, "installed      none") {
@@ -141,6 +146,38 @@ func TestRefusesTrustedKeysOthersCanWrite(t *testing.T) {
 	}
 }
 
+// An expired release is refused by the installed program too, with the
+// real clock, and changes nothing.
+func TestInstallRefusesAnExpiredRelease(t *testing.T) {
+	s, make := newSite(t)
+	a := make("1.4.2")
+	if out, err := s.run("install", "-manifest", a.Manifest, "-sig", a.Signatures, "-bundle", a.Bundle); err != nil {
+		t.Fatalf("install: %q, %v", out, err)
+	}
+	for name, edit := range map[string]func(*release.Manifest){
+		"expired a second ago": func(m *release.Manifest) {
+			now := time.Now().UTC().Truncate(time.Second)
+			m.Created, m.Expires = now.Add(-30*24*time.Hour).Format(time.RFC3339), now.Add(-time.Second).Format(time.RFC3339)
+		},
+		"signed for a year": func(m *release.Manifest) {
+			now := time.Now().UTC().Truncate(time.Second)
+			m.Created, m.Expires = now.Add(-time.Minute).Format(time.RFC3339), now.Add(365*24*time.Hour).Format(time.RFC3339)
+		},
+	} {
+		f := s.signed("1.5.0", edit)
+		out, err := s.run("install", "-manifest", f.Manifest, "-sig", f.Signatures, "-bundle", f.Bundle)
+		if !errors.Is(err, release.ErrValidity) {
+			t.Errorf("%s: %q, err = %v", name, out, err)
+		}
+		if out, err := s.run("verify", "-manifest", f.Manifest, "-sig", f.Signatures); !errors.Is(err, release.ErrValidity) {
+			t.Errorf("%s, verify: %q, err = %v", name, out, err)
+		}
+	}
+	if got := s.answer(); got != "1.4.2" {
+		t.Fatalf("the link is on %q", got)
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
 	write := func(s string) string {
@@ -150,7 +187,7 @@ func TestLoadConfig(t *testing.T) {
 	}
 	good := `{"root":"/opt/x","trusted_keys":"/etc/k.json","audit_log":"/var/log/a.log","restart":["/usr/bin/systemctl","restart","x"],"admin_socket":"/run/x.sock"`
 	c, err := loadConfig(write(good + `}`))
-	if err != nil || *c.Keep != 2 || c.HealthTimeoutSeconds != 60 {
+	if err != nil || *c.Keep != 2 || c.HealthTimeoutSeconds != 60 || *c.MaxValidityDays != 90 {
 		t.Fatalf("%+v, %v", c, err)
 	}
 	for name, bad := range map[string]string{
@@ -160,6 +197,9 @@ func TestLoadConfig(t *testing.T) {
 		"no restart":           strings.Replace(good, `["/usr/bin/systemctl","restart","x"]`, `[]`, 1) + `}`,
 		"keep nothing":         good + `,"keep":0}`,
 		"timeout too short":    good + `,"health_timeout_seconds":1}`,
+		"validity unlimited":   good + `,"max_validity_days":0}`,
+		"validity too long":    good + `,"max_validity_days":366}`,
+		"validity too short":   good + `,"max_validity_days":6}`,
 	} {
 		if _, err := loadConfig(write(bad)); err == nil {
 			t.Errorf("%s: accepted", name)

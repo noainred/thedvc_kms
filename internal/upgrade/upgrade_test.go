@@ -30,7 +30,7 @@ type rig struct {
 func newRig(t *testing.T) (*rig, func(version string, edit func(*release.Manifest)) rt.Files) {
 	t.Helper()
 	pub, priv := rt.Key(t)
-	trust, err := release.NewTrust(pub)
+	trust, err := release.NewTrust(1, pub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +47,7 @@ func newRig(t *testing.T) (*rig, func(version string, edit func(*release.Manifes
 	t.Cleanup(func() { log.Close() })
 	r.in = &Installer{
 		Root: root, Trust: trust, Audit: log, Actor: "tester", Keep: 2, OS: "linux", Arch: "amd64",
+		MaxValidity: rt.MaxValidity, Now: func() time.Time { return rt.Now },
 		HealthTimeout: 60 * time.Millisecond, HealthInterval: 5 * time.Millisecond,
 		Restart: func(context.Context) error {
 			r.restarts++
@@ -187,6 +188,67 @@ func TestInstallRefusesOlderAndSame(t *testing.T) {
 	}
 }
 
+// A release past its validity period, or signed for longer than this
+// server allows, is refused like a bad signature: nothing changes, and the
+// refusal is on record.
+func TestInstallRefusesAnExpiredRelease(t *testing.T) {
+	r, make := newRig(t)
+	r.mustInstall(make("1.0.0", nil))
+	f := make("1.1.0", nil)
+
+	expires, _ := time.Parse(time.RFC3339, rt.Expires)
+	r.in.Now = func() time.Time { return expires }
+	if err := r.install(f); !errors.Is(err, release.ErrValidity) {
+		t.Fatalf("at the moment it expires: err = %v", err)
+	}
+	r.in.Now = func() time.Time { return rt.Now }
+	r.in.MaxValidity = 30 * 24 * time.Hour
+	if err := r.install(f); !errors.Is(err, release.ErrValidity) {
+		t.Fatalf("signed for 90 days, 30 allowed: err = %v", err)
+	}
+	r.want("1.0.0")
+	if r.restarts != 1 {
+		t.Fatalf("the service was restarted %d times", r.restarts)
+	}
+	if a := r.actions(); a[len(a)-1] != "upgrade.refused" || a[len(a)-2] != "upgrade.refused" {
+		t.Fatalf("audit actions: %v", a)
+	}
+	// The version that is installed keeps running after its own release
+	// has expired, and can still be gone back to.
+	r.in.MaxValidity = rt.MaxValidity
+	r.mustInstall(f)
+	r.in.Now = func() time.Time { return expires.Add(365 * 24 * time.Hour) }
+	if _, err := r.in.Rollback(context.Background()); err != nil {
+		t.Fatalf("rollback after the releases expired: %v", err)
+	}
+	r.want("1.0.0")
+	// Without a limit the installer does nothing at all.
+	r.in.MaxValidity = 0
+	if err := r.install(make("1.2.0", nil)); err == nil {
+		t.Fatal("installed without a validity limit")
+	}
+}
+
+// With two keys pinned and both required, one signature installs nothing.
+func TestInstallNeedsEverySignature(t *testing.T) {
+	r, _ := newRig(t)
+	pubA, privA := rt.Key(t)
+	pubB, privB := rt.Key(t)
+	r.in.Trust, _ = release.NewTrust(2, pubA, pubB)
+	dir := t.TempDir()
+	one := rt.Write(t, dir, "1.0.0", rt.Plain(t, "1.0.0"), nil, privA)
+	if err := r.install(one); !errors.Is(err, release.ErrSignature) {
+		t.Fatalf("one of two signatures: err = %v", err)
+	}
+	r.want("")
+	both := rt.Write(t, dir, "1.0.0", rt.Plain(t, "1.0.0"), nil, privA, privB)
+	res, err := r.in.Install(context.Background(), both.Manifest, both.Signatures, both.Bundle)
+	if err != nil || len(res.Signers) != 2 {
+		t.Fatalf("both signatures: signers %v, err %v", res.Signers, err)
+	}
+	r.want("1.0.0")
+}
+
 func TestInstallRefusesBadSignatureAndBundle(t *testing.T) {
 	r, make := newRig(t)
 	r.mustInstall(make("1.0.0", nil))
@@ -295,7 +357,7 @@ func TestRevokedKeyStaysRevoked(t *testing.T) {
 	r, _ := newRig(t)
 	pubA, privA := rt.Key(t)
 	pubB, privB := rt.Key(t)
-	r.in.Trust, _ = release.NewTrust(pubA, pubB)
+	r.in.Trust, _ = release.NewTrust(1, pubA, pubB)
 	dir := t.TempDir()
 	write := func(version string, edit func(*release.Manifest), keys ...ed25519.PrivateKey) rt.Files {
 		return rt.Write(t, dir, version, rt.Plain(t, version), edit, keys...)
@@ -319,7 +381,7 @@ func TestRevocationIsKeptEvenWhenTheInstallFails(t *testing.T) {
 	r, _ := newRig(t)
 	pubA, privA := rt.Key(t)
 	pubB, privB := rt.Key(t)
-	r.in.Trust, _ = release.NewTrust(pubA, pubB)
+	r.in.Trust, _ = release.NewTrust(1, pubA, pubB)
 	dir := t.TempDir()
 	r.mustInstall(rt.Write(t, dir, "1.0.0", rt.Plain(t, "1.0.0"), nil, privA))
 	r.broken["1.1.0"] = true
