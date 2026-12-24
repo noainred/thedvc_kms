@@ -1,0 +1,405 @@
+// Command kmsd is the key node of the DVC Gate KMS.
+//
+//	kmsd server        run the key node
+//	kmsd status        show the seal state
+//	kmsd init          create the root key and print the key shares, once
+//	kmsd unseal        enter one key share
+//	kmsd unseal-reset  forget the shares entered so far
+//	kmsd seal          drop all keys from memory
+//	kmsd keys          list the purpose keys
+//	kmsd rotate NAME   add a new version to a purpose key
+//	kmsd audit-keys    print the audit log's public keys
+//	kmsd audit-verify  check an audit log file, without the key node
+//
+// Every command but "server" and "audit-verify" talks to a running key node
+// through its local admin socket, so it has to run on the key node itself,
+// as a user who may open that socket.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/noainred/thedvc_kms/internal/api"
+	"github.com/noainred/thedvc_kms/internal/audit"
+	"github.com/noainred/thedvc_kms/internal/kms"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var err error
+	switch cmd {
+	case "server":
+		err = runServer(args)
+	case "status":
+		err = withAdmin(args, cmdStatus)
+	case "init":
+		err = cmdInit(args)
+	case "unseal":
+		err = withAdmin(args, cmdUnseal)
+	case "unseal-reset":
+		err = withAdmin(args, func(a *admin, _ []string) error {
+			var st status
+			if err := a.do("POST", "/v1/sys/unseal/reset", nil, &st); err != nil {
+				return err
+			}
+			printStatus(st)
+			return nil
+		})
+	case "seal":
+		err = withAdmin(args, func(a *admin, _ []string) error {
+			var st status
+			if err := a.do("POST", "/v1/sys/seal", nil, &st); err != nil {
+				return err
+			}
+			printStatus(st)
+			return nil
+		})
+	case "keys":
+		err = withAdmin(args, cmdKeys)
+	case "rotate":
+		err = withAdmin(args, cmdRotate)
+	case "audit-keys":
+		err = withAdmin(args, func(a *admin, _ []string) error {
+			var pubs api.PublicKeys
+			if err := a.do("GET", "/v1/keys/"+kms.AuditKey+"/public", nil, &pubs); err != nil {
+				return err
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(pubs)
+		})
+	case "audit-verify":
+		err = cmdAuditVerify(args)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "kmsd:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `usage: kmsd <command> [flags]
+
+  server        run the key node                       (-config FILE)
+  status        show the seal state
+  init          create the root key, print the shares   (-shares 5 -threshold 3)
+  unseal        enter one key share
+  unseal-reset  forget the shares entered so far
+  seal          drop all keys from memory
+  keys          list the purpose keys
+  rotate NAME   add a new version to a purpose key
+  audit-keys    print the audit log's public keys
+  audit-verify  check an audit log file                 (-log FILE [-keys FILE])
+
+Commands other than server and audit-verify use the local admin socket:
+  -socket PATH  the socket, or
+  -config FILE  the configuration file that names it (default `+defaultConfigPath+`)
+`)
+}
+
+// admin talks to the key node over its local admin socket.
+type admin struct {
+	http *http.Client
+}
+
+func adminFlags(fs *flag.FlagSet) (socket, config *string) {
+	socket = fs.String("socket", "", "local admin socket (default: from the configuration file)")
+	config = fs.String("config", defaultConfigPath, "configuration file")
+	return
+}
+
+func newAdmin(socket, config string) (*admin, error) {
+	if socket == "" {
+		cfg, err := loadConfig(config)
+		if err != nil {
+			return nil, fmt.Errorf("finding the admin socket: %w (or give -socket)", err)
+		}
+		socket = cfg.AdminSocket
+	}
+	return &admin{http: &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socket)
+			},
+		},
+	}}, nil
+}
+
+func withAdmin(args []string, fn func(*admin, []string) error) error {
+	fs := flag.NewFlagSet("kmsd", flag.ContinueOnError)
+	socket, config := adminFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	a, err := newAdmin(*socket, *config)
+	if err != nil {
+		return err
+	}
+	return fn(a, fs.Args())
+}
+
+func (a *admin) do(method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "http://kms"+path, body)
+	if err != nil {
+		return err
+	}
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("the key node does not answer on its admin socket: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+			return errors.New(e.Error)
+		}
+		return fmt.Errorf("the key node answered %s", resp.Status)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+type status struct {
+	kms.Status
+	api.Hardening
+}
+
+func printStatus(st status) {
+	yesNo := func(b bool) string {
+		if b {
+			return "yes"
+		}
+		return "no"
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(w, "initialized\t%s\n", yesNo(st.Initialized))
+	fmt.Fprintf(w, "sealed\t%s\n", yesNo(st.Sealed))
+	if st.Initialized {
+		fmt.Fprintf(w, "key shares\t%d, any %d unseal\n", st.Shares, st.Threshold)
+		if st.Sealed {
+			fmt.Fprintf(w, "shares entered\t%d of %d\n", st.Progress, st.Threshold)
+		}
+	}
+	fmt.Fprintf(w, "region\t%s\n", st.Region)
+	fmt.Fprintf(w, "memory locked\t%s\n", yesNo(st.MemoryLocked))
+	fmt.Fprintf(w, "core dumps off\t%s\n", yesNo(st.CoreDumpsOff))
+	w.Flush()
+}
+
+func cmdStatus(a *admin, _ []string) error {
+	var st status
+	if err := a.do("GET", "/v1/sys/status", nil, &st); err != nil {
+		return err
+	}
+	printStatus(st)
+	return nil
+}
+
+func cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	socket, config := adminFlags(fs)
+	shares := fs.Int("shares", 5, "number of key shares to make")
+	threshold := fs.Int("threshold", 3, "number of shares needed to unseal")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	a, err := newAdmin(*socket, *config)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Shares []string `json:"shares"`
+	}
+	in := map[string]int{"shares": *shares, "threshold": *threshold}
+	if err := a.do("POST", "/v1/sys/init", in, &out); err != nil {
+		return err
+	}
+	fmt.Printf("The key node is initialized. These are its %d key shares.\n\n", len(out.Shares))
+	for i, s := range out.Shares {
+		fmt.Printf("  share %d: %s\n", i+1, s)
+	}
+	fmt.Printf(`
+Any %d of them unseal the key node. Fewer are useless.
+
+  - This is the only time the shares are shown. They are not stored anywhere.
+  - Give each share to a different person. Nobody should hold two.
+  - If fewer than %d shares can be found later, the keys and everything
+    encrypted with them are lost for good.
+
+The key node is still sealed. Enter %d shares with "kmsd unseal".
+`, *threshold, *threshold, *threshold)
+	return nil
+}
+
+func cmdUnseal(a *admin, _ []string) error {
+	share, err := readSecretLine("Key share: ")
+	if err != nil {
+		return err
+	}
+	if share == "" {
+		return errors.New("no share was entered")
+	}
+	var st status
+	if err := a.do("POST", "/v1/sys/unseal", map[string]string{"share": share}, &st); err != nil {
+		return err
+	}
+	if st.Sealed {
+		fmt.Printf("Share accepted: %d of %d entered.\n", st.Progress, st.Threshold)
+	} else {
+		fmt.Println("The key node is unsealed.")
+	}
+	return nil
+}
+
+// readSecretLine reads one line from standard input, without showing it
+// when standard input is a terminal.
+func readSecretLine(prompt string) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		fmt.Fprint(os.Stderr, prompt)
+		b, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		return strings.TrimSpace(string(b)), err
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func cmdKeys(a *admin, _ []string) error {
+	var out struct {
+		Keys []kms.KeyInfo `json:"keys"`
+	}
+	if err := a.do("GET", "/v1/keys", nil, &out); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tTYPE\tLATEST\tVERSIONS\tROTATED")
+	for _, k := range out.Keys {
+		var states []string
+		for _, v := range k.Versions {
+			states = append(states, fmt.Sprintf("%d:%s", v.Version, v.State))
+		}
+		rotated := k.Versions[len(k.Versions)-1].Created.Local().Format("2006-01-02 15:04")
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", k.Name, k.Type, k.Latest, strings.Join(states, " "), rotated)
+	}
+	return w.Flush()
+}
+
+func cmdRotate(a *admin, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: kmsd rotate NAME")
+	}
+	var k kms.KeyInfo
+	if err := a.do("POST", "/v1/keys/"+args[0]+"/rotate", nil, &k); err != nil {
+		return err
+	}
+	fmt.Printf("%s is now at version %d. Older versions still decrypt and verify.\n", k.Name, k.Latest)
+	return nil
+}
+
+func cmdAuditVerify(args []string) error {
+	fs := flag.NewFlagSet("audit-verify", flag.ContinueOnError)
+	logPath := fs.String("log", "", "audit log file to check")
+	keysPath := fs.String("keys", "", "public keys, as printed by \"kmsd audit-keys\"; without them only the chain is checked")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *logPath == "" {
+		return errors.New("usage: kmsd audit-verify -log FILE [-keys FILE]")
+	}
+	var keys map[int]ed25519.PublicKey
+	if *keysPath != "" {
+		raw, err := os.ReadFile(*keysPath)
+		if err != nil {
+			return err
+		}
+		var pubs api.PublicKeys
+		if err := json.Unmarshal(raw, &pubs); err != nil {
+			return fmt.Errorf("%s: %w", *keysPath, err)
+		}
+		keys = map[int]ed25519.PublicKey{}
+		for v, p := range pubs.Versions {
+			if len(p) != ed25519.PublicKeySize {
+				return fmt.Errorf("%s: version %d is not an Ed25519 public key", *keysPath, v)
+			}
+			keys[v] = p
+		}
+	}
+	f, err := os.Open(*logPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	rep, err := audit.Verify(f, keys)
+	if err != nil {
+		return fmt.Errorf("after %d good entries: %w", rep.Entries, err)
+	}
+	fmt.Printf("entries           %d\n", rep.Entries)
+	fmt.Printf("chain             intact\n")
+	if keys != nil {
+		versions := make([]int, 0, len(keys))
+		for v := range keys {
+			versions = append(versions, v)
+		}
+		sort.Ints(versions)
+		fmt.Printf("signatures        %d checked, all valid (key versions given: %v)\n", rep.Signed, versions)
+	} else {
+		fmt.Printf("signatures        %d present, NOT checked (no -keys given)\n", rep.Signed)
+	}
+	fmt.Printf("unsigned at end   %d\n", rep.UnsignedTail())
+	fmt.Printf("last entry        %d\n", rep.LastSeq)
+	fmt.Printf("last hash         %s\n", rep.LastHash)
+	fmt.Print(`
+What this does not show: entries cut off the end, and changes to entries
+after the last signed one. Compare the last entry number and hash with a
+copy kept outside this server.
+`)
+	return nil
+}

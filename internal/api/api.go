@@ -1,0 +1,534 @@
+// Package api is the key node's HTTP interface.
+//
+// There are two ways in, with the same routes:
+//
+//   - The network listener (the "key API"). It only speaks TLS 1.3 with a
+//     client certificate. The certificate's common name selects a client
+//     entry in the configuration, and a client may only do what its entry
+//     allows. A certificate without an entry may do nothing.
+//   - The local admin socket, a Unix socket on the key node itself. Whoever
+//     can open it (file permissions decide) may do everything. It is for
+//     the operator at the server's own console.
+package api
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/noainred/thedvc_kms/internal/kms"
+)
+
+// Permissions a client entry can list.
+const (
+	PermStatus     = "sys.status"   // read the seal state
+	PermInit       = "sys.init"     // initialize and receive the key shares
+	PermUnseal     = "sys.unseal"   // enter key shares
+	PermSeal       = "sys.seal"     // seal the key node
+	PermKeysRead   = "keys.read"    // list keys and read public keys
+	PermKeysManage = "keys.manage"  // create and rotate keys, change versions, re-wrap the vault
+	PermEncrypt    = "keys.encrypt" // encrypt and re-wrap with the keys listed in "keys"
+	PermDecrypt    = "keys.decrypt" // decrypt with the keys listed in "keys"
+	PermSign       = "keys.sign"    // sign and verify with the keys listed in "keys"
+	PermVaultRead  = "vault.read"   // read device account secrets
+	PermVaultWrite = "vault.write"  // store and delete device account secrets
+	PermVaultList  = "vault.list"   // list the vault without values
+)
+
+var knownPerms = map[string]bool{
+	PermStatus: true, PermInit: true, PermUnseal: true, PermSeal: true,
+	PermKeysRead: true, PermKeysManage: true, PermEncrypt: true, PermDecrypt: true, PermSign: true,
+	PermVaultRead: true, PermVaultWrite: true, PermVaultList: true,
+}
+
+// Client is one caller of the key API: the common name of its certificate
+// and what it may do.
+type Client struct {
+	Name  string   `json:"name"`
+	Allow []string `json:"allow"`
+	// Keys limits keys.encrypt, keys.decrypt and keys.sign to these key
+	// names. "*" means every key. Empty means none.
+	Keys []string `json:"keys,omitempty"`
+}
+
+func (c *Client) allows(perm, key string) bool {
+	ok := false
+	for _, p := range c.Allow {
+		if p == perm {
+			ok = true
+		}
+	}
+	if !ok {
+		return false
+	}
+	if key == "" {
+		return true
+	}
+	for _, k := range c.Keys {
+		if k == "*" || k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// Hardening says which process protections are in force. It is shown in
+// the status so that monitoring can alert when one is missing.
+type Hardening struct {
+	MemoryLocked bool `json:"memory_locked"`
+	CoreDumpsOff bool `json:"core_dumps_off"`
+}
+
+// Server serves the key node's HTTP interface.
+type Server struct {
+	core      *kms.Core
+	clients   map[string]*Client
+	hardening Hardening
+	logf      func(format string, args ...any)
+}
+
+// New builds a server. It refuses a client list with unknown permissions
+// or repeated names, so that a typing mistake cannot widen or silently
+// drop access.
+func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
+	s := &Server{core: core, clients: map[string]*Client{}, hardening: h, logf: log.Printf}
+	for i := range clients {
+		c := clients[i]
+		if c.Name == "" {
+			return nil, errors.New("api: a client has no name")
+		}
+		if _, dup := s.clients[c.Name]; dup {
+			return nil, fmt.Errorf("api: client %q is listed twice", c.Name)
+		}
+		for _, p := range c.Allow {
+			if !knownPerms[p] {
+				return nil, fmt.Errorf("api: client %q has unknown permission %q", c.Name, p)
+			}
+		}
+		s.clients[c.Name] = &c
+	}
+	return s, nil
+}
+
+// TLSConfig builds the key API's TLS configuration: TLS 1.3 only, and every
+// connection must present a certificate signed by the client CA.
+func TLSConfig(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("api: loading the server certificate: %w", err)
+	}
+	pem, err := os.ReadFile(clientCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("api: reading the client CA: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("api: no certificate found in %s", clientCAFile)
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    pool,
+	}, nil
+}
+
+// caller is who is making a request.
+type caller struct {
+	actor  kms.Actor
+	client *Client // nil for the local admin socket
+	local  bool
+}
+
+func (c caller) allows(perm, key string) bool {
+	if c.local {
+		return true
+	}
+	return c.client != nil && c.client.allows(perm, key)
+}
+
+// NetworkHandler serves the key API. It must sit behind TLSConfig.
+func (s *Server) NetworkHandler() http.Handler {
+	return s.routes(func(r *http.Request) (caller, error) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+			return caller{}, errNoCertificate
+		}
+		name := r.TLS.VerifiedChains[0][0].Subject.CommonName
+		c := caller{actor: kms.Actor{Name: name, Source: r.RemoteAddr}}
+		if name == "" {
+			c.actor.Name = "(certificate without a name)"
+			return c, nil
+		}
+		c.client = s.clients[name]
+		return c, nil
+	})
+}
+
+// LocalHandler serves the local admin socket.
+func (s *Server) LocalHandler() http.Handler {
+	return s.routes(func(*http.Request) (caller, error) {
+		return caller{actor: kms.Actor{Name: "local-admin", Source: "admin socket"}, local: true}, nil
+	})
+}
+
+var errNoCertificate = errors.New("api: no verified client certificate")
+
+const maxBody = 1 << 20
+
+type handler func(c caller, r *http.Request) (any, error)
+
+func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handler {
+	mux := http.NewServeMux()
+	// add registers one route. keyScoped routes check the permission
+	// against the key named in the path.
+	add := func(pattern, perm string, keyScoped bool, h handler) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			c, err := identify(r)
+			if err != nil {
+				writeError(w, http.StatusUnauthorized, "a client certificate is required")
+				return
+			}
+			key := ""
+			if keyScoped {
+				key = r.PathValue("name")
+			}
+			if !c.allows(perm, key) {
+				if err := s.core.Denied(c.actor, "api.denied", r.Method+" "+r.URL.Path, perm); err != nil {
+					s.logf("api: could not record a denied request: %v", err)
+				}
+				writeError(w, http.StatusForbidden, "not allowed")
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			out, err := h(c, r)
+			if err != nil {
+				status, msg := classify(err)
+				if status == http.StatusInternalServerError {
+					s.logf("api: %s %s: %v", r.Method, r.URL.Path, err)
+				}
+				writeError(w, status, msg)
+				return
+			}
+			writeJSON(w, http.StatusOK, out)
+		})
+	}
+
+	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
+		return statusOut{s.core.Status(), s.hardening}, nil
+	})
+	add("POST /v1/sys/init", PermInit, false, func(c caller, r *http.Request) (any, error) {
+		var in struct {
+			Shares    int `json:"shares"`
+			Threshold int `json:"threshold"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		parts, err := s.core.Init(c.actor, in.Shares, in.Threshold)
+		if err != nil {
+			return nil, err
+		}
+		out := struct {
+			Shares []string `json:"shares"`
+		}{}
+		for _, p := range parts {
+			out.Shares = append(out.Shares, hex.EncodeToString(p))
+			for i := range p {
+				p[i] = 0
+			}
+		}
+		return out, nil
+	})
+	add("POST /v1/sys/unseal", PermUnseal, false, func(c caller, r *http.Request) (any, error) {
+		var in struct {
+			Share string `json:"share"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		share, err := hex.DecodeString(strings.TrimSpace(in.Share))
+		if err != nil {
+			return nil, fmt.Errorf("%w: the share is not hexadecimal", kms.ErrInvalid)
+		}
+		st, err := s.core.Unseal(c.actor, share)
+		for i := range share {
+			share[i] = 0
+		}
+		if err != nil {
+			return nil, err
+		}
+		return statusOut{st, s.hardening}, nil
+	})
+	add("POST /v1/sys/unseal/reset", PermUnseal, false, func(c caller, r *http.Request) (any, error) {
+		st, err := s.core.ResetUnseal(c.actor)
+		if err != nil {
+			return nil, err
+		}
+		return statusOut{st, s.hardening}, nil
+	})
+	add("POST /v1/sys/seal", PermSeal, false, func(c caller, r *http.Request) (any, error) {
+		if err := s.core.Seal(c.actor); err != nil {
+			return nil, err
+		}
+		return statusOut{s.core.Status(), s.hardening}, nil
+	})
+
+	add("GET /v1/keys", PermKeysRead, false, func(caller, *http.Request) (any, error) {
+		keys, err := s.core.ListKeys()
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Keys []kms.KeyInfo `json:"keys"`
+		}{keys}, nil
+	})
+	add("POST /v1/keys", PermKeysManage, false, func(c caller, r *http.Request) (any, error) {
+		var in struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return s.core.CreateKey(c.actor, in.Name, in.Type)
+	})
+	add("GET /v1/keys/{name}", PermKeysRead, false, func(c caller, r *http.Request) (any, error) {
+		return s.core.Key(r.PathValue("name"))
+	})
+	add("GET /v1/keys/{name}/public", PermKeysRead, false, func(c caller, r *http.Request) (any, error) {
+		pubs, err := s.core.PublicKeys(r.PathValue("name"))
+		if err != nil {
+			return nil, err
+		}
+		return PublicKeys{Versions: pubs}, nil
+	})
+	add("POST /v1/keys/{name}/rotate", PermKeysManage, false, func(c caller, r *http.Request) (any, error) {
+		return s.core.RotateKey(c.actor, r.PathValue("name"))
+	})
+	add("POST /v1/keys/{name}/versions/{version}/{op}", PermKeysManage, false, func(c caller, r *http.Request) (any, error) {
+		version, err := strconv.Atoi(r.PathValue("version"))
+		if err != nil {
+			return nil, fmt.Errorf("%w: the version is not a number", kms.ErrInvalid)
+		}
+		name := r.PathValue("name")
+		switch r.PathValue("op") {
+		case "disable":
+			return s.core.DisableVersion(c.actor, name, version)
+		case "enable":
+			return s.core.EnableVersion(c.actor, name, version)
+		case "schedule-deletion":
+			var in struct {
+				Days int `json:"days"`
+			}
+			if err := decode(r, &in); err != nil {
+				return nil, err
+			}
+			return s.core.ScheduleDeletion(c.actor, name, version, in.Days)
+		case "cancel-deletion":
+			return s.core.CancelDeletion(c.actor, name, version)
+		}
+		return nil, fmt.Errorf("%w: unknown operation", kms.ErrNotFound)
+	})
+
+	type cryptoIn struct {
+		Plaintext  []byte            `json:"plaintext"`
+		Ciphertext string            `json:"ciphertext"`
+		Message    []byte            `json:"message"`
+		Signature  string            `json:"signature"`
+		Context    map[string]string `json:"context"`
+	}
+	add("POST /v1/keys/{name}/encrypt", PermEncrypt, true, func(c caller, r *http.Request) (any, error) {
+		var in cryptoIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		ct, err := s.core.Encrypt(c.actor, r.PathValue("name"), in.Plaintext, in.Context)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Ciphertext string `json:"ciphertext"`
+		}{ct}, nil
+	})
+	add("POST /v1/keys/{name}/decrypt", PermDecrypt, true, func(c caller, r *http.Request) (any, error) {
+		var in cryptoIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		pt, err := s.core.Decrypt(c.actor, r.PathValue("name"), in.Ciphertext, in.Context)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Plaintext []byte `json:"plaintext"`
+		}{pt}, nil
+	})
+	add("POST /v1/keys/{name}/rewrap", PermEncrypt, true, func(c caller, r *http.Request) (any, error) {
+		var in cryptoIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		ct, err := s.core.Rewrap(c.actor, r.PathValue("name"), in.Ciphertext, in.Context)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Ciphertext string `json:"ciphertext"`
+		}{ct}, nil
+	})
+	add("POST /v1/keys/{name}/sign", PermSign, true, func(c caller, r *http.Request) (any, error) {
+		var in cryptoIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		sig, err := s.core.Sign(c.actor, r.PathValue("name"), in.Message)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Signature string `json:"signature"`
+		}{sig}, nil
+	})
+	add("POST /v1/keys/{name}/verify", PermSign, true, func(c caller, r *http.Request) (any, error) {
+		var in cryptoIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		ok, err := s.core.Verify(r.PathValue("name"), in.Message, in.Signature)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Valid bool `json:"valid"`
+		}{ok}, nil
+	})
+
+	add("GET /v1/vault", PermVaultList, false, func(caller, *http.Request) (any, error) {
+		list, err := s.core.ListSecrets()
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Secrets []kms.SecretInfo `json:"secrets"`
+		}{list}, nil
+	})
+	add("POST /v1/vault/rewrap", PermKeysManage, false, func(c caller, r *http.Request) (any, error) {
+		return s.core.RewrapSecrets(c.actor)
+	})
+	add("PUT /v1/vault/{device}/{account}", PermVaultWrite, false, func(c caller, r *http.Request) (any, error) {
+		var in struct {
+			Kind  string `json:"kind"`
+			Value []byte `json:"value"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return s.core.PutSecret(c.actor, r.PathValue("device"), r.PathValue("account"), in.Kind, in.Value)
+	})
+	add("GET /v1/vault/{device}/{account}", PermVaultRead, false, func(c caller, r *http.Request) (any, error) {
+		version := 0
+		if v := r.URL.Query().Get("version"); v != "" {
+			var err error
+			if version, err = strconv.Atoi(v); err != nil || version < 1 {
+				return nil, fmt.Errorf("%w: the version is not a positive number", kms.ErrInvalid)
+			}
+		}
+		value, info, err := s.core.GetSecret(c.actor, r.PathValue("device"), r.PathValue("account"), version, r.URL.Query().Get("reason"))
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Value []byte         `json:"value"`
+			Info  kms.SecretInfo `json:"info"`
+		}{value, info}, nil
+	})
+	add("DELETE /v1/vault/{device}/{account}", PermVaultWrite, false, func(c caller, r *http.Request) (any, error) {
+		if err := s.core.DeleteSecret(c.actor, r.PathValue("device"), r.PathValue("account")); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+	})
+	return mux
+}
+
+type statusOut struct {
+	kms.Status
+	Hardening
+}
+
+// PublicKeys is the answer of GET /v1/keys/{name}/public, and the file
+// format the offline audit check reads.
+type PublicKeys struct {
+	Versions map[int][]byte `json:"versions"`
+}
+
+// decode reads a JSON body. An empty body leaves v as it is. Unknown
+// fields are an error, so a misspelt field is not silently ignored.
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return fmt.Errorf("%w: the request is larger than %d bytes", kms.ErrInvalid, maxBody)
+		}
+		return fmt.Errorf("%w: the request is not the expected JSON", kms.ErrInvalid)
+	}
+	if dec.More() {
+		return fmt.Errorf("%w: the request holds more than one JSON value", kms.ErrInvalid)
+	}
+	return nil
+}
+
+// classify turns an error into an HTTP status and a message that is safe
+// to show the caller.
+func classify(err error) (int, string) {
+	switch {
+	case errors.Is(err, kms.ErrAudit):
+		return http.StatusInternalServerError, "the audit log cannot be written; nothing was done"
+	case errors.Is(err, kms.ErrSealed):
+		return http.StatusServiceUnavailable, "the key node is sealed"
+	case errors.Is(err, kms.ErrNotInitialized):
+		return http.StatusServiceUnavailable, "the key node is not initialized"
+	case errors.Is(err, kms.ErrAlreadyInitialized):
+		return http.StatusConflict, "the key node is already initialized"
+	case errors.Is(err, kms.ErrUnsealFailed):
+		return http.StatusBadRequest, "the shares do not rebuild the root key; enter them again from the start"
+	case errors.Is(err, kms.ErrDecrypt):
+		return http.StatusBadRequest, trim(err)
+	case errors.Is(err, kms.ErrInvalid):
+		return http.StatusBadRequest, trim(err)
+	case errors.Is(err, kms.ErrNotFound):
+		return http.StatusNotFound, trim(err)
+	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse):
+		return http.StatusConflict, trim(err)
+	}
+	return http.StatusInternalServerError, "internal error"
+}
+
+func trim(err error) string { return strings.TrimPrefix(err.Error(), "kms: ") }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, struct {
+		Error string `json:"error"`
+	}{msg})
+}

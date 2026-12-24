@@ -1,0 +1,23 @@
+{
+  "region": "kr",
+  "data_dir": "/var/lib/dvc-kms",
+  "audit_dir": "/var/log/dvc-kms",
+  "admin_socket": "/run/dvc-kms/admin.sock",
+  "listen": "10.20.0.11:8200",
+  "tls": {
+    "cert": "/etc/dvc-kms/tls/kms-kr-01.pem",
+    "key": "/etc/dvc-kms/tls/kms-kr-01.key",
+    "client_ca": "/etc/dvc-kms/tls/node-ca.pem"
+  },
+  "clients": [
+    {
+      "name": "gate-kr-01",
+      "allow": ["sys.status", "keys.encrypt", "keys.decrypt", "vault.read", "vault.write"],
+      "keys": ["otp-seed"]
+    },
+    {
+      "name": "monitor",
+      "allow": ["sys.status"]
+    }
+  ]
+}

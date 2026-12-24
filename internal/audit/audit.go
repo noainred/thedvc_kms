@@ -1,0 +1,316 @@
+// Package audit is the key node's audit log: an append-only file of JSON
+// lines in which every entry carries the hash of the one before it.
+//
+// While the key node is unsealed, each entry is also signed. An entry
+// written while it is sealed has no signature of its own, but the next
+// signed entry covers it through the chain.
+//
+// What this does and does not give: changing or removing an entry in the
+// middle breaks the chain or a later signature. Cutting entries off the end
+// cannot be seen from the file alone, and neither can rewriting a tail that
+// was never signed; for those, compare the last sequence number and hash
+// with a copy kept elsewhere.
+package audit
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync"
+	"time"
+)
+
+// Outcomes of an audited action.
+const (
+	OutcomeOK     = "ok"
+	OutcomeError  = "error"
+	OutcomeDenied = "denied"
+)
+
+// Event is what a caller reports. The log adds the sequence number, the
+// time and the chain fields.
+type Event struct {
+	Actor   string
+	Source  string
+	Action  string
+	Target  string
+	Outcome string
+	Detail  map[string]string
+}
+
+// Entry is one line of the log.
+type Entry struct {
+	Seq     uint64            `json:"seq"`
+	Time    string            `json:"time"`
+	Actor   string            `json:"actor"`
+	Source  string            `json:"source,omitempty"`
+	Action  string            `json:"action"`
+	Target  string            `json:"target,omitempty"`
+	Outcome string            `json:"outcome"`
+	Detail  map[string]string `json:"detail,omitempty"`
+	Prev    string            `json:"prev"`
+	Hash    string            `json:"hash"`
+	KeyVer  int               `json:"key_ver,omitempty"`
+	Sig     string            `json:"sig,omitempty"`
+}
+
+// digest is the hash the chain and the signature cover: everything in the
+// entry except the hash itself and the signature.
+func (e *Entry) digest() ([]byte, error) {
+	body := struct {
+		Seq     uint64            `json:"seq"`
+		Time    string            `json:"time"`
+		Actor   string            `json:"actor"`
+		Source  string            `json:"source,omitempty"`
+		Action  string            `json:"action"`
+		Target  string            `json:"target,omitempty"`
+		Outcome string            `json:"outcome"`
+		Detail  map[string]string `json:"detail,omitempty"`
+		Prev    string            `json:"prev"`
+	}{e.Seq, e.Time, e.Actor, e.Source, e.Action, e.Target, e.Outcome, e.Detail, e.Prev}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(b)
+	return sum[:], nil
+}
+
+// Signer signs an entry digest and says which version of the signing key
+// it used.
+type Signer func(digest []byte) (keyVersion int, signature []byte)
+
+// ErrCorrupt reports a log whose chain does not hold.
+var ErrCorrupt = errors.New("audit: log is corrupt")
+
+// Log is an open audit log.
+type Log struct {
+	mu     sync.Mutex
+	f      *os.File
+	size   int64
+	chain  chain
+	signer Signer
+	now    func() time.Time
+}
+
+// chain checks entries in order and remembers the last one.
+type chain struct {
+	seq  uint64
+	head string
+}
+
+func (c *chain) check(e *Entry) ([]byte, error) {
+	if e.Seq != c.seq+1 {
+		return nil, fmt.Errorf("%w: entry %d follows entry %d", ErrCorrupt, e.Seq, c.seq)
+	}
+	if e.Prev != c.head {
+		return nil, fmt.Errorf("%w: entry %d does not link to the entry before it", ErrCorrupt, e.Seq)
+	}
+	d, err := e.digest()
+	if err != nil {
+		return nil, err
+	}
+	if hex.EncodeToString(d) != e.Hash {
+		return nil, fmt.Errorf("%w: entry %d was changed after it was written", ErrCorrupt, e.Seq)
+	}
+	c.seq, c.head = e.Seq, e.Hash
+	return d, nil
+}
+
+// scan reads complete lines from r and calls fn for each entry. It returns
+// the number of bytes that hold complete lines and the bytes of a last line
+// that has no line ending, if there is one.
+func scan(r io.Reader, fn func(*Entry) error) (good int64, fragment []byte, err error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if rerr == io.EOF {
+			return good, line, nil
+		}
+		if rerr != nil {
+			return good, nil, rerr
+		}
+		var e Entry
+		if jerr := json.Unmarshal(line, &e); jerr != nil {
+			return good, nil, fmt.Errorf("%w: a line is not a log entry: %v", ErrCorrupt, jerr)
+		}
+		if ferr := fn(&e); ferr != nil {
+			return good, nil, ferr
+		}
+		good += int64(len(line))
+	}
+}
+
+// Open opens the log at path, creating it if needed, and checks its chain.
+// A log whose chain does not hold is not opened.
+//
+// A last line without a line ending is what a crash in the middle of a
+// write leaves behind. Open moves such a fragment to a file next to the log
+// and records that it did.
+func Open(path string) (*Log, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("audit: opening %s: %w", path, err)
+	}
+	l := &Log{f: f, now: time.Now}
+	good, fragment, err := scan(f, func(e *Entry) error {
+		_, cerr := l.chain.check(e)
+		return cerr
+	})
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("audit: reading %s: %w", path, err)
+	}
+	l.size = good
+	if len(fragment) > 0 {
+		torn := fmt.Sprintf("%s.torn-%d", path, time.Now().UnixNano())
+		if err := os.WriteFile(torn, fragment, 0o600); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("audit: saving the incomplete last line: %w", err)
+		}
+		if err := f.Truncate(good); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("audit: removing the incomplete last line: %w", err)
+		}
+		if _, err := l.Append(Event{
+			Actor: "system", Action: "audit.recovered", Outcome: OutcomeOK,
+			Detail: map[string]string{"incomplete_line_saved_as": torn},
+		}); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+// Close closes the log file.
+func (l *Log) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.Close()
+}
+
+// SetSigner sets or, with nil, removes the signer for new entries.
+func (l *Log) SetSigner(s Signer) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.signer = s
+}
+
+// SetClock replaces the clock. For tests.
+func (l *Log) SetClock(now func() time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.now = now
+}
+
+// Head returns the sequence number and hash of the last entry.
+func (l *Log) Head() (seq uint64, hash string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.chain.seq, l.chain.head
+}
+
+// Append writes one entry and returns it once it is on disk.
+func (l *Log) Append(ev Event) (Entry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := Entry{
+		Seq:     l.chain.seq + 1,
+		Time:    l.now().UTC().Format(time.RFC3339Nano),
+		Actor:   ev.Actor,
+		Source:  ev.Source,
+		Action:  ev.Action,
+		Target:  ev.Target,
+		Outcome: ev.Outcome,
+		Detail:  ev.Detail,
+		Prev:    l.chain.head,
+	}
+	d, err := e.digest()
+	if err != nil {
+		return Entry{}, fmt.Errorf("audit: %w", err)
+	}
+	e.Hash = hex.EncodeToString(d)
+	if l.signer != nil {
+		ver, sig := l.signer(d)
+		e.KeyVer, e.Sig = ver, base64.StdEncoding.EncodeToString(sig)
+	}
+	line, err := json.Marshal(&e)
+	if err != nil {
+		return Entry{}, fmt.Errorf("audit: %w", err)
+	}
+	line = append(line, '\n')
+	if _, err := l.f.Write(line); err != nil {
+		// Do not leave half a line behind for the next entry to run into.
+		l.f.Truncate(l.size)
+		return Entry{}, fmt.Errorf("audit: writing: %w", err)
+	}
+	if err := l.f.Sync(); err != nil {
+		l.f.Truncate(l.size)
+		return Entry{}, fmt.Errorf("audit: writing: %w", err)
+	}
+	l.size += int64(len(line))
+	l.chain.seq, l.chain.head = e.Seq, e.Hash
+	return e, nil
+}
+
+// Report is the result of Verify.
+type Report struct {
+	Entries       uint64 // entries read
+	Signed        uint64 // entries that carry a signature
+	LastSeq       uint64 // sequence number of the last entry
+	LastHash      string // hash of the last entry
+	LastSignedSeq uint64 // last entry that carries a signature
+}
+
+// UnsignedTail is the number of entries after the last signed one. Nothing
+// but the chain protects them.
+func (r Report) UnsignedTail() uint64 { return r.LastSeq - r.LastSignedSeq }
+
+// Verify checks the chain of a log read from r. If keys is not nil it also
+// checks every signature against the public key of the version the entry
+// names; a signature made with a version that is not in keys is an error.
+func Verify(r io.Reader, keys map[int]ed25519.PublicKey) (Report, error) {
+	var rep Report
+	var c chain
+	_, fragment, err := scan(r, func(e *Entry) error {
+		d, cerr := c.check(e)
+		if cerr != nil {
+			return cerr
+		}
+		rep.Entries++
+		rep.LastSeq, rep.LastHash = e.Seq, e.Hash
+		if e.Sig == "" {
+			return nil
+		}
+		rep.Signed++
+		rep.LastSignedSeq = e.Seq
+		if keys == nil {
+			return nil
+		}
+		key, ok := keys[e.KeyVer]
+		if !ok {
+			return fmt.Errorf("audit: entry %d is signed with key version %d, which was not given", e.Seq, e.KeyVer)
+		}
+		sig, derr := base64.StdEncoding.DecodeString(e.Sig)
+		if derr != nil || !ed25519.Verify(key, d, sig) {
+			return fmt.Errorf("%w: the signature of entry %d does not match", ErrCorrupt, e.Seq)
+		}
+		return nil
+	})
+	if err != nil {
+		return rep, err
+	}
+	if len(bytes.TrimSpace(fragment)) > 0 {
+		return rep, fmt.Errorf("%w: the last line is incomplete", ErrCorrupt)
+	}
+	return rep, nil
+}

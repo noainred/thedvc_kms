@@ -2,3 +2,7 @@ __pycache__/
 docs/guide/fonts/
 docs/guide/doc.html
 docs/guide/png/
+/kmsd
+/kmsd.json
+/kms-data/
+*.test
