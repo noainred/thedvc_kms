@@ -29,7 +29,7 @@ def sec(title, body, note=''):
     return f'<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">{title}</h2>{body}{n}</section>'
 GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 승인'),('Sessions','세션 기록'),('Policy','접근 정책'),('Vault','금고'),('AclCheck','보안 점검'),('LogCheck','로그 점검'),('Admins','사용자 · 역할'),('Requests','계정 · 권한 결재'),('Network','방화벽')]),
  ('키 관리',[('Main','개요'),('Keys','키'),('Unseal','봉인 · 백업'),('Clients','호출자 · 정책'),('Certs','인증서 · CA'),('Approvals','키 작업 승인')]),
- ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그')])]
+ ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정')])]
 def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     h+=56
     gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==name for f,_ in it)),0)
@@ -319,10 +319,11 @@ body+=sec('알림 규칙',table([('조건',26,L),('기준',22,L),('보낼 곳',2
  ['방화벽 차단 접속 급증','10분에 20회','보안 관리자 · SIEM',mono('12-24 08:02'),chip('켜짐')],
  ['장비 ACL 지정 외 항목','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
  ['허가되지 않은 장비 접속','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
+ ['원격지 로그 전송 실패','3번 다시 시도한 뒤','보안 관리자 · 운영자 · 메일','없음',chip('켜짐')],
 ]),'지표는 외부 수집기가 가져갈 수 있는 형식으로도 내보냅니다. 기준 값은 가정한 값입니다.')
 steps=''.join(f'<li style="font-size: 14px; line-height: 1.7; color: #374151">{t}</li>' for t in ['주 리전 3노드가 모두 멈췄는지 확인합니다.','운영자가 승격을 요청하고 결재자 1명이 승인합니다.','대기 리전에서 키 조각 3개로 봉인을 해제합니다.','게이트 노드가 바라보는 키 노드 주소를 대기 리전으로 바꿉니다.'])
 body+=sec('대기 복제본 승격',f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 24px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start"><div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 13px; color: #4B5563">현재 주 리전</div><div style="font-size: 18px; font-weight: 700">한국 · 2노드 동작</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">대기 복제본 {mono("kms-us-01")} · 지연 1.2 초<br>마지막 절체 훈련 [훈련 일자]</div><div>{btn("승격 요청","r")}</div></div><ol style="flex: 2 1 420px; margin: 0; padding-left: 20px">{steps}</ol></div>','주 리전이 살아 있는데 승격하면 두 리전이 따로 동작해 키 버전이 갈라집니다. 그래서 주 리전 정지 확인을 첫 단계로 둡니다.')
-P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2337))
+P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2370))
 # ---- Login
 html=open(os.path.join(R,'Main.dc.html')).read()
 head=html[:html.index('<div>\n<header')]
@@ -477,7 +478,7 @@ body+=sec('그 밖의 계정 · 권한 결재',table([('번호',8,L),('종류',1
  [mono('C-0012'),'접속 IP 변경',mono('oh.san'),mono('10.20.1.22')+' → '+mono('10.20.1.44')+' · 자리 이동','1명',chip('0 / 1','n'),ab2()],
  [mono('C-0011'),'역할 추가',mono('park.sec'),'oh.san 에게 운영자 역할 추가 · 야간 점검 교대','2명',chip('1 / 2 · jung.ciso','a'),ab2()],
  [mono('C-0010'),'ACL 예외 등록',mono('park.sec'),'san-array-01 · 벤더 주소 '+mono('10.30.9.5')+' 를 01-10까지 유지','2명',chip('0 / 2','n'),ab2()],
-],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경은 결재자 1명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
+],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경, 포트 · 저장 위치 · 원격지 보관 설정 변경은 결재자 1명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
 body+=sec('최근 처리',table([('접수 번호',9,L),('계정',11,L),('역할',10,L),('결과',11,L),('처리한 사람',17,L),('처리 시각',12,L),('통보 메일',14,L),('동작',16,Rr)],[
  [mono('R-0030'),mono('nam.ops'),'운영자',chip('거부','r'),mono('park.sec'),mono('12-23 16:38'),chip('발송 실패','r'),btn('메일 재발송')],
  [mono('R-0029'),mono('moon.ext'),'키 관리자',chip('거부','r'),mono('jung.ciso'),mono('12-22 11:05'),chip('발송됨'),'<br>'],
@@ -532,7 +533,7 @@ body+=sec('접속 창구 분리',table([('창구',12,L),('포트',8,L),('닿을 
  ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검과 로그 점검으로 확인합니다.','금고의 장비 계정'],
  ['설치 화면','로컬','서버 자신에서만','최초 관리자 등록. 설치를 마치면 닫히고 다시 열 수 없습니다.','설치 토큰'],
  ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구 · 2명 입회','[비상 절차 미정]'],
-],1080),'포털, 게이트 노드(장비 접속과 관리 콘솔), 키 노드는 서로 다른 서버에서 돌립니다. 사내망 전체에 열린 포털이나 사용자가 드나드는 게이트 노드가 뚫려도 키 노드에는 닿지 않게 하기 위해서입니다. 포트 번호와 서버 구성은 가정한 값입니다.')
+],1080),'포털, 게이트 노드(장비 접속과 관리 콘솔), 키 노드는 서로 다른 서버에서 돌립니다. 사내망 전체에 열린 포털이나 사용자가 드나드는 게이트 노드가 뚫려도 키 노드에는 닿지 않게 하기 위해서입니다. 포트 번호는 기본값이며, 포털 · 장비 접속 · 관리 콘솔의 포트는 <a href="Settings.dc.html">설정</a> 화면에서 바꿀 수 있습니다. 기본 포트 번호와 서버 구성은 가정한 값입니다.')
 body+=sec('접속 허용 목록 · 포트 9443과 9444',table([('계정',13,L),('허용 IP',13,L),('열리는 창구',20,L),('상태',17,L),('적용 노드',10,L),('바뀐 시각',13,L),('동작',14,Rr)],[
  [mono('jung.ciso'),mono('10.20.1.11'),'관리 콘솔',chip('적용됨'),'3 / 3',mono('03-01 10:00'),btn('제거','r')],
  [mono('park.sec'),mono('10.20.1.30'),'관리 콘솔',chip('적용됨'),'3 / 3',mono('03-01 10:00'),btn('제거','r')],
@@ -725,7 +726,7 @@ body+=secx(sech('접속 감사 로그','조건에 맞는 기록 412건 · 최근
  [mono('12-24 03:41:07'),'admin',mono('10.99.4.200'),'로그인 실패','포털 · 비상 계정은 원격 로그인 불가 · 5회 시도 · 알림 발송',chip('실패','r')],
  [mono('12-23 18:10:02'),'park.sec',mono('10.20.1.30'),'권한 변경','oh.san 에게 san-array-01 접근 부여 (만료 12-30) · 승인 jung.ciso',chip('정상')],
  [mono('12-23 17:02:40'),'jung.ciso',mono('10.20.1.11'),'기록 내보내기','세션 기록 · 12-01 ~ 12-23 · 사용자 oh.san · 41건 · CSV',chip('정상')],
-],1100)+more,'감사 로그는 추가만 가능하며, 어떤 역할도 수정·삭제할 수 없습니다. 검색과 내보내기는 이 화면을 볼 수 있는 감사자와 보안 관리자만 할 수 있습니다.')
+],1100)+more,'감사 로그는 추가만 가능하며, 어떤 역할도 수정·삭제할 수 없습니다. 검색과 내보내기는 이 화면을 볼 수 있는 감사자와 보안 관리자만 할 수 있습니다. 녹화와 기록을 두는 디렉터리와 원격지 보관은 <a href="Settings.dc.html">설정</a> 화면에서 정합니다.')
 P.append(page('Sessions','세션 기록 · 접속 감사 로그','세션 기록 · 접속 감사 로그','장비에 접속한 모든 세션의 녹화와 접속 기록입니다. 사용자, 장비, 기간으로 찾아보고 파일로 내보낼 수 있습니다. 감사자와 보안 관리자가 관리 콘솔에서 보고, 장비 사용자는 다른 사람의 기록을 볼 수 없습니다.',body,1785))
 # ---- LogCheck: device login logs against gate sessions
 body=stats([('점검 대상 장비','5','스토리지 2 · SAN 어레이 1 · FC 스위치 2'),('마지막 점검','12-24 09:30','30분마다 · 다음 10:00'),('허가되지 않은 접속','2','새 항목 1 · 조사 중 1'),('알람 메일','2건 발송','12-19 17:00 · 12-24 09:30')])
@@ -764,6 +765,53 @@ body+=sec('점검 방식과 한계',cards([
  ('시계','시각 동기화 필요','장비와 게이트 노드의 시계가 어긋나면 정상 접속도 어긋나 보여서 오차를 허용함'),
  ('한계','로그를 지운 접속','관리자 권한으로 들어와 로그를 지우면 놓칠 수 있음 · 실시간 전송(syslog)을 더할지는 아직 정하지 않음')],220))
 P.append(page('LogCheck','장비 로그 점검 · 허가되지 않은 접속','로그 점검 · 허가되지 않은 접속','장비에 남은 로그인 기록을 주기적으로 가져와 게이트 노드의 세션 기록과 대조합니다. 짝이 맞지 않는 로그인은 허가되지 않은 접속으로 보고 메일로 알립니다.',body,2365))
+# ---- Settings: ports, storage directories, remote archive
+def ro(v):
+    return f'<div style="display: flex; align-items: center; height: 44px; padding: 0 12px; border: 1px solid #DFE3EA; border-radius: 8px; background: #F3F4F6; font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #374151">{v}</div>'
+def chk(l,on=True):
+    c=' checked' if on else ''
+    return f'<label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px"><input type="checkbox"{c} style="width: 20px; height: 20px"> {l}</label>'
+body=stats([('서비스 포트','9443','장비 접속 · 기본값 사용 중'),('관리 포트','9444','관리 콘솔 · 기본값 사용 중'),('세션 녹화 저장 공간','412 GB','2 TB 중 21% 사용'),('원격지 보관','정상','마지막 전송 12-24 09:25 · 밀린 것 없음')])
+cfg=f'<div style="{card}; display: flex; flex-direction: column; gap: 16px"><div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start">'
+cfg+=lab('p-svc','서비스 포트 · 장비 접속',tin('p-svc','number',val='9443'),'장비 사용자가 접속하는 포트 · 기본 9443')
+cfg+=lab('p-adm','관리 포트 · 관리 콘솔',tin('p-adm','number',val='9444'),'결재와 관리를 하는 포트 · 기본 9444')
+cfg+=lab('p-por','포털 포트',tin('p-por','number',val='8443'),'계정 신청과 내 설정 · 기본 8443')
+cfg+=f'</div><div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">포트 변경 요청</button><span style="font-size: 13px; color: #4B5563">1024 ~ 65535 사이에서 서로 다른 번호 · 아래 내부 포트와 겹칠 수 없음</span></div></div>'
+body+=sec('접속 포트',cfg+table([('내부 포트',20,L),('번호',12,L),('쓰는 곳',36,L),('바꾸는 방법',32,L)],[
+ ['키 API',mono('8200'),'게이트 노드 → 키 노드','키 노드의 설정 파일 (listen) · 화면에서는 보기만'],
+ ['클러스터',mono('8201'),'키 노드끼리','키 노드의 설정 파일 · 화면에서는 보기만'],
+ ['복구 전송',mono('8300'),'키 노드 → 복구 저장 서버','키 노드의 설정 파일 · 화면에서는 보기만'],
+],1000),'포트는 운영자가 요청하고 결재자 1명이 승인한 뒤, 정한 시각에 게이트 노드 3대와 포털에서 방화벽 규칙과 함께 바뀝니다. 진행 중인 세션은 끝날 때까지 이어지고 새 접속부터 새 포트를 씁니다. 바꾼 뒤 10분 안에 새 포트로 로그인한 사람이 없으면 이전 포트로 되돌려, 잘못된 번호 때문에 아무도 못 들어오는 일을 막습니다. 바뀐 포트는 사용자에게 메일로 알립니다. 포털 포트까지 바꿀 수 있게 한 것과 10분은 가정한 값입니다.')
+body+=sec('저장 위치',table([('데이터',20,L),('저장하는 서버',15,L),('디렉터리',31,L),('사용량',13,L),('보존',12,L),('바꾸는 곳',9,Rr)],[
+ ['세션 녹화','게이트 노드 3대',tin('d-rec',val='/data/dvc-gate/recordings'),'412 GB / 2 TB','[보존 기간]',chip('이 화면','i')],
+ ['세션 기록 · 접속 감사 로그','게이트 노드 3대',tin('d-aud',val='/data/dvc-gate/audit'),'3.1 GB / 200 GB','[보존 기간]',chip('이 화면','i')],
+ ['내보내기 파일 (CSV)','게이트 노드 3대',tin('d-exp',val='/data/dvc-gate/export'),'12 MB','24시간 뒤 삭제',chip('이 화면','i')],
+ ['키 감사 로그','키 노드 3대',ro('/var/log/dvc-kms'),'0.4 GB / 50 GB','[보존 기간]',chip('설정 파일','n')],
+ ['키 저장 파일','키 노드 3대',ro('/var/lib/dvc-kms'),'0.1 GB / 50 GB','삭제 안 함',chip('설정 파일','n')],
+],1100)+f'<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">저장 위치 변경 요청</button><span style="font-size: 13px; color: #4B5563">절대 경로만 · 서로 다른 디렉터리 · 서비스 계정만 읽고 쓸 수 있어야 함</span></div>','디렉터리를 바꾸면 결재자 1명 승인 뒤, 기존 데이터를 새 위치로 옮기고 해시가 같은지 확인한 다음에 전환합니다. 옮기는 동안에도 녹화와 기록은 끊기지 않습니다. 새 위치의 여유 공간이 모자라거나 권한이 맞지 않으면 바꾸지 않고 알려 줍니다. 키 노드의 두 디렉터리는 키 노드의 설정 파일(audit_dir, data_dir)에서 정하고 여기서는 보기만 합니다. 어느 서버에 저장하는지와 24시간은 가정한 값입니다.')
+arc=f'<div style="{card}; display: flex; flex-direction: column; gap: 16px"><div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start">'
+arc+=lab('r-how','전송 방식',sel('r-how',['rsync (SSH 위에서)','SFTP (SSH)','사용 안 함'],0),'둘 다 SSH로 암호화해서 보냄')
+arc+=lab('r-host','원격지 주소',tin('r-host',val='archive-nas.[회사 도메인]'),'스토리지나 백업 서버의 주소')
+arc+=lab('r-port','원격지 포트',tin('r-port','number',val='22'),'SSH 포트 · 기본 22')
+arc+=lab('r-user','원격 계정',tin('r-user',val='dvc-archive'),'추가만 할 수 있는 계정을 권장')
+arc+=lab('r-dir','원격 디렉터리',tin('r-dir',val='/archive/dvc-gate'),'이 아래에 서버 이름과 날짜별로 저장')
+arc+=lab('r-auth','인증',sel('r-auth',['SSH 키 · 금고에 보관 (권장)','비밀번호 · 금고에 보관'],0),'키와 비밀번호는 화면에 보이지 않음')
+arc+=lab('r-int','전송 주기',sel('r-int',['파일이 닫힐 때마다','5분마다','15분마다 (기본)','1시간마다','하루 1번 · 02:00'],2),'지금 15분마다 · 다음 전송 09:40')
+arc+=lab('r-bw','전송 속도 제한',sel('r-bw',['제한 없음','50 Mbps (기본)','10 Mbps'],1),'업무 시간의 회선 사용을 줄임')
+arc+=lab('r-fp','원격지 호스트 키',ro('SHA256:[지문] · 12-01 등록'),'처음 연결할 때 사람이 확인해 등록')
+arc+='</div><div style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 13px; font-weight: 500">보낼 데이터</span><div style="display: flex; gap: 24px; flex-wrap: wrap">'+chk('세션 녹화')+chk('세션 기록 · 접속 감사 로그')+chk('키 감사 로그')+'</div></div>'
+arc+=f'<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">원격지 설정 변경 요청</button>'+btn('연결 시험')+'<span style="font-size: 13px; color: #4B5563">연결 시험은 작은 파일을 보내고 다시 읽어 확인합니다.</span></div></div>'
+body+=sec('원격지 보관',arc+table([('데이터',24,L),('보내는 서버',15,L),('마지막 전송',14,L),('밀린 양',11,L),('원격지 대조',16,L),('상태',20,Rr)],[
+ ['세션 녹화','게이트 노드 3대',mono('12-24 09:25'),'없음','해시 일치',chip('정상')],
+ ['세션 기록 · 접속 감사 로그','게이트 노드 3대',mono('12-24 09:25'),'없음','해시 일치',chip('정상')],
+ ['키 감사 로그','키 노드 3대',mono('12-24 09:25'),'없음','해시 일치',chip('정상')],
+],1000)+cards([
+ ('원본','보존 기간까지 그대로 둠','원격지로 보낸 뒤에도 원본은 지우지 않고, 보낸 파일의 해시를 원격지에서 다시 받아 대조'),
+ ('원격지 파일','이 시스템이 지우지 않음','rsync의 삭제 옵션을 쓰지 않음 · 원격 계정은 덮어쓰거나 지울 수 없게 설정하기를 권장'),
+ ('전송 실패','3번 다시 시도한 뒤 알람 메일','보안 관리자와 운영자에게 알림 · 다시 연결되면 밀린 것부터 보냄'),
+ ('호스트 키가 달라지면','전송을 멈추고 알림','원격지가 바뀌었거나 누가 가로채는 것일 수 있어 사람이 확인한 뒤 다시 등록')],220),
+ '로그와 녹화를 이 시스템 밖에도 두면, 서버가 고장 나거나 누군가 서버 안의 기록을 지워도 원격지의 사본과 대조할 수 있습니다. rsync는 SSH 위에서만 쓰고, 암호화하지 않는 rsync 전용 포트(873)는 지원하지 않습니다. 원격지 주소나 계정을 바꾸거나 원격지 보관을 끄는 변경은 결재자 1명의 승인이 필요합니다. 주기, 속도 제한, 다시 시도하는 횟수는 가정한 값입니다.')
+P.append(page('Settings','설정 · 포트 · 저장 위치 · 원격지 보관','설정','접속 포트, 데이터를 두는 디렉터리, 로그와 녹화의 원격지 보관을 정합니다. 운영자가 요청하고 결재 권한이 있는 사람이 승인하면 적용됩니다.',body,2470))
 ipsec=sec('접속 IP',cards([
  ('허용된 내 접속 IP','10.20.1.15','방화벽 적용됨 · 3 / 3 노드 · 장비 접속과 관리 콘솔'),
  ('변경하려면','신청 → 결재자 1명 승인','승인되면 이전 IP를 빼고 새 IP를 넣습니다 · 접수 메일에 결재자 연락처 표시'),
@@ -817,7 +865,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
  ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
- ('관리 콘솔 · 시스템',['Health','Recovery','Audit']),
+ ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
