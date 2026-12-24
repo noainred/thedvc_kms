@@ -29,7 +29,7 @@ def sec(title, body, note=''):
     return f'<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">{title}</h2>{body}{n}</section>'
 GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 승인'),('Sessions','세션 기록'),('Policy','접근 정책'),('Vault','금고'),('AclCheck','보안 점검'),('LogCheck','로그 점검'),('Admins','사용자 · 역할'),('Requests','계정 · 권한 결재'),('Network','방화벽')]),
  ('키 관리',[('Main','개요'),('Keys','키'),('Unseal','봉인 · 백업'),('Clients','호출자 · 정책'),('Certs','인증서 · CA'),('Approvals','키 작업 승인')]),
- ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정')])]
+ ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정'),('Upgrade','업그레이드')])]
 def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     h+=56
     gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==name for f,_ in it)),0)
@@ -320,10 +320,12 @@ body+=sec('알림 규칙',table([('조건',26,L),('기준',22,L),('보낼 곳',2
  ['장비 ACL 지정 외 항목','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
  ['허가되지 않은 장비 접속','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
  ['원격지 로그 전송 실패','3번 다시 시도한 뒤','보안 관리자 · 운영자 · 메일','없음',chip('켜짐')],
+ ['새 버전 발견','발견 즉시','운영자 · 보안 관리자 · 메일',mono('12-24 03:10'),chip('켜짐')],
+ ['업그레이드 실패 · 되돌림 · 서명 불일치','즉시','보안 관리자 · 운영자 · 감사자 · 메일','없음',chip('켜짐')],
 ]),'지표는 외부 수집기가 가져갈 수 있는 형식으로도 내보냅니다. 기준 값은 가정한 값입니다.')
 steps=''.join(f'<li style="font-size: 14px; line-height: 1.7; color: #374151">{t}</li>' for t in ['주 리전 3노드가 모두 멈췄는지 확인합니다.','운영자가 승격을 요청하고 결재자 1명이 승인합니다.','대기 리전에서 키 조각 3개로 봉인을 해제합니다.','게이트 노드가 바라보는 키 노드 주소를 대기 리전으로 바꿉니다.'])
 body+=sec('대기 복제본 승격',f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 24px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start"><div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 13px; color: #4B5563">현재 주 리전</div><div style="font-size: 18px; font-weight: 700">한국 · 2노드 동작</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">대기 복제본 {mono("kms-us-01")} · 지연 1.2 초<br>마지막 절체 훈련 [훈련 일자]</div><div>{btn("승격 요청","r")}</div></div><ol style="flex: 2 1 420px; margin: 0; padding-left: 20px">{steps}</ol></div>','주 리전이 살아 있는데 승격하면 두 리전이 따로 동작해 키 버전이 갈라집니다. 그래서 주 리전 정지 확인을 첫 단계로 둡니다.')
-P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2370))
+P.append(page('Health','상태와 알림','상태 · 알림','키 노드가 멈추면 장비 접속이 모두 멈춥니다. 서버 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,2485))
 # ---- Login
 html=open(os.path.join(R,'Main.dc.html')).read()
 head=html[:html.index('<div>\n<header')]
@@ -478,7 +480,7 @@ body+=sec('그 밖의 계정 · 권한 결재',table([('번호',8,L),('종류',1
  [mono('C-0012'),'접속 IP 변경',mono('oh.san'),mono('10.20.1.22')+' → '+mono('10.20.1.44')+' · 자리 이동','1명',chip('0 / 1','n'),ab2()],
  [mono('C-0011'),'역할 추가',mono('park.sec'),'oh.san 에게 운영자 역할 추가 · 야간 점검 교대','2명',chip('1 / 2 · jung.ciso','a'),ab2()],
  [mono('C-0010'),'ACL 예외 등록',mono('park.sec'),'san-array-01 · 벤더 주소 '+mono('10.30.9.5')+' 를 01-10까지 유지','2명',chip('0 / 2','n'),ab2()],
-],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경, 포트 · 저장 위치 · 원격지 보관 설정 변경은 결재자 1명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
+],1120),'접속 IP 변경, 접근 정책을 넓히는 변경, 점검 주기를 늘리는 변경, 포트 · 저장 위치 · 원격지 보관 · 업그레이드 설정 변경은 결재자 1명, 키 노드 업그레이드는 결재자 2명, 역할 추가와 결재 권한 변경, MFA 초기화, ACL 예외 등록, 비상 계정 공개는 결재자 2명이 승인합니다. 장비 접속과 명령은 <a href="AccessApprovals.dc.html">접속 승인</a>, 키 작업은 <a href="Approvals.dc.html">키 작업 승인</a> 화면에서 처리합니다. 인원은 가정한 값입니다.')
 body+=sec('최근 처리',table([('접수 번호',9,L),('계정',11,L),('역할',10,L),('결과',11,L),('처리한 사람',17,L),('처리 시각',12,L),('통보 메일',14,L),('동작',16,Rr)],[
  [mono('R-0030'),mono('nam.ops'),'운영자',chip('거부','r'),mono('park.sec'),mono('12-23 16:38'),chip('발송 실패','r'),btn('메일 재발송')],
  [mono('R-0029'),mono('moon.ext'),'키 관리자',chip('거부','r'),mono('jung.ciso'),mono('12-22 11:05'),chip('발송됨'),'<br>'],
@@ -530,6 +532,7 @@ body+=sec('접속 창구 분리',table([('창구',12,L),('포트',8,L),('닿을 
  ['키 API',mono('8200'),'게이트 노드만','금고 비밀번호를 감싸고 푸는 요청','노드 인증서 (상호 인증)'],
  ['클러스터',mono('8201'),'키 노드끼리만','복제와 리더 선출','노드 인증서'],
  ['복구 전송',mono('8300'),'키 노드 → 복구 저장 서버','복구용 데이터 실시간 전송','노드 인증서'],
+ ['릴리스 받기',mono('443'),'게이트 노드 → 릴리스 저장소 한 곳','새 버전 확인과 내려받기. 나가는 방향만 열고, 키 노드는 밖으로 나가지 않습니다.','TLS + 릴리스 서명'],
  ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검과 로그 점검으로 확인합니다.','금고의 장비 계정'],
  ['설치 화면','로컬','서버 자신에서만','최초 관리자 등록. 설치를 마치면 닫히고 다시 열 수 없습니다.','설치 토큰'],
  ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구 · 2명 입회','[비상 절차 미정]'],
@@ -554,7 +557,7 @@ body+=sec('주의할 점',cards([
  ('IP는 본인 확인이 아님','로그인 인증은 그대로','같은 주소를 다른 사람이 쓸 수 있으므로 방화벽은 문을 하나 더하는 것일 뿐입니다'),
  ('유동 IP · 공용 주소','신청 불가','주소가 바뀌는 PC나 여러 사람이 함께 나가는 주소는 허용하지 않습니다'),
  ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 서버실에서 2명 입회로 되돌립니다')]))
-P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,2115))
+P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,2177))
 # ---- Recovery
 body=stats([('복구 저장 서버','연결됨','kms-rec-01 · [다른 전산실 위치]'),('전송 지연','0.4초','변경이 생기는 즉시 전송'),('마지막 전체 스냅샷','12-24 02:00','하루 1회 · 이후는 변경 기록'),('마지막 복구 훈련','[훈련 일자]','분기 1회 권장')])
 body+=sec('실시간으로 보내는 데이터',table([('데이터',20,L),('내용',38,L),('전송',22,L),('상태',20,L)],[
@@ -812,6 +815,53 @@ body+=sec('원격지 보관',arc+table([('데이터',24,L),('보내는 서버',1
  ('호스트 키가 달라지면','전송을 멈추고 알림','원격지가 바뀌었거나 누가 가로채는 것일 수 있어 사람이 확인한 뒤 다시 등록')],220),
  '로그와 녹화를 이 시스템 밖에도 두면, 서버가 고장 나거나 누군가 서버 안의 기록을 지워도 원격지의 사본과 대조할 수 있습니다. rsync는 SSH 위에서만 쓰고, 암호화하지 않는 rsync 전용 포트(873)는 지원하지 않습니다. 원격지 주소나 계정을 바꾸거나 원격지 보관을 끄는 변경은 결재자 1명의 승인이 필요합니다. 주기, 속도 제한, 다시 시도하는 횟수는 가정한 값입니다.')
 P.append(page('Settings','설정 · 포트 · 저장 위치 · 원격지 보관','설정','접속 포트, 데이터를 두는 디렉터리, 로그와 녹화의 원격지 보관을 정합니다. 운영자가 요청하고 결재 권한이 있는 사람이 승인하면 적용됩니다.',body,2470))
+# ---- Upgrade: signed releases, checked automatically, applied one server at a time
+def kv(rows):
+    return '<dl style="margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 10px 20px; font-size: 14px">'+''.join(f'<dt style="color: #4B5563">{k}</dt><dd style="margin: 0">{v}</dd>' for k,v in rows)+'</dl>'
+def cardt(title,inner):
+    return f'<div style="{card}; display: flex; flex-direction: column; gap: 14px"><h3 style="margin: 0; font-size: 15px">{title}</h3>{inner}</div>'
+body=stats([('현재 버전','v1.4.2','서버 9대 모두 같은 버전'),('새 버전','v1.5.0','12-24 03:10 발견 · 서명 확인됨'),('자동 업그레이드','켜짐','자동 확인 + 자동 적용 · 키 노드는 승인 뒤'),('다음 적용 시간대','12-25 02:00','매일 02:00 ~ 04:00')])
+st='<div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: stretch">'
+st+=cardt('자동 업그레이드 동작',kv([('상태',chip('자동 확인 + 자동 적용')),('다음 자동 확인',mono('12-24 10:10')),('마지막 자동 확인',mono('12-24 09:10')+' · 새 버전 v1.5.0'),('받아 오는 서버',mono('gate-kr-01'))]))
+st+=cardt('최근 확인 결과',kv([('새 버전',mono('v1.5.0')),('업그레이드 가능',chip('예')),('내용','보안 수정 2건 · 기능 3건'),('크기 · 해시','48 MB · SHA-256 일치')]))
+st+=cardt('릴리스 서명',kv([('정책',chip('필수 · 끌 수 없음','i')),('신뢰 공개키','2개 · '+mono('SHA256:[지문]')),('마지막 검증',mono('12-24 03:10')+' · '+chip('일치')),('폐기된 키','없음')]))
+st+='</div>'
+body+=sec('현재 상태',st+f'<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">업그레이드 적용 요청</button>'+btn('새 버전 확인')+btn('이전 버전으로 되돌리기 요청','r')+'<span style="font-size: 13px; color: #4B5563">지금은 적용 시간대가 아닙니다. 요청하면 다음 시간대에 시작합니다.</span></div>','서명이 맞지 않는 릴리스는 내려받지 않고, 받은 파일도 설치하지 않습니다. 서명 확인은 어떤 권한으로도 끌 수 없습니다. 같거나 낮은 버전은 새 버전으로 보지 않습니다. 버전과 날짜는 예시입니다.')
+body+=sec('적용 순서와 진행',table([('순서',6,L),('서버',15,L),('하는 일',17,L),('지금 버전',11,L),('적용 조건',29,L),('상태',22,Rr)],[
+ ['1',mono('kms-portal-01'),'포털',mono('v1.4.2'),'시간대 안에서 자동',chip('대기','n')],
+ ['2',mono('gate-kr-01 ~ 03'),'장비 접속 · 관리 콘솔',mono('v1.4.2'),'자동 · 한 대씩 · 진행 중인 세션이 끝난 뒤',chip('대기','n')],
+ ['3',mono('kms-rec-01'),'복구 저장',mono('v1.4.2'),'자동',chip('대기','n')],
+ ['4',mono('kms-us-01'),'대기 복제본',mono('v1.4.2'),'결재자 2명 승인 · 조각 3개로 봉인 해제',chip('승인 대기 0 / 2','a')],
+ ['5',mono('kms-kr-02 · 03 → 01'),'키 노드 (리더는 마지막)',mono('v1.4.2'),'결재자 2명 승인 · 한 대씩 · 대마다 봉인 해제',chip('승인 대기 0 / 2','a')],
+],1100)+cards([
+ ('한 대씩','앞 서버가 정상이어야 다음으로','교체하고 재시작한 뒤 상태 점검을 통과해야 다음 서버로 넘어갑니다'),
+ ('세션 보호','진행 중인 세션은 끊지 않음','그 게이트 노드는 새 접속만 다른 노드로 넘기고, 2시간 안에 끝나지 않으면 다음 시간대로 미루고 알립니다'),
+ ('실패하면','자동으로 이전 버전으로','상태 점검에 실패하면 그 서버를 되돌리고 나머지 서버의 적용을 멈춘 뒤 알람 메일을 보냅니다'),
+ ('키 노드','재시작하면 봉인됨','키 조각 3개를 다시 제출해야 열립니다. 그래서 사람이 승인하고 보유자가 준비된 때에만 진행합니다')],220),
+ '키 노드는 3대 중 2대가 살아 있어야 장비 접속이 이어지므로, 한 대를 올리고 봉인을 해제해 다시 합류한 것을 확인한 뒤에 다음 대로 넘어갑니다. 업그레이드 전에 암호화 스냅샷을 새로 만듭니다. 2시간과 서버별 순서는 가정한 값입니다.')
+cfg=f'<div style="{card}; display: flex; flex-direction: column; gap: 16px"><div style="display: flex; flex-direction: column; gap: 4px">'
+cfg+=chk('자동 업그레이드 사용')
+cfg+=chk('새 버전 발견 시 <b>자동 적용 + 재시작</b> (끄면 확인만 하고 수동 적용) · 포털, 게이트 노드, 복구 저장 서버에 적용')
+cfg+=chk('게이트 노드가 받은 릴리스를 <b>모든 서버에 자동 배포</b> (서버마다 서명을 다시 확인)')
+cfg+='</div><div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start">'
+cfg+=lab('u-url','릴리스 저장소 주소',tin('u-url',val='https://releases.[회사 도메인]/dvc-gate-kms'),'사내 미러나 배포처의 주소 · HTTPS만')
+cfg+=lab('u-int','확인 주기 (분, 0 = 끔)',tin('u-int','number',val='60'),'1분 ~ 7일 · 기본 60분')
+cfg+=lab('u-dir','수동 업그레이드 · 감시 폴더',tin('u-dir',val='/data/dvc-gate/upgrade'),'인터넷 없이 파일을 넣어 올릴 때')
+cfg+=lab('u-from','적용 시간대 · 시작',tin('u-from','time',val='02:00'),'이 시간대에만 교체와 재시작')
+cfg+=lab('u-to','적용 시간대 · 끝',tin('u-to','time',val='04:00'),'끝나면 남은 서버는 다음 날로')
+cfg+=lab('u-day','적용 요일',sel('u-day',['매일','평일만','토 · 일만'],0),'업무에 지장이 적은 때')
+cfg+=f'</div><div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><button type="button" style="{pb}">설정 변경 요청</button><span style="font-size: 13px; color: #4B5563">설정을 바꾸려면 결재자 1명의 승인이 필요합니다.</span></div></div>'
+body+=sec('업그레이드 설정',cfg,'새 버전 확인과 내려받기는 게이트 노드 한 대가 하고, 받은 릴리스를 내부로 나눠 줍니다. 키 노드는 밖으로 나가지 않고 게이트 노드에서 받은 파일의 서명을 스스로 다시 확인합니다. 감시 폴더에 넣은 파일도 같은 서명 확인을 거칩니다. 확인 주기와 시간대는 가정한 값입니다.')
+body+=sec('업그레이드 이력',table([('일시',15,L),('버전',16,L),('대상',20,L),('시작한 사람 · 승인자',27,L),('결과',22,Rr)],[
+ [mono('12-24 03:10'),mono('v1.5.0'),'—','자동 확인',chip('새 버전 발견 · 적용 대기','a')],
+ [mono('12-10 02:00'),mono('v1.4.1 → v1.4.2'),'서버 9대','자동 · 키 노드 승인 jung.ciso · park.sec',chip('완료')],
+ [mono('11-27 02:00'),mono('v1.4.0 → v1.4.1'),'서버 9대','park.sec 요청 · 승인 jung.ciso · park.sec',chip('완료')],
+ [mono('11-26 02:00'),mono('v1.4.0 → v1.4.1'),'gate-kr-02','자동',chip('실패 · 자동으로 되돌림','r')],
+ [mono('11-12 09:02'),mono('v1.3.9'),'—','자동 확인',chip('서명 불일치 · 설치 안 함','r')],
+],1100),'사람이 시작한 것과 자동으로 시작한 것 모두 감사 로그에 남고, 실패와 되돌림은 보안 관리자와 감사자에게 메일로 갑니다. 이력은 예시입니다.')
+ml=mail('알람 · 업그레이드','운영자 · 보안 관리자','[the DVC Gate KMS] 새 버전 v1.5.0이 있습니다',['릴리스 저장소에서 새 버전을 확인했고 서명이 맞습니다.','포털, 게이트 노드, 복구 저장 서버는 다음 적용 시간대(12-25 02:00)에 자동으로 올라갑니다.','키 노드 4대는 결재자 2명의 승인과 키 조각 보유자 3명이 필요합니다. 관리 콘솔의 "업그레이드" 화면에서 일정을 정해 요청해 주세요.'])
+body+=sec('알람 메일',f'<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start">{ml}'+cardt('서버 안에서 일어나는 일','<ol style="margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.9; color: #374151"><li>서명된 목록에서 버전, 크기, 해시를 읽고 신뢰 공개키로 서명을 확인합니다.</li><li>파일을 받아 해시와 안에 적힌 버전이 목록과 같은지 확인합니다.</li><li>서비스 계정이 아닌 별도의 설치 도구가 프로그램을 교체하고, 이전 버전은 2개까지 남깁니다.</li><li>재시작한 뒤 상태 점검을 통과하면 끝내고, 실패하면 이전 버전으로 되돌립니다.</li></ol>')+'</div>','설정과 데이터(키 저장 파일, 감사 로그, 녹화)는 프로그램과 다른 디렉터리에 있어 교체해도 그대로입니다. 서비스 계정은 자기 프로그램 파일을 고칠 수 없습니다.')
+P.append(page('Upgrade','시스템 자동 업그레이드','시스템 자동 업그레이드','새 버전을 주기적으로 확인하고, 서명이 맞는 릴리스만 정해 둔 시간대에 한 대씩 올립니다. 문제가 생기면 이전 버전으로 되돌립니다.',body,2680))
 ipsec=sec('접속 IP',cards([
  ('허용된 내 접속 IP','10.20.1.15','방화벽 적용됨 · 3 / 3 노드 · 장비 접속과 관리 콘솔'),
  ('변경하려면','신청 → 결재자 1명 승인','승인되면 이전 IP를 빼고 새 IP를 넣습니다 · 접수 메일에 결재자 연락처 표시'),
@@ -865,7 +915,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
  ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
- ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings']),
+ ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
