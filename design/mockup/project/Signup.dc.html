@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>계정 신청</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1240px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">포털 · 8443</span></span></div>
+<sc-if value="{{ s0 }}" hint-placeholder-val="{{ true }}"><div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정 신청</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">신청하면 결재 권한이 있는 사람 2명이 승인합니다. 진행 상황은 메일로 알려 드립니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="nm" style="font-size: 13px; font-weight: 500">이름</label><input id="nm" type="text" placeholder="" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="em" style="font-size: 13px; font-weight: 500">회사 이메일</label><input id="em" type="email" placeholder="name@[회사 도메인]" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">회사 메일 주소만 받습니다. 이 주소가 로그인 계정이 되고, 인증번호와 결과도 이 주소로 보냅니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="dept" style="font-size: 13px; font-weight: 500">소속 부서</label><input id="dept" type="text" placeholder="" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="tel" style="font-size: 13px; font-weight: 500">전화번호</label><input id="tel" type="tel" placeholder="" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">연락용입니다. 나중에 결재 권한을 받으면 접수 메일에 결재자 연락처로 표시됩니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="ip" style="font-size: 13px; font-weight: 500">접속 IP</label><input id="ip" type="text" placeholder="10.20.2.31" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">장비 접속 화면이나 관리 콘솔에 들어올 PC의 고정 IP 1개. 승인과 활성화가 끝나면 이 주소만 방화벽에서 허용됩니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="role" style="font-size: 13px; font-weight: 500">신청 역할</label><select id="role" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; background: #FFFFFF"><option>장비 사용자 · 허가된 장비에 접속</option><option>운영자 · 노드 상태, 백업, 봉인 해제</option><option>보안 관리자 · 접근 정책과 금고</option><option>키 관리자 · 키와 호출자 정책</option><option>감사자 · 기록 열람과 검증</option></select><span style="font-size: 12px; color: #4B5563">역할은 하나만 신청할 수 있습니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 역할을 더하려면 계정이 만들어진 뒤 따로 요청합니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="why" style="font-size: 13px; font-weight: 500">신청 사유</label><textarea id="why" rows="3" placeholder="담당 업무와 필요한 이유를 적어 주세요" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical"></textarea></div>
+<button type="button" onClick="{{ toCode }}" style="height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">인증번호 받기</button>
+<a href="Login.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">로그인으로 돌아가기</a></sc-if><sc-if value="{{ s1 }}" hint-placeholder-val="{{ false }}"><div><h1 style="margin: 0; font-size: 24px; font-weight: 700">이메일 인증</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">입력한 주소로 6자리 인증번호를 보냈습니다. 10분 안에 입력해 주세요. 인증이 끝나야 신청이 접수됩니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="vc" style="font-size: 13px; font-weight: 500">인증번호 6자리</label><input id="vc" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<button type="button" onClick="{{ toDone }}" style="height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">신청 접수</button>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button></sc-if><sc-if value="{{ s2 }}" hint-placeholder-val="{{ false }}"><div><h1 style="margin: 0; font-size: 24px; font-weight: 700">신청이 접수됐습니다</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">접수 완료 메일을 보냈습니다. 아래 결재자 중 2명이 승인하면 활성화 코드가 담긴 메일이 갑니다.</p></div>
+<div style="padding: 12px 16px 2px; border-radius: 8px; background: #F4F5F7"><div style="font-size: 13px; color: #4B5563; padding-bottom: 8px">결재자 · 이 중 2명이 승인해야 합니다</div><div style="display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid #DFE3EA; font-size: 14px; line-height: 1.5"><span style="font-weight: 500">정○○ · 감사자</span><span>jung.ciso@[회사 도메인] · [전화번호]</span></div><div style="display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid #DFE3EA; font-size: 14px; line-height: 1.5"><span style="font-weight: 500">박○○ · 보안 관리자 · 키 관리자</span><span>park.sec@[회사 도메인] · [전화번호]</span></div><div style="display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid #DFE3EA; font-size: 14px; line-height: 1.5"><span style="font-weight: 500">김○○ · 장비 사용자 · 운영자</span><span>kim.storage@[회사 도메인] · [전화번호]</span></div></div>
+<div style="padding: 16px; border-radius: 8px; background: #F4F5F7; display: flex; flex-direction: column; gap: 8px; font-size: 14px"><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">접수 번호</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">R-0031</span></div><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">상태</span><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">승인 대기 · 0 / 2</span></div><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">신청 IP</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">10.20.2.31</span></div><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">만료</span><span>7일 뒤 (12-31)</span></div></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">승인이나 거부 결과도 같은 주소로 알려 드립니다. 메일이 오지 않으면 스팸함을 확인하고, 그래도 없으면 [보안 담당 연락처]로 문의해 주세요.</p>
+<a href="Login.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; color: #1D4ED8; font-size: 15px; font-weight: 500">로그인 화면으로</a></sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1240}}'>
+class Component extends DCLogic {
+state = { step: 0 };
+renderVals() {
+const s = this.state.step;
+return { s0: s === 0, s1: s === 1, s2: s === 2, toCode: () => this.setState({ step: 1 }), toDone: () => this.setState({ step: 2 }) };
+}
+}
+</script>
+</body>
+</html>
