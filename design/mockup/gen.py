@@ -1,0 +1,703 @@
+import json, os, re
+R = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'project')
+os.makedirs(R, exist_ok=True)
+CH = {'g':('#DCFCE7','#14532D'),'r':('#FEE2E2','#7F1D1D'),'i':('#E0E7FF','#312E81'),'a':('#FEF3C7','#78350F'),'n':('#F3F4F6','#374151')}
+def chip(t,k='g'):
+    b,c=CH[k]; return f'<span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: {b}; color: {c}">{t}</span>'
+def mono(t): return f'<span style="font-family: \'JetBrains Mono\', monospace; font-size: 13px">{t}</span>'
+def btn(t,k='b'):
+    c={'b':'#1D4ED8','r':'#B91C1C'}[k]
+    return f'<button type="button" style="height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid {c}; background: #FFFFFF; color: {c}; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">{t}</button>'
+def table(cols, rows, minw=900):
+    h=''.join(f'<th scope="col" style="width: {w}%; text-align: {a}; padding: 14px 16px; font-size: 13px; font-weight: 500; color: #4B5563; background: #F9FAFB; border-bottom: 1px solid #DFE3EA">{l}</th>' for l,w,a in cols)
+    b=''
+    for r in rows:
+        b+='<tr>'
+        for i,c in enumerate(r):
+            a=cols[i][2]
+            if i==0: b+=f'<th scope="row" style="text-align: left; padding: 14px 16px; font-size: 14px; font-weight: 500; border-bottom: 1px solid #EEF0F4">{c}</th>'
+            else:
+                pad='; padding-top: 8px; padding-bottom: 8px' if '<button' in c else ''
+                b+=f'<td style="padding: 14px 16px; font-size: 14px; line-height: 1.5; border-bottom: 1px solid #EEF0F4; text-align: {a}{pad}">{c}</td>'
+        b+='</tr>\n'
+    return f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; overflow-x: auto"><table class="t" style="min-width: {minw}px"><thead><tr>{h}</tr></thead><tbody>\n{b}</tbody></table></div>'
+def stats(items):
+    s=''.join(f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px"><div style="font-size: 13px; color: #4B5563">{a}</div><div style="font-size: 28px; font-weight: 700; margin-top: 4px">{b}</div><div style="font-size: 13px; color: #4B5563; margin-top: 4px">{c}</div></div>' for a,b,c in items)
+    return f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px">{s}</div>'
+def sec(title, body, note=''):
+    n=f'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
+    return f'<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">{title}</h2>{body}{n}</section>'
+GROUPS=[('접속 통제',[('Monitor','모니터링'),('Policy','접근 정책'),('Vault','금고'),('AclCheck','보안 점검'),('Admins','사용자 · 역할'),('Requests','계정 신청'),('Network','방화벽')]),
+ ('키 관리',[('Main','개요'),('Keys','키'),('Unseal','봉인 · 백업'),('Clients','호출자 · 정책'),('Certs','인증서 · CA'),('Approvals','키 작업 승인')]),
+ ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그')])]
+def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
+    h+=56
+    gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==name for f,_ in it)),0)
+    tabs=''
+    for i,(g,it) in enumerate(GROUPS):
+        st='background: #1D4ED8; color: #FFFFFF' if i==gi else 'background: #F3F4F6; color: #374151'
+        tabs+=f'<a href="{it[0][0]}.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 16px; border-radius: 8px; font-size: 14px; font-weight: 500; {st}">{g}</a>'
+    zone=chip('관리 콘솔 · 9444','n')
+    links=''
+    for f,l in GROUPS[gi][1]:
+        cur = f==name
+        st='color: #161A22; font-weight: 700; border-bottom: 2px solid #1D4ED8' if cur else 'color: #4B5563; font-weight: 500; border-bottom: 2px solid transparent'
+        links+=f'<a href="{f}.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 4px; font-size: 14px; {st}">{l}</a>'
+    html=f'''<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}}
+a{{color:#1D4ED8;text-decoration:none}}a:hover{{color:#1E3A8A}}
+.t{{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}}
+.t tbody tr:last-child td,.t tbody tr:last-child th{{border-bottom:0}}
+</style>
+</helmet>
+<div>
+<header style="background: #FFFFFF; border-bottom: 1px solid #DFE3EA">
+<div style="max-width: 1280px; margin: 0 auto; padding: 8px 32px; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 32px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS</div>
+<nav aria-label="관리 콘솔 영역" style="display: flex; flex-wrap: wrap; gap: 8px">{tabs}</nav>
+<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 16px">{zone}<a href="Targets.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">장비 접속 화면</a></span>
+</div>
+<div style="border-top: 1px solid #EEF0F4"><div style="max-width: 1280px; margin: 0 auto; padding: 0 32px; box-sizing: border-box"><nav aria-label="메뉴" style="display: flex; flex-wrap: wrap; gap: 0 24px">{links}</nav></div></div>
+</header>
+<main style="max-width: 1280px; margin: 0 auto; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+<div>
+<h1 style="margin: 0; font-size: 28px; font-weight: 700">{h1}</h1>
+<p style="margin: 8px 0 0; font-size: 15px; line-height: 1.6; color: #4B5563">{lead}</p>
+</div>
+{body}
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
+class Component extends DCLogic {{
+{script}
+}}
+</script>
+</body>
+</html>
+'''
+    open(os.path.join(R,name+'.dc.html'),'w').write(html)
+    return (name,title,h)
+def cards(items, minw=240):
+    c=''.join(f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px"><div style="font-size: 13px; color: #4B5563">{a}</div><div style="font-size: 18px; font-weight: 700">{b}</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">{c}</div></div>' for a,b,c in items)
+    return f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax({minw}px, 1fr)); gap: 16px">{c}</div>'
+L='left'; Rr='right'
+P=[]
+# ---- Main
+body=stats([('봉인 상태','2 / 3 해제','kms-kr-03 봉인 해제 대기 중'),('사용 중인 키','6','비활성 1 · 삭제 예정 1 은 제외'),('오늘 요청','142','감싸기 31 · 풀기 108 · 서명 3'),('거부된 요청','4','속도 제한 · 증명 재사용 · 리전 불일치 · 증명 없음')])
+body+=sec('클러스터 노드',table([('노드',16,L),('리전',16,L),('역할',16,L),('봉인',14,L),('복제 지연',14,L),('노드 인증서 만료',24,L)],[
+ [mono('kms-kr-01'),'한국 (주 리전)','리더',chip('해제됨'),'기준 노드','18시간 뒤 자동 갱신'],
+ [mono('kms-kr-02'),'한국 (주 리전)','팔로워',chip('해제됨'),'0 ms','18시간 뒤 자동 갱신'],
+ [mono('kms-kr-03'),'한국 (주 리전)','팔로워',chip('봉인됨 · 조각 2/3','i'),'봉인 중','21시간 뒤 자동 갱신'],
+ [mono('kms-us-01'),'미주 (대기)','대기 복제본',chip('봉인됨 · 대기','i'),'1.2 초','20시간 뒤 자동 갱신'],
+]),'주 리전 3노드는 동기 복제로 같은 키를 씁니다. 한 노드가 봉인돼 있어도 나머지 2노드로 요청을 처리합니다. 대기 복제본은 절체할 때만 봉인을 해제합니다.')
+body+=sec('최근 경보',table([('시각',14,L),('종류',16,L),('호출자',16,L),('내용',38,L),('결과',16,L)],[
+ [mono('12-24 09:41'),'속도 제한 초과',mono('gate-kr-02'),'1분 동안 복호화 40건 시도 (상한 20건)',chip('차단 · 알림 전송','r')],
+ [mono('12-24 09:41'),'증명 재사용',mono('gate-kr-02'),'이미 쓴 세션 승인 증명으로 다시 풀기 요청',chip('거부','r')],
+ [mono('12-24 09:10'),'노드 봉인',mono('kms-kr-03'),'노드 재시작으로 봉인됨 · 조각 2/3 제출',chip('해제 대기','i')],
+ [mono('12-24 08:17'),'리전 불일치',mono('gate-kr-01'),'유럽 장비의 값을 한국 세션 증명으로 요청',chip('거부','r')],
+ [mono('12-24 03:02'),'승인 증명 없음',mono('gate-kr-03'),'세션 승인 증명 없이 풀기 요청',chip('거부','r')],
+ [mono('12-23 22:30'),'인증서 폐기',mono('relay-eu-02'),'탈취 의심으로 운영자가 즉시 폐기',chip('폐기됨','a')],
+]),'화면의 숫자, 노드 이름, 상한 값은 모두 예시입니다.')
+P.append(page('Main','KMS 개요','KMS 개요','게이트웨이 금고의 마스터 키를 보관하고, 복호화 요청을 통제하고 기록합니다. 키는 KMS 밖으로 나가지 않습니다.',body,1240))
+# ---- Keys
+body=stats([('루트 키','1','키 조각 5개 중 3개로 봉인 해제'),('용도별 키','8','사용 중 6 · 비활성 1 · 삭제 예정 1'),('감싼 데이터 키','1,284','항목마다 데이터 키 1개'),('다음 정기 회전','01-15','vault-cred-eu')])
+body+=sec('용도별 키',table([('키 이름',14,L),('용도',19,L),('리전 범위',8,L),('현재 버전',8,L),('마지막 회전',11,L),('다음 회전',11,L),('상태',9,L),('동작',20,Rr)],[
+ [mono('vault-cred-kr'),'장비 계정 비밀번호 · SSH 키','한국',mono('v4'),'2026-12-01','2027-03-01',chip('정상'),btn('회전')+' '+btn('비활성화','r')],
+ [mono('vault-cred-us'),'장비 계정 비밀번호 · SSH 키','미주',mono('v4'),'2026-12-01','2027-03-01',chip('정상'),btn('회전')+' '+btn('비활성화','r')],
+ [mono('vault-cred-eu'),'장비 계정 비밀번호 · SSH 키','유럽',mono('v3'),'2026-10-15','2027-01-15',chip('회전 임박','a'),btn('회전')+' '+btn('비활성화','r')],
+ [mono('otp-seed'),'사용자 OTP 시드','전체',mono('v2'),'2026-11-10','2027-02-10',chip('정상'),btn('회전')+' '+btn('비활성화','r')],
+ [mono('audit-sign'),'감사 로그 · 녹화 해시 서명','전체',mono('v2'),'2026-11-10','2027-02-10',chip('정상'),btn('회전')+' '+btn('비활성화','r')],
+ [mono('relay-ca'),'중계 노드 단기 인증서 발급','전체',mono('v1'),'2026-09-01','2027-09-01',chip('정상'),btn('회전')+' '+btn('비활성화','r')],
+ [mono('vault-cred-lab'),'시험 장비 계정','한국',mono('v1'),'2026-08-01','중지됨',chip('비활성','n'),btn('재활성화')+' '+btn('삭제 예약','r')],
+],1180),'비활성화하면 그 키로는 감싸기와 풀기가 즉시 멈추고, 재활성화하면 그대로 다시 쓸 수 있습니다. 회전, 재활성화, 삭제 예약은 결재 권한이 있는 다른 사람의 승인 뒤에 실행됩니다. 비활성화는 막는 방향의 긴급 조치라 승인 없이 바로 실행됩니다. 회전 주기 90일은 가정한 값입니다.')
+body+=sec('삭제 예정 키',table([('키 이름',16,L),('요청자',14,L),('승인자',14,L),('삭제 예정일',16,L),('남은 기간',14,L),('상태',12,L),('동작',14,Rr)],[
+ [mono('vault-cred-test'),mono('park.sec'),mono('jung.ciso'),'2027-01-23','30일',chip('삭제 예정','a'),btn('삭제 취소')],
+]),'삭제는 30일 유예 뒤에 실행되고, 그 전에는 언제든 취소할 수 있습니다. 유예 중인 키는 쓸 수 없습니다. 이 키로 감싼 데이터 키가 하나라도 남아 있으면 삭제를 예약할 수 없습니다. 30일은 가정한 값입니다.')
+body+=sec('키 버전 · vault-cred-kr',table([('버전',12,L),('생성일',18,L),('상태',20,L),('이 버전으로 감싼 데이터 키',26,L),('동작',24,Rr)],[
+ [mono('v4'),'2026-12-01',chip('현재 사용'),'412',btn('회전')],
+ [mono('v3'),'2026-09-01',chip('복호화 전용','i'),'96 · 다시 감싸는 중',btn('다시 감싸기')],
+ [mono('v2'),'2026-06-01',chip('폐기 예정','a'),'0',btn('폐기','r')],
+ [mono('v1'),'2026-03-01',chip('폐기됨','n'),'0','<br>'],
+]),'회전하면 새 데이터 키는 새 버전으로 감쌉니다. 이전 버전은 남은 데이터 키를 모두 다시 감쌀 때까지 복호화 전용으로 남으므로, 금고 데이터 자체는 다시 암호화하지 않습니다.')
+P.append(page('Keys','키 관리','키 관리','루트 키가 용도별 키를 감싸고, 용도별 키가 항목별 데이터 키를 감쌉니다. 게이트웨이는 감싸기와 풀기를 요청만 합니다.',body,1530))
+# ---- Unseal
+card=f'''<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px"><div style="font-size: 16px; font-weight: 700">{mono('kms-kr-03')} 재시작됨</div><sc-if value="{{{{ sealed }}}}" hint-placeholder-val="{{{{ true }}}}">{chip('봉인됨','i')}</sc-if><sc-if value="{{{{ opened }}}}" hint-placeholder-val="{{{{ false }}}}">{chip('해제됨')}</sc-if></div>
+<div style="font-size: 14px; color: #4B5563">제출된 키 조각 <span style="font-size: 20px; font-weight: 700; color: #161A22">{{{{ count }}}}</span> / 3</div>
+<div role="img" aria-label="봉인 해제 진행" style="height: 10px; border-radius: 999px; background: #E5E7EB; overflow: hidden"><div style="height: 10px; border-radius: 999px; background: #1D4ED8; width: {{{{ barWidth }}}}"></div></div>
+<sc-if value="{{{{ sealed }}}}" hint-placeholder-val="{{{{ true }}}}">
+<div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 6px; flex: 2 1 280px"><label for="share" style="font-size: 13px; font-weight: 500">내 키 조각</label><input id="share" type="password" autocomplete="off" placeholder="조각을 붙여 넣으세요" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<div style="display: flex; flex-direction: column; gap: 6px; flex: 1 1 140px"><label for="otp" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="otp" type="text" inputmode="numeric" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<button type="button" onClick="{{{{ submit }}}}" style="height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">조각 제출</button>
+</div>
+</sc-if>
+<sc-if value="{{{{ opened }}}}" hint-placeholder-val="{{{{ false }}}}">
+<div style="padding: 14px 16px; border-radius: 8px; background: #DCFCE7; color: #14532D; font-size: 14px; line-height: 1.6">조각 3개가 모여 봉인이 해제됐습니다. 이 노드는 클러스터에 다시 합류했고, 제출된 조각은 메모리에서 지웠습니다.</div>
+</sc-if>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">조각은 화면, 로그, 감사 기록 어디에도 남지 않습니다. 감사 로그에는 누가 언제 제출했는지만 기록됩니다.</p>
+</div>'''
+mine=f'<sc-if value="{{{{ sealed }}}}" hint-placeholder-val="{{{{ true }}}}">{chip("대기","n")}</sc-if><sc-if value="{{{{ opened }}}}" hint-placeholder-val="{{{{ false }}}}">{chip("제출함")}</sc-if>'
+body=card
+body+=sec('키 조각 보유자',table([('보유자',20,L),('역할',28,L),('상태',20,L),('제출 시각',32,L)],[
+ [mono('jung.ciso'),'정보보호 책임자',chip('제출함'),mono('12-24 09:12')],
+ [mono('park.sec'),'보안 담당',chip('제출함'),mono('12-24 09:14')],
+ [mono('kim.storage')+' (나)','스토리지 운영',mine,'{{ myTime }}'],
+ [mono('lee.san'),'SAN 운영',chip('대기','n'),'<br>'],
+ ['오프라인 봉인 금고','비상용 조각 · 봉투 보관',chip('보관 중','i'),'개봉 시 즉시 알림'],
+]),'한 사람이 조각을 2개 이상 갖지 않습니다. 보유자 5명과 필요한 3명은 가정한 값입니다.')
+bk=''.join(f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px"><div style="font-size: 13px; color: #4B5563">{a}</div><div style="font-size: 18px; font-weight: 700">{b}</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">{c}</div></div>' for a,b,c in [
+ ('마지막 암호화 스냅샷','12-24 02:00','매일 1회 · 루트 키로 감싼 상태로만 저장'),
+ ('보관 위치','오프라인 · 불변 저장소','삭제 잠금 적용 · 게이트웨이 DB 백업과 분리'),
+ ('마지막 복구 훈련','[복구 훈련 일자]','스냅샷과 조각 3개로 새 노드에서 복구 확인')])
+body+=sec('백업 · 복구',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px">{bk}</div>','키를 잃으면 금고의 모든 장비 계정을 복구할 수 없습니다. 스냅샷과 키 조각은 서로 다른 곳에 보관합니다.')
+body+=sec('루트 키 교체 · 키 조각 재분배',cards([
+ ('마지막 루트 키 교체','[교체 일자]','교체하면 용도별 키만 새 루트 키로 다시 감쌉니다'),
+ ('조각 재분배 필요','1건','lee.san 부서 이동 · 요청됨, 승인 대기 중'),
+ ('실행 조건','2인 승인 + 현재 조각 3개','새 조각은 보유자 본인 화면에 한 번만 표시')])
+ +'<div style="display: flex; flex-wrap: wrap; gap: 12px">'+btn('조각 재분배 요청')+btn('루트 키 교체 요청')+'</div>'
+ +table([('일자',16,L),('작업',20,L),('사유',34,L),('승인자',30,L)],[
+ ['2026-09-01','조각 재분배','보유자 1명 퇴사',mono('jung.ciso')+' · '+mono('park.sec')],
+ ['2026-03-01','루트 키 최초 생성','설치',mono('jung.ciso')+' · '+mono('park.sec')],
+]),'재분배하면 이전 조각은 모두 쓸 수 없게 됩니다. 보유자가 바뀌면 바로 재분배합니다.')
+script='''state = { done: false };
+renderVals() {
+const d = this.state.done;
+return { sealed: !d, opened: d, count: d ? 3 : 2, barWidth: d ? '100%' : '66%', myTime: d ? '방금' : '아직 없음', submit: () => this.setState({ done: true }) };
+}'''
+P.append(page('Unseal','봉인 해제와 백업','봉인 해제 · 백업','노드가 재시작되면 루트 키가 메모리에서 사라져 봉인됩니다. 키 조각 보유자 5명 중 3명이 조각을 제출해야 다시 열립니다.',body,1580,script))
+# ---- Clients
+body=stats([('등록된 호출자','6','중앙 게이트웨이 3 · 기타 3'),('유효한 인증서','5','수명 24시간 · 자동 갱신'),('폐기된 인증서','1','relay-eu-02 · 탈취 의심'),('복호화 가능한 호출자','3','중앙 게이트웨이만')])
+body+=sec('호출자',table([('호출자',13,L),('종류',13,L),('리전',8,L),('쓸 수 있는 키',20,L),('허용 작업',14,L),('인증서 만료',12,L),('상태',10,L),('동작',10,Rr)],[
+ [mono('gate-kr-01'),'중앙 게이트웨이','한국',mono('vault-cred-*')+' '+mono('otp-seed'),'감싸기 · 풀기','18시간 뒤',chip('정상'),btn('폐기','r')],
+ [mono('gate-kr-02'),'중앙 게이트웨이','한국',mono('vault-cred-*')+' '+mono('otp-seed'),'감싸기 · 풀기','18시간 뒤',chip('일시 차단','r'),btn('폐기','r')],
+ [mono('gate-kr-03'),'중앙 게이트웨이','한국',mono('vault-cred-*')+' '+mono('otp-seed'),'감싸기 · 풀기','21시간 뒤',chip('정상'),btn('폐기','r')],
+ [mono('audit-writer'),'감사 기록기','한국',mono('audit-sign'),'서명','20시간 뒤',chip('정상'),btn('폐기','r')],
+ [mono('relay-us-01'),'리전 중계 노드','미주',mono('relay-ca'),'인증서 갱신','9시간 뒤',chip('정상'),btn('폐기','r')],
+ [mono('relay-eu-02'),'리전 중계 노드','유럽',mono('relay-ca'),'인증서 갱신','만료 전 폐기',chip('폐기됨','a'),btn('재발급')],
+],1080),'리전 중계 노드는 KMS에 복호화를 요청할 수 없고 자기 인증서 갱신만 합니다. 장비 값은 중앙 게이트웨이가 세션마다 하나씩 내려줍니다.')
+pol=''.join(f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">{a}</div><div style="font-size: 14px; line-height: 1.6; color: #374151">{b}</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">{c}</div></div>' for a,b,c in [
+ ('승인 묶기','풀기 요청에는 승인된 세션의 서명된 증명이 있어야 합니다.','게이트웨이 서버가 장악돼도 승인 없이 금고 전체를 훑을 수 없습니다.'),
+ ('속도 제한','호출자 한 곳당 1분에 풀기 20건까지 허용합니다.','넘으면 그 호출자를 일시 차단하고 관리자에게 알립니다. 20건은 가정한 값입니다.'),
+ ('리전 · 장비 범위','암호문에 리전과 장비 ID를 함께 묶어 암호화합니다.','다른 장비나 다른 리전의 암호문으로 바꿔 요청하면 복호화가 실패합니다.'),
+ ('증명의 유효 시간 · 일회성','승인 증명은 발급 뒤 60초 안에 한 번만 쓸 수 있습니다.','쓴 증명의 번호를 3노드가 공유해 다른 노드에서도 다시 쓸 수 없습니다. 60초는 가정한 값입니다.')])
+body+=sec('풀기 요청이 통과해야 하는 조건',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px">{pol}</div>')
+P.append(page('Clients','호출자와 정책','호출자 · 정책','KMS를 부를 수 있는 노드와 각 노드가 쓸 수 있는 키를 정합니다. 모든 호출자는 단기 인증서로 서로 인증합니다.',body,1150))
+# ---- Audit
+body=stats([('오늘 요청','142','감싸기 31 · 풀기 108 · 서명 3'),('허용','138','풀기는 모두 세션 승인과 연결됨'),('거부','4','경보 4건 발생'),('해시 체인 검증','정상','마지막 검증 12-24 09:45')])
+ok=chip('허용'); no=lambda t: chip(t,'r')
+body+=sec('요청 기록',table([('번호',8,L),('시각',12,L),('호출자',11,L),('작업',8,L),('키',14,L),('리전 · 장비',19,L),('세션 승인',12,L),('결과',16,L)],[
+ [mono('#48213'),mono('09:44:02'),mono('gate-kr-01'),'풀기',mono('vault-cred-kr v4'),'한국 · isilon-prod-01',mono('S-20931'),ok],
+ [mono('#48212'),mono('09:41:37'),mono('gate-kr-02'),'풀기',mono('vault-cred-kr v4'),'한국 · san-array-01','<br>',no('거부 · 속도 제한')],
+ [mono('#48211'),mono('09:41:02'),mono('gate-kr-02'),'풀기',mono('vault-cred-kr v4'),'한국 · san-array-01',mono('S-20928'),no('거부 · 증명 재사용')],
+ [mono('#48196'),mono('09:40:55'),mono('gate-kr-01'),'감싸기',mono('vault-cred-kr v4'),'한국 · san-sw-core-a',mono('S-20930'),ok],
+ [mono('#48170'),mono('09:12:10'),mono('audit-writer'),'서명',mono('audit-sign v2'),'전체 · 감사 로그 묶음',' 해당 없음',ok],
+ [mono('#48102'),mono('08:17:21'),mono('gate-kr-01'),'풀기',mono('vault-cred-eu v3'),'유럽 · isilon-fra-02',mono('S-20911'),no('거부 · 리전 불일치')],
+ [mono('#48044'),mono('03:02:48'),mono('gate-kr-03'),'풀기',mono('vault-cred-kr v4'),'한국 · isilon-dr-01','<br>',no('거부 · 증명 없음')],
+ [mono('#48043'),mono('02:00:11'),mono('gate-kr-01'),'감싸기',mono('otp-seed v2'),'전체 · 사용자 choi.new',mono('등록 절차'),ok],
+],1100),'기록에는 키 값이나 평문이 들어가지 않습니다. 각 기록은 앞 기록의 해시를 포함해, 중간을 지우거나 고치면 검증에서 드러납니다.')
+sm0=''.join(f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px"><div style="font-size: 13px; color: #4B5563">{a}</div><div style="font-size: 18px; font-weight: 700">{b}</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">{c}</div></div>' for a,b,c in [
+ ('외부 SIEM 전송','전송 중 · 밀린 기록 0건','기록과 동시에 전송 · 끊기면 쌓아 두었다가 재전송'),
+ ('대량 복호화 탐지','켜짐','호출자별 평소 건수와 비교해 급증하면 알림'),
+ ('기록 보존','[보존 기간]','삭제 잠금 저장소 · 관리자도 지울 수 없음')])
+body+=sec('전송 · 탐지',cards([
+ ('외부 SIEM 전송','전송 중 · 밀린 기록 0건','기록과 동시에 전송 · 끊기면 쌓아 두었다가 재전송'),
+ ('기록 실패 시 동작','요청 거부','감사 기록을 쓰지 못하면 풀기 요청을 처리하지 않습니다'),
+ ('대량 복호화 탐지','켜짐','호출자별 평소 건수와 비교해 급증하면 알림'),
+ ('기록 보존','[보존 기간]','삭제 잠금 저장소 · 관리자도 지울 수 없음')],220))
+body+=sec('설정 변경 이력',table([('시각',13,L),('변경한 사람',12,L),('대상',17,L),('변경 내용',34,L),('승인자',12,L),('승인 번호',12,L)],[
+ [mono('12-24 09:50'),mono('park.sec'),'호출자 gate-kr-02','일시 차단 → 차단 유지 (조사 중)','승인 불필요','긴급 조치'],
+ [mono('12-24 08:30'),mono('park.sec'),'키 vault-cred-test','사용 중 → 삭제 예정 (01-23)',mono('jung.ciso'),mono('A-0411')],
+ [mono('12-23 22:30'),mono('kim.storage'),'인증서 relay-eu-02','유효 → 폐기','승인 불필요','긴급 조치'],
+ [mono('12-22 14:05'),mono('park.sec'),'정책 · 속도 제한','분당 30건 → 20건',mono('jung.ciso'),mono('A-0401')],
+ [mono('12-20 10:12'),mono('choi.new')+' (신청)','관리자 choi.new','계정 신청 승인 · 운영자 역할',mono('jung.ciso')+' · '+mono('park.sec'),mono('R-0027')],
+]),'정책, 키 상태, 호출자, 관리자, 알림 규칙을 바꾼 기록입니다. 막는 방향의 긴급 조치는 승인 없이 실행되지만 기록은 남습니다. 요청 기록과 같은 해시 체인에 들어가 지우거나 고칠 수 없습니다.')
+P.append(page('Audit','감사 로그','감사 로그','감싸기, 풀기, 서명, 봉인 해제, 키 회전 등 KMS의 모든 요청을 기록하고 외부 SIEM으로 보냅니다.',body,1540))
+
+# ---- Certs
+body=stats([('루트 CA','오프라인','봉인 금고 보관 · 평소 연결 안 함'),('중간 CA','1','노드 인증서 발급용 · KMS 안에 보관'),('유효한 노드 인증서','9','수명 24시간 · 자동 갱신'),('폐기 목록 마지막 배포','09:45','5분마다 · 폐기 시 즉시')])
+body+=sec('CA 계층',table([('이름',18,L),('종류',14,L),('보관 위치',26,L),('유효 기간',16,L),('서명하는 대상',14,L),('상태',12,L)],[
+ [mono('dvc-root-ca'),'루트 CA','오프라인 · 봉인 금고','2036-09-01 까지','중간 CA',chip('오프라인','i')],
+ [mono('dvc-node-ca'),'중간 CA','KMS 내부 · relay-ca 키','2027-09-01 까지','노드 인증서',chip('정상')],
+]),'루트 CA는 중간 CA를 새로 만들 때만 꺼냅니다. KMS가 장악돼도 루트 CA로 중간 CA를 폐기하고 다시 만들 수 있습니다.')
+body+=sec('폐기된 인증서',table([('일련번호',14,L),('대상 노드',14,L),('폐기 시각',14,L),('사유',22,L),('폐기한 사람',14,L),('배포',10,L),('동작',12,Rr)],[
+ [mono('5F:2A:91'),mono('relay-eu-02'),mono('12-23 22:30'),'탈취 의심',mono('kim.storage'),chip('9 / 9 노드'),chip('재발급 승인 대기','n')],
+ [mono('5E:77:0C'),mono('gate-kr-02'),mono('12-18 11:02'),'노드 교체',mono('kim.storage'),chip('9 / 9 노드'),'<br>'],
+]),'폐기는 승인 없이 즉시 실행되고, 재발급에는 2인 승인이 필요합니다.')
+body+=sec('폐기 목록 배포',cards([
+ ('배포 주기','5분 + 폐기 시 즉시','모든 KMS 노드, 중앙 게이트웨이, 리전 중계 노드로 보냄'),
+ ('목록을 못 받은 노드','0','15분 넘게 최신 목록이 없으면 그 노드는 새 연결을 받지 않음'),
+ ('인증서 수명','24시간','목록이 닿지 않아도 하루 안에 저절로 만료')]),'5분, 15분, 24시간은 가정한 값입니다.')
+P.append(page('Certs','인증서와 CA','인증서 · CA','노드 사이의 상호 인증에 쓰는 인증서를 발급하고 폐기합니다. 폐기한 인증서는 폐기 목록으로 모든 노드에 알립니다.',body,1110))
+# ---- Approvals
+act='<sc-if value="{{ pending }}" hint-placeholder-val="{{ true }}"><span style="display: inline-flex; gap: 8px"><button type="button" onClick="{{ approve }}" style="height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">승인</button>'+btn('거부','r')+'</span></sc-if><sc-if value="{{ approved }}" hint-placeholder-val="{{ false }}">'+chip('승인됨 · 실행 중')+'</sc-if>'
+two=lambda: '<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('거부','r')+'</span>'
+body=stats([('승인 대기','{{ waiting }}','24시간 안에 처리하지 않으면 만료'),('최근 7일 승인','4','모두 OTP 재인증 거침'),('최근 7일 거부','1','키 비활성화 해제 요청'),('내가 올린 요청','1','본인은 승인할 수 없음')])
+body+=sec('승인 대기',table([('요청',14,L),('대상',16,L),('요청자',11,L),('사유',23,L),('요청 시각',11,L),('만료',9,L),('동작',16,Rr)],[
+ ['키 회전',mono('vault-cred-eu'),mono('park.sec'),'정기 회전 (01-15 예정)',mono('12-24 09:30'),'23시간',act],
+ ['조각 재분배','루트 키 조각 5개',mono('jung.ciso'),'lee.san 부서 이동',mono('12-24 09:05'),'23시간',two()],
+ ['키 삭제 예약',mono('vault-cred-lab'),mono('park.sec'),'시험 장비 철거',mono('12-24 08:40'),'22시간',two()],
+ ['인증서 재발급',mono('relay-eu-02'),mono('kim.storage'),'노드 재설치 완료','<span style="white-space: nowrap">'+mono('12-23 19:12')+'</span>','9시간',chip('내 요청','n')],
+],1080),'요청자 본인은 자기 요청을 승인할 수 없습니다. 승인할 때 OTP를 다시 확인합니다. 인증서 폐기와 키 비활성화처럼 막는 방향의 긴급 조치는 승인 없이 바로 실행됩니다. 새 계정 신청은 결재자 2명의 승인이 필요해 <a href="Requests.dc.html">계정 신청</a> 화면에서 따로 처리합니다.')
+body+=sec('최근 처리',table([('요청',16,L),('대상',22,L),('요청자',14,L),('처리한 사람',14,L),('결과',14,L),('처리 시각',20,L)],[
+ ['키 삭제 예약',mono('vault-cred-test'),mono('park.sec'),mono('jung.ciso'),chip('승인'),mono('12-24 08:30')],
+ ['키 비활성화 해제',mono('vault-cred-lab'),mono('park.sec'),mono('jung.ciso'),chip('거부','r'),mono('12-24 08:02')],
+ ['정책 변경','속도 제한 30건 → 20건',mono('park.sec'),mono('jung.ciso'),chip('승인'),mono('12-22 14:05')],
+ ['계정 신청',mono('choi.new')+' · 운영자',mono('choi.new'),mono('jung.ciso')+' · '+mono('park.sec'),chip('승인'),mono('12-20 10:12')],
+ ['인증서 재발급',mono('gate-kr-02'),mono('kim.storage'),mono('park.sec'),chip('승인'),mono('12-18 11:20')],
+]))
+script2="""state = { ok: false };
+renderVals() {
+const d = this.state.ok;
+return { pending: !d, approved: d, waiting: d ? '3' : '4', approve: () => this.setState({ ok: true }) };
+}"""
+P.append(page('Approvals','승인 요청','승인 요청','키 회전, 삭제 예약, 조각 재분배, 정책 완화처럼 되돌리기 어렵거나 통제를 푸는 작업은 결재 권한이 있는 다른 사람 한 명의 승인이 있어야 실행됩니다.',body,1130,script2))
+# ---- Admins
+rc=''.join(f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">{a}</div><div style="font-size: 14px; line-height: 1.6; color: #374151">{b}</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">{c}</div></div>' for a,b,c in [
+ ('장비 사용자','허가된 장비에 SSH와 웹으로 접속하고, 승인이 필요한 접속과 명령을 요청합니다.','정책, 금고, 키는 볼 수 없습니다.'),
+ ('보안 관리자','접근 정책, 명령어 통제, 금고, 장비 ACL 기준, 사용자 계정을 관리합니다.','키와 감사 설정은 바꿀 수 없습니다.'),
+ ('키 관리자','키 생성, 회전, 비활성화, 삭제 예약, 호출자 정책 변경을 요청합니다.','감사 로그의 보존 설정과 전송 설정은 바꿀 수 없습니다.'),
+ ('감사자','세션 녹화, 요청 기록, 설정 변경 이력을 보고 해시 체인을 검증합니다.','정책, 금고, 키는 바꿀 수 없습니다.'),
+ ('운영자','노드 상태, 백업, 봉인 해제, 인증서 폐기와 재발급 요청을 맡습니다.','키와 정책은 바꿀 수 없습니다.'),
+ ('결재 권한','역할과 따로 주는 권한입니다. 계정 신청, 접속 IP 변경, 장비 접속과 명령, 키 작업 요청을 승인합니다.','요청은 결재 권한 보유자 전원에게 가고, 자기 요청은 승인할 수 없습니다.')])
+body=f'<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">역할과 결재 권한</h2><div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px">{rc}</div><p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">한 계정이 역할을 여러 개 가질 수 있지만 감사자는 다른 역할과 겸할 수 없고, 키 관리자와 운영자도 겸할 수 없습니다. 결재 권한을 주거나 빼는 일도 결재자 2명의 승인이 필요합니다. 이 조합 규칙은 가정한 값입니다.</p></section>'
+body+=sec('사용자',table([('계정',11,L),('역할',16,L),('결재 권한',8,L),('인증 수단',15,L),('복구 코드',8,L),('마지막 로그인',11,L),('키 조각',8,L),('상태',9,L),('동작',14,Rr)],[
+ [mono('jung.ciso'),'감사자',chip('있음'),'보안키 · OTP 앱','6개',mono('12-24 09:10'),'보유',chip('정상'),btn('역할 변경')],
+ [mono('park.sec'),'보안 관리자 · 키 관리자',chip('있음'),'보안키 2개 · OTP 앱','6개',mono('12-24 09:13'),'보유',chip('정상'),btn('역할 변경')],
+ [mono('kim.storage'),'장비 사용자 · 운영자',chip('있음'),'OTP 앱 · 보안키 1개','6개',mono('12-24 09:02'),'보유',chip('정상'),btn('역할 변경')],
+ [mono('oh.san'),'장비 사용자','없음','OTP 앱','2개',mono('12-24 09:10'),'없음',chip('정상'),btn('MFA 초기화')],
+ [mono('lee.san'),'운영자','없음','OTP 앱','6개',mono('12-19 17:20'),'회수 예정',chip('부서 이동','a'),btn('계정 잠금','r')],
+ [mono('choi.new'),'운영자','없음','미등록','미발급','없음','없음',chip('활성화 대기','n'),btn('활성화 코드 재발송')],
+ [mono('admin'),'비상 계정','없음','로컬 터미널 전용','없음','없음','없음',chip('봉인됨','i'),'<br>'],
+],1140),'계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다. 결재자의 이름, 이메일, 전화번호는 계정 정보에 등록된 값을 접수 메일과 접수 화면에 보여 줍니다. 계정과 권한은 게이트 노드가 아닌 키 노드 쪽에 저장해, 게이트 노드가 장악돼도 계정과 권한을 바꿀 수 없게 합니다. admin은 서버실 로컬 터미널에서만 쓰는 비상 계정입니다.')
+body+=sec('MFA 정책',cards([
+ ('MFA 필수','모든 계정 · 예외 없음','등록하지 않은 계정은 어떤 장비에도 접속할 수 없습니다'),
+ ('로그인','OTP + 이메일 인증번호','둘 다 맞아야 로그인 · 보안키(FIDO2)는 OTP 대신 사용 가능'),
+ ('재인증','민감한 작업마다','승인 필요 장비 접속, 권한 변경, 녹화 내려받기, 결재'),
+ ('코드 재사용','차단','한 번 쓴 코드는 거부'),
+ ('실패 잠금','5회 실패 시 15분','보안 관리자에게 알림'),
+ ('MFA 초기화','결재자 2명 승인','기기를 잃었을 때 · 복구 코드는 한 번씩만 사용')],220))
+P.append(page('Admins','사용자와 역할','사용자 · 역할 · 결재 권한','장비에 접속하는 사람과 시스템을 관리하는 사람을 한 목록에서 관리합니다. 무엇을 할 수 있는지는 역할로, 누가 승인하는지는 결재 권한으로 정합니다.',body,1620))
+# ---- Health
+okc=chip('정상'); 
+body=stats([('클러스터','주의','리더 kms-kr-01 · 3노드 중 2노드 동작'),('마지막 리더 변경','12-20 03:14','kms-kr-02 → kms-kr-01'),('마지막 백업','성공','12-24 02:00'),('열린 알림','2','kms-kr-03 봉인됨 · kms-kr-02 코어 덤프 차단 꺼짐')])
+body+=sec('노드 점검',table([('노드',14,L),('응답',12,L),('봉인',14,L),('스왑 잠금',14,L),('코어 덤프 차단',16,L),('디스크 여유',14,L),('노드 인증서',16,L)],[
+ [mono('kms-kr-01'),'2 ms',chip('해제됨'),okc,okc,'71%','18시간 남음'],
+ [mono('kms-kr-02'),'2 ms',chip('해제됨'),okc,chip('꺼짐','r'),'70%','18시간 남음'],
+ [mono('kms-kr-03'),'3 ms',chip('봉인됨 · 조각 2/3','i'),okc,okc,'73%','21시간 남음'],
+ [mono('kms-us-01'),'148 ms',chip('봉인됨 · 대기','i'),okc,okc,'82%','20시간 남음'],
+]),'스왑 잠금과 코어 덤프 차단은 루트 키가 디스크에 남지 않게 하는 설정입니다. 둘 중 하나라도 꺼진 노드는 다음 재시작부터 봉인 해제를 받지 않습니다.')
+body+=sec('알림 규칙',table([('조건',26,L),('기준',22,L),('보낼 곳',28,L),('최근 발생',12,L),('상태',12,L)],[
+ ['노드가 봉인됨','즉시','보안 담당 · 운영자 · SIEM',mono('12-24 09:10'),chip('켜짐')],
+ ['리더가 바뀜','즉시','운영자 · SIEM',mono('12-20 03:14'),chip('켜짐')],
+ ['노드 인증서 갱신 실패','만료 6시간 전','운영자','없음',chip('켜짐')],
+ ['백업 실패','1회','운영자 · 보안 담당','없음',chip('켜짐')],
+ ['감사 기록 실패','즉시','보안 담당 · 정보보호 책임자','없음',chip('켜짐')],
+ ['대기 복제본 지연','30초 초과','운영자','없음',chip('켜짐')],
+ ['메모리 보호 설정 꺼짐','즉시','보안 담당 · 운영자',mono('12-24 07:20'),chip('켜짐')],
+ ['통보 메일 발송 실패','3회 재시도 뒤','운영자',mono('12-23 16:40'),chip('켜짐')],
+ ['복구 전송 지연','30초 초과','운영자 · 보안 담당','없음',chip('켜짐')],
+ ['방화벽 적용 실패','노드 1대라도','운영자','없음',chip('켜짐')],
+ ['방화벽 차단 접속 급증','10분에 20회','보안 담당 · SIEM',mono('12-24 08:02'),chip('켜짐')],
+ ['장비 ACL 지정 외 항목','발견 즉시','보안 관리자 · 감사자 · 메일',mono('12-24 09:30'),chip('켜짐')],
+]),'지표는 외부 수집기가 가져갈 수 있는 형식으로도 내보냅니다. 기준 값은 가정한 값입니다.')
+steps=''.join(f'<li style="font-size: 14px; line-height: 1.7; color: #374151">{t}</li>' for t in ['주 리전 3노드가 모두 멈췄는지 확인합니다.','승격을 요청하고 다른 관리자 한 명이 승인합니다.','대기 리전에서 키 조각 3개로 봉인을 해제합니다.','게이트웨이가 바라보는 KMS 주소를 대기 리전으로 바꿉니다.'])
+body+=sec('대기 복제본 승격',f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 24px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start"><div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 13px; color: #4B5563">현재 주 리전</div><div style="font-size: 18px; font-weight: 700">한국 · 2노드 동작</div><div style="font-size: 13px; line-height: 1.6; color: #4B5563">대기 복제본 {mono("kms-us-01")} · 지연 1.2 초<br>마지막 절체 훈련 [훈련 일자]</div><div>{btn("승격 요청","r")}</div></div><ol style="flex: 2 1 420px; margin: 0; padding-left: 20px">{steps}</ol></div>','주 리전이 살아 있는데 승격하면 두 리전이 따로 동작해 키 버전이 갈라집니다. 그래서 주 리전 정지 확인을 첫 단계로 둡니다.')
+P.append(page('Health','상태와 알림','상태 · 알림','KMS가 멈추면 게이트웨이의 모든 접속이 멈춥니다. 노드 상태를 점검하고, 문제가 생기면 바로 알립니다.',body,1840))
+# ---- Login
+html=open(os.path.join(R,'Main.dc.html')).read()
+head=html[:html.index('<div>\n<header')]
+tail="""</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":830}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
+"""
+inp='height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%'
+
+# ======== account request flow
+def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443'):
+    doc=head.replace('<title>KMS 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center">
+<main style="width: 100%; max-width: {maxw}px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto">{chip(zone,'n')}</span></div>
+{inner}
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
+class Component extends DCLogic {{
+{script}
+}}
+</script>
+</body>
+</html>
+"""
+    open(os.path.join(R,name+'.dc.html'),'w').write(doc)
+    P.append((name,title,h))
+def fld(i,l,typ='text',ph='',hint=''):
+    h2=f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else ''
+    return f'<div style="display: flex; flex-direction: column; gap: 6px"><label for="{i}" style="font-size: 13px; font-weight: 500">{l}</label><input id="{i}" type="{typ}" placeholder="{ph}" style="{inp}">{h2}</div>'
+APPR=[('정○○','감사자','jung.ciso'),('박○○','보안 관리자 · 키 관리자','park.sec'),('김○○','장비 사용자 · 운영자','kim.storage')]
+def apprlist(skip='',need='이 중 2명이 승인해야 합니다'):
+    r=''.join(f'<div style="display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid #DFE3EA; font-size: 14px; line-height: 1.5"><span style="font-weight: 500">{n} · {ro}</span><span>{e}@[회사 도메인] · [전화번호]</span></div>' for n,ro,e in APPR if e!=skip)
+    return f'<div style="padding: 12px 16px 2px; border-radius: 8px; background: #F4F5F7"><div style="font-size: 13px; color: #4B5563; padding-bottom: 8px">결재자 · {need}</div>{r}</div>'
+def zpage(name,title,h1,lead,body,h):
+    doc=head.replace('<title>KMS 개요</title>',f'<title>{title}</title>')+f"""<div style="max-width: 1280px; margin: 0 auto; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+<div>
+<a href="Targets.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">← 접속 대상</a>
+<h1 style="margin: 4px 0 0; font-size: 28px; font-weight: 700">{h1}</h1>
+<p style="margin: 8px 0 0; font-size: 15px; line-height: 1.6; color: #4B5563">{lead}</p>
+</div>
+{body}
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
+class Component extends DCLogic {{
+renderVals() {{ return {{}}; }}
+}}
+</script>
+</body>
+</html>
+"""
+    open(os.path.join(R,name+'.dc.html'),'w').write(doc)
+    P.append((name,title,h))
+pbtn='height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500'
+T=True
+def sif(v,ph,x): return f'<sc-if value="{{{{ {v} }}}}" hint-placeholder-val="{{{{ {ph} }}}}">{x}</sc-if>'
+
+# ---- Login (console)
+lg1=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">로그인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.</p></div>
+{fld('id','계정 (회사 이메일)','email','name@[회사 도메인]')}
+{fld('pw','비밀번호','password')}
+<button type="button" onClick="{{{{ next }}}}" style="{pbtn}">다음 · 인증번호 받기</button>
+<div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #EEF0F4; padding-top: 12px"><span style="font-size: 14px; color: #4B5563">처음인가요?</span><span style="display: inline-flex; gap: 16px"><a href="Activate.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">계정 활성화</a><a href="Signup.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">계정 신청</a></span></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">계정 신청과 활성화는 포털(8443)에서 합니다. 이 화면은 방화벽에 허용된 IP에서만 열립니다. 관리 콘솔(9444)도 같은 방식으로 로그인합니다. 모든 접속과 작업은 녹화되고 기록됩니다.</p>"""
+lg2=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">2단계 인증</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">OTP와 이메일 인증번호를 모두 입력해야 로그인됩니다.</p></div>
+{fld('otp','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 보안 키(FIDO2)를 등록했다면 OTP 대신 쓸 수 있습니다')}
+{fld('ec','이메일 인증번호 6자리','text','000000','계정 주소로 보냈습니다 · 5분 동안 유효')}
+<a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 모든 관리자에게 알립니다. 5분, 5번, 15분은 가정한 값입니다.</p>"""
+bare('Login','로그인 · OTP와 이메일 인증',sif('a','true',lg1)+sif('b','false',lg2),880,"""state = { step: 0 };
+renderVals() {
+const s = this.state.step;
+return { a: s === 0, b: s === 1, next: () => this.setState({ step: 1 }) };
+}""",420,'장비 접속 · 9443')
+# ---- Process
+body=sec('정상 흐름',table([('단계',12,L),('신청자',22,L),('시스템',26,L),('관리자',20,L),('보내는 메일',20,L)],[
+ ['1. 신청','포털에서 신청서를 씁니다. 계정은 회사 이메일이고, 접속할 PC의 IP를 함께 적습니다.','메일 주소, IP 형식, 신청 횟수를 검사합니다.','<br>','이메일 인증번호 → 신청자'],
+ ['2. 이메일 인증','메일로 받은 6자리 인증번호를 입력합니다.','인증번호는 10분 동안 유효하고 5번 틀리면 폐기합니다. 인증 전에는 접수하지 않습니다.','<br>','<br>'],
+ ['3. 접수','접수 번호와 결재자 이름, 이메일, 전화번호를 화면과 메일로 받습니다.','신청을 "승인 대기"로 저장하고 감사 로그에 남깁니다.','승인 대기 목록에 표시됩니다.','접수 완료 + 결재자 연락처 → 신청자<br>결재 요청 → 결재 권한 보유자 전원'],
+ ['4. 첫 번째 승인','<br>','승인할 때 OTP를 다시 확인합니다.','결재 권한이 있는 사람 한 명이 신청 내용을 확인하고 승인합니다.','<br>'],
+ ['5. 두 번째 승인','<br>','계정을 "활성화 대기"로 만들어 일회용 활성화 코드를 발급합니다.','첫 번째와 다른 결재자가 승인합니다.','승인 통보 + 활성화 코드 → 신청자'],
+ ['6. 활성화','포털의 계정 활성화 화면에 코드를 넣고 비밀번호와 OTP를 등록합니다.','활성화가 끝나면 신청한 IP를 모든 노드의 방화벽에 허용합니다. 코드는 한 번만, 24시간 안에 쓸 수 있습니다.','<br>','활성화 완료 알림 → 신청자 · 승인자'],
+ ['7. 첫 로그인','장비 접속 화면에서 이메일과 비밀번호를 넣은 뒤 OTP와 이메일 인증번호를 함께 입력합니다.','계정 상태를 "정상"으로 바꿉니다.','관리자 목록에서 확인합니다.','<br>'],
+],1080),'신청부터 첫 로그인까지의 모든 단계가 감사 로그에 남습니다. 10분, 5번, 24시간은 가정한 값입니다.')
+body+=sec('예외 처리',table([('상황',20,L),('처리',44,L),('보내는 메일',36,L)],[
+ ['설치 직후 · 결재자가 아직 없음','설치 화면에서 최초 관리자를 손으로 등록합니다. 설치를 마치면 그 화면은 닫히고, 그 뒤의 계정은 신청과 결재로만 만듭니다.','활성화 코드 → 최초 관리자'],
+ ['거부','결재자 한 명이 거부하면 바로 끝납니다. 거부 사유를 반드시 적어야 합니다.','거부 통보 + 사유 → 신청자'],
+ ['7일 동안 미처리','신청이 만료됩니다. 신청자는 다시 신청할 수 있습니다.','만료 알림 → 신청자 · 승인자'],
+ ['이메일 인증을 안 함','승인 대기 목록에 올리지 않고 24시간 뒤 지웁니다. 관리자에게는 건수만 보입니다.','<br>'],
+ ['메일 발송 실패','3번 다시 보내고, 계속 실패하면 운영자에게 알립니다. 관리자가 직접 재발송할 수 있습니다.','<br>'],
+ ['활성화 코드 만료','계정은 "활성화 대기"로 남고, 관리자가 코드를 다시 보냅니다. 30일 동안 활성화하지 않으면 계정을 지웁니다.','새 활성화 코드 → 신청자'],
+ ['이미 계정이 있는 메일로 신청','화면에는 다른 신청과 똑같이 코드 입력 단계를 보여 주고, 실제로는 접수하지 않습니다. 메일 한 주소에 계정은 하나입니다.','이미 계정이 있다는 안내 → 그 메일 주소'],
+ ['신청 IP가 다른 계정과 겹치거나 관리 대역 밖','접수는 하되 승인 화면에 경고를 띄워 관리자가 판단하게 합니다.','<br>'],
+ ['접속 IP 변경','포털에서 변경을 신청하고 관리자 1명이 승인하면 이전 IP를 빼고 새 IP를 넣습니다.','변경 결과 → 신청자'],
+ ['방화벽 적용 실패','노드별로 다시 시도하고, 한 노드라도 실패하면 운영자에게 알립니다.','<br>'],
+ ['같은 주소로 반복 신청','한 메일 주소당 하루 3번까지만 받습니다.','<br>'],
+]),'7일, 30일, 하루 3번은 가정한 값입니다.')
+body+=sec('메일에 넣지 않는 것',cards([
+ ('비밀번호','넣지 않음','비밀번호는 신청자가 활성화 화면에서 직접 정합니다'),
+ ('링크와 승인 버튼','없음','피싱 메일과 구별되도록 링크 없이 코드만 보내고, 승인은 관리 콘솔에서만 합니다'),
+ ('내부 주소 · 키 정보','넣지 않음','메일이 밖으로 새도 접속 경로와 키 이름이 드러나지 않습니다')]))
+P.append(page('Process','계정 신청 전체 흐름','계정 신청 전체 흐름','계정은 포털에서 본인이 신청하고 결재 권한이 있는 사람 2명이 승인해야 만들어집니다. 신청, 승인, 거부, 활성화 때마다 신청자에게 메일로 알립니다.',body,1900))
+# ---- Signup
+roleopt='<select id="role" style="'+inp+'; background: #FFFFFF"><option>장비 사용자 · 허가된 장비에 접속</option><option>운영자 · 노드 상태, 백업, 봉인 해제</option><option>보안 관리자 · 접근 정책과 금고</option><option>키 관리자 · 키와 호출자 정책</option><option>감사자 · 기록 열람과 검증</option></select>'
+form=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정 신청</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">신청하면 결재 권한이 있는 사람 2명이 승인합니다. 진행 상황은 메일로 알려 드립니다.</p></div>
+{fld('nm','이름')}
+{fld('em','회사 이메일','email','name@[회사 도메인]','회사 메일 주소만 받습니다. 이 주소가 로그인 계정이 되고, 인증번호와 결과도 이 주소로 보냅니다.')}
+{fld('dept','소속 부서')}
+{fld('ip','접속 IP','text','10.20.2.31','장비 접속 화면이나 관리 콘솔에 들어올 PC의 고정 IP 1개. 승인되면 이 주소만 방화벽에서 허용됩니다.')}
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="role" style="font-size: 13px; font-weight: 500">신청 역할</label>{roleopt}<span style="font-size: 12px; color: #4B5563">역할은 하나만 신청할 수 있습니다. 관리자가 더 낮은 권한의 역할로 바꿔 승인할 수 있습니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="why" style="font-size: 13px; font-weight: 500">신청 사유</label><textarea id="why" rows="3" placeholder="담당 업무와 필요한 이유를 적어 주세요" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical"></textarea></div>
+<button type="button" onClick="{{{{ toCode }}}}" style="{pbtn}">인증번호 받기</button>
+<a href="Login.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">로그인으로 돌아가기</a>"""
+code=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">이메일 인증</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">입력한 주소로 6자리 인증번호를 보냈습니다. 10분 안에 입력해 주세요. 인증이 끝나야 신청이 접수됩니다.</p></div>
+{fld('vc','인증번호 6자리','text','000000')}
+<button type="button" onClick="{{{{ toDone }}}}" style="{pbtn}">신청 접수</button>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button>"""
+done=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">신청이 접수됐습니다</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">접수 완료 메일을 보냈습니다. 아래 결재자 중 2명이 승인하면 활성화 코드가 담긴 메일이 갑니다.</p></div>
+{apprlist()}
+<div style="padding: 16px; border-radius: 8px; background: #F4F5F7; display: flex; flex-direction: column; gap: 8px; font-size: 14px"><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">접수 번호</span>{mono('R-0031')}</div><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">상태</span>{chip('승인 대기 · 0 / 2','n')}</div><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">신청 IP</span>{mono('10.20.2.31')}</div><div style="display: flex; justify-content: space-between"><span style="color: #4B5563">만료</span><span>7일 뒤 (12-31)</span></div></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">승인이나 거부 결과도 같은 주소로 알려 드립니다. 메일이 오지 않으면 스팸함을 확인하고, 그래도 없으면 [보안 담당 연락처]로 문의해 주세요.</p>
+<a href="Login.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; color: #1D4ED8; font-size: 15px; font-weight: 500">로그인 화면으로</a>"""
+bare('Signup','계정 신청',sif('s0','true',form)+sif('s1','false',code)+sif('s2','false',done),1110,"""state = { step: 0 };
+renderVals() {
+const s = this.state.step;
+return { s0: s === 0, s1: s === 1, s2: s === 2, toCode: () => this.setState({ step: 1 }), toDone: () => this.setState({ step: 2 }) };
+}""")
+# ---- Requests (admin)
+act=sif('pending','true','<span style="display: inline-flex; gap: 8px"><button type="button" onClick="{{ approve }}" style="height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">승인</button>'+btn('거부','r')+'</span>')+sif('approved','false',chip('승인 완료 · 통보 메일 발송'))
+prog=sif('pending','true',chip('1 / 2 · jung.ciso','a'))+sif('approved','false',chip('2 / 2'))
+body=stats([('승인 대기','{{ waiting }}','이메일 인증을 마친 신청만'),('이메일 인증 대기','1','목록에 올리지 않음 · 24시간 뒤 삭제'),('활성화 대기','{{ activating }}','승인됐지만 MFA 미등록'),('메일 발송 실패','1','R-0030 · 재시도 중')])
+body+=sec('승인 대기',table([('접수 번호',9,L),('계정',10,L),('신청 역할',8,L),('소속',11,L),('신청 IP',11,L),('이메일',9,L),('접수 시각',10,L),('승인',13,L),('동작',19,Rr)],[
+ [mono('R-0031'),mono('han.dr'),'운영자','스토리지운영팀',mono('10.20.2.31'),chip('인증됨'),mono('12-24 09:20'),prog,act],
+ [mono('R-0032'),mono('yoon.audit'),'감사자','정보보호팀',mono('10.20.1.21'),chip('인증됨'),mono('12-24 10:02'),chip('0 / 2','n'),'<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('거부','r')+'</span>'],
+],1120),'신청은 결재 권한이 있는 사람 전원에게 가고, 그중 서로 다른 2명이 승인해야 합니다. 지금 결재 권한 보유자는 3명입니다. 관리자는 신청한 역할 그대로 또는 더 낮은 권한의 역할로만 승인할 수 있습니다. 거부할 때는 사유를 적어야 하며, 그 사유가 신청자에게 메일로 갑니다.')
+det=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in [('신청자','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('신청 IP',mono('10.20.2.31')),('신청 역할','운영자'),('신청 사유','DR 센터 노드 운영 담당 배정'),('접수','12-24 09:20 · 만료 12-31')])
+chk=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('이메일 인증',chip('인증됨')),('회사 메일 주소',chip('일치')),('같은 메일의 기존 계정',chip('없음')),('신청 IP가 관리 대역 안',chip('일치')),('같은 IP를 쓰는 다른 계정',chip('없음')),('인사 정보 대조',chip('[연동 여부 미정]','n')),('1차 승인',chip('jung.ciso · 09:48'))])
+body+=sec('신청 상세 · R-0031',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px"><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">신청 내용</div>{det}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">확인 항목</div>{chk}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 10px"><div style="font-size: 16px; font-weight: 700">거부할 때</div><label for="rej" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="rej" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></textarea><div>{btn("사유를 적고 거부","r")}</div></div></div>')
+body+=sec('최근 처리',table([('접수 번호',9,L),('계정',11,L),('역할',10,L),('결과',11,L),('처리한 사람',17,L),('처리 시각',12,L),('통보 메일',14,L),('동작',16,Rr)],[
+ [mono('R-0030'),mono('nam.ops'),'운영자',chip('승인'),mono('jung.ciso')+' · '+mono('park.sec'),mono('12-23 16:38'),chip('발송 실패','r'),btn('메일 재발송')],
+ [mono('R-0029'),mono('moon.ext'),'키 관리자',chip('거부','r'),mono('jung.ciso'),mono('12-22 11:05'),chip('발송됨'),'<br>'],
+ [mono('R-0027'),mono('choi.new'),'운영자',chip('승인'),mono('jung.ciso')+' · '+mono('park.sec'),mono('12-20 10:12'),chip('발송됨'),btn('활성화 코드 재발송')],
+ [mono('R-0025'),mono('kang.dev'),'운영자',chip('만료','n'),'7일 미처리',mono('12-19 00:00'),chip('발송됨'),'<br>'],
+],1120),'승인된 계정은 신청자가 활성화 코드로 비밀번호와 MFA를 등록하기 전까지 "활성화 대기"로 남아 로그인할 수 없고, 그때까지 신청 IP도 방화벽에 허용하지 않습니다. 계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다.')
+script3="""state = { ok: false };
+renderVals() {
+const d = this.state.ok;
+return { pending: !d, approved: d, waiting: d ? '1' : '2', activating: d ? '3' : '2', approve: () => this.setState({ ok: true }) };
+}"""
+P.append(page('Requests','계정 신청 승인','계정 신청','본인이 올린 계정 신청을 확인하고 승인하거나 거부합니다. 결과는 신청자에게 메일로 알립니다.',body,1440,script3))
+# ---- Mails
+def mail(tag,to,subj,lines,extra=''):
+    b=''.join(f'<p style="margin: 0; font-size: 14px; line-height: 1.7; color: #374151">{l}</p>' for l in lines)
+    return f'<article style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; display: flex; flex-direction: column"><div style="padding: 16px 20px; border-bottom: 1px solid #EEF0F4; display: flex; flex-direction: column; gap: 6px"><div>{chip(tag,"i")}</div><div style="font-size: 13px; color: #4B5563">받는 사람 · {to}</div><div style="font-size: 16px; font-weight: 700; line-height: 1.5">{subj}</div></div><div style="padding: 20px; display: flex; flex-direction: column; gap: 10px">{b}{extra}</div></article>'
+lk='<div><span style="display: inline-flex; align-items: center; height: 44px; padding: 0 18px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 14px; font-weight: 500">계정 활성화하기</span></div>'
+mails=mail('1 · 접수 완료','신청자','[the DVC Gate KMS] 계정 신청이 접수됐습니다 (R-0031)',['한○○ 님의 계정 신청을 접수했습니다.','계정: han.dr@[회사 도메인] · 신청 역할: 운영자 · 접수: 12-24 09:20','아래 결재자 중 2명이 승인하면 결과를 이 주소로 알려 드립니다. 7일 안에 처리되지 않으면 신청은 만료됩니다.','본인이 신청하지 않았다면 [보안 담당 연락처]로 바로 알려 주세요.'],apprlist())
+mails+=mail('2 · 결재 요청','결재 권한 보유자 전원','[the DVC Gate KMS] 새 계정 신청이 승인을 기다립니다 (R-0031)',['신청자: 한○○ · 스토리지운영팀','신청 역할: 운영자','신청 사유: DR 센터 노드 운영 담당 배정','콘솔에 로그인해 "계정 신청" 화면에서 처리해 주세요. 이 메일에서는 승인할 수 없습니다.'])
+mails+=mail('3 · 승인 통보','신청자','[the DVC Gate KMS] 계정 신청이 승인됐습니다 (R-0031)',['han.dr 계정이 승인됐습니다.','부여된 역할: 운영자 · 승인: jung.ciso, kim.storage · 12-24 10:31','포털의 "계정 활성화" 화면에서 아래 코드를 입력하세요. 비밀번호를 정하고 OTP를 등록하면, 신청한 PC에서 로그인할 수 있습니다.'],'<div style="padding: 12px 16px; border-radius: 8px; background: #F4F5F7; font-size: 14px">활성화 코드 · '+mono('[일회용 활성화 코드]')+'</div><p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">코드는 한 번만, 24시간 안에 쓸 수 있습니다. 메일에는 링크와 비밀번호를 넣지 않습니다.</p>')
+mails+=mail('4 · 거부 통보','신청자','[the DVC Gate KMS] 계정 신청이 승인되지 않았습니다 (R-0029)',['moon.ext 계정 신청이 승인되지 않았습니다.','사유: 외부 협력사 인력에게는 키 관리자 역할을 줄 수 없습니다.','처리: jung.ciso · 12-22 11:05','역할을 바꿔 다시 신청할 수 있습니다. 문의는 [보안 담당 연락처]로 해 주세요.'])
+mails+=mail('5 · 로그인 인증번호','로그인하는 계정','[the DVC Gate KMS] 로그인 인증번호',['로그인에 쓸 인증번호입니다.'],'<div style="padding: 12px 16px; border-radius: 8px; background: #F4F5F7; font-size: 14px">인증번호 · '+mono('[6자리]')+' · 5분 동안 유효</div><p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">본인이 로그인하지 않았다면 비밀번호가 노출된 것입니다. 바로 [보안 담당 연락처]로 알려 주세요.</p>')
+m0=mail('0 · 신청 인증번호','신청자','[the DVC Gate KMS] 계정 신청 인증번호',['계정 신청을 계속하려면 포털에 아래 인증번호를 입력하세요.'],'<div style="padding: 12px 16px; border-radius: 8px; background: #F4F5F7; font-size: 14px">인증번호 · '+mono('[6자리]')+' · 10분 동안 유효</div><p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">본인이 신청하지 않았다면 이 메일은 무시하세요. 인증하지 않으면 신청은 접수되지 않습니다.</p>')
+body=f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px">{m0}{mails}</div>'
+body+=sec('발송 방식',cards([
+ ('보내는 주소','[발신 주소]','회사 메일 서버를 거쳐 발송 · 관리망에서 발송 가능 확인됨'),
+ ('실패하면','3번 재시도 뒤 알림','운영자에게 알리고, 계정 신청 화면에서 재발송 가능'),
+ ('발송 기록','감사 로그에 남김','누구에게 어떤 종류를 언제 보냈는지 · 본문은 남기지 않음')]),'이 밖에 만료 알림, 활성화 완료 알림, 새 활성화 코드, 접속 IP 변경 결과 메일이 있습니다. 메일에는 IP와 내부 주소를 싣지 않습니다. 접수 완료 메일에는 요청에 따라 결재자의 이름, 이메일, 전화번호를 싣고, 장비 접속 요청과 접속 IP 변경 요청에도 같은 형식을 씁니다.')
+P.append(page('Mails','통보 메일','통보 메일','계정 신청의 단계와 로그인 때 보내는 메일입니다. 신청자는 메일만 보고도 지금 어느 단계인지 알 수 있습니다.',body,1640))
+# ---- Activate
+qr='<div role="img" aria-label="OTP 등록용 QR 코드 자리" style="width: 148px; height: 148px; border: 1px dashed #9CA3AF; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 13px; color: #4B5563; background: #F9FAFB">QR 코드</div>'
+bare('Activate','계정 활성화',f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정 활성화</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">승인 통보 메일로 받은 코드를 넣고, 비밀번호를 정한 뒤 OTP를 등록합니다. 끝나면 신청한 IP에서 장비 접속 화면(9443)이 열립니다.</p></div>
+{fld('ac','활성화 코드','text','승인 통보 메일의 코드')}
+{fld('np','새 비밀번호','password','','12자 이상 · 영문, 숫자, 기호 포함')}
+{fld('np2','새 비밀번호 확인','password')}
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center">{qr}<div style="flex: 1 1 200px; font-size: 13px; line-height: 1.7; color: #4B5563">인증 앱으로 QR 코드를 읽은 뒤, 앱에 표시된 6자리를 아래에 입력하세요. 보안 키(FIDO2)는 로그인한 뒤 내 설정에서 추가할 수 있습니다.</div></div>
+{fld('oc','OTP 6자리','text','000000')}
+<a href="Login.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">활성화하고 로그인하기</a>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">코드는 한 번 쓰면 무효가 되고 5번 틀리면 폐기됩니다. 24시간이 지났거나 폐기됐다면 관리자에게 새 코드를 요청하세요. 활성화가 끝나면 메일을 받을 수 없을 때 쓰는 복구 코드 6개를 한 번만 보여 줍니다.</p>""",1040)
+
+# ---- Network
+body=stats([('허용된 접속 IP','4','계정마다 1개 · 그 밖은 모두 차단'),('적용 대기','2','승인 대기 1 · 활성화 대기 1'),('방화벽 동기화','3 / 3 노드','마지막 적용 12-24 09:13'),('차단된 접속 시도','7','오늘 · 포트 9443과 9444')])
+body+=sec('접속 창구 분리',table([('창구',12,L),('포트',8,L),('닿을 수 있는 곳',20,L),('하는 일',36,L),('인증',24,L)],[
+ ['포털',mono('8443'),'사내망 전체','계정 신청, 이메일 인증, 계정 활성화, 내 보안 설정, 접속 IP 변경 신청. 장비와 키 정보는 보이지 않습니다.','신청은 이메일 인증번호 · 내 설정은 로그인'],
+ ['장비 접속',mono('9443'),'승인된 사용자 IP만','접속 대상 목록, SSH와 웹 세션, 접속과 명령 승인 요청, 내 세션 기록','이메일 + 비밀번호, 그리고 OTP + 이메일 인증번호'],
+ ['관리 콘솔',mono('9444'),'관리 역할이 있는 계정의 IP만','접근 정책, 금고, 사용자, 모니터링, 보안 점검, 키, 노드, 감사 로그','장비 접속과 같은 로그인 + 관리 역할'],
+ ['키 API',mono('8200'),'게이트 노드만','금고 비밀번호를 감싸고 푸는 요청','노드 인증서 (상호 인증)'],
+ ['클러스터',mono('8201'),'키 노드끼리만','복제와 리더 선출','노드 인증서'],
+ ['복구 전송',mono('8300'),'키 노드 → 복구 저장 서버','복구용 데이터 실시간 전송','노드 인증서'],
+ ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검으로 확인합니다.','금고의 장비 계정'],
+ ['설치 화면','로컬','서버 자신에서만','최초 관리자 등록. 설치를 마치면 닫히고 다시 열 수 없습니다.','설치 토큰'],
+ ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구 · 2명 입회','[비상 절차 미정]'],
+],1080),'포털, 게이트 노드(장비 접속과 관리 콘솔), 키 노드는 서로 다른 서버에서 돌립니다. 사내망 전체에 열린 포털이나 사용자가 드나드는 게이트 노드가 뚫려도 키 서버에는 닿지 않게 하기 위해서입니다. 포트 번호와 서버 구성은 가정한 값입니다.')
+body+=sec('접속 허용 목록 · 포트 9443과 9444',table([('계정',13,L),('허용 IP',13,L),('열리는 창구',20,L),('상태',17,L),('적용 노드',10,L),('바뀐 시각',13,L),('동작',14,Rr)],[
+ [mono('jung.ciso'),mono('10.20.1.11'),'관리 콘솔',chip('적용됨'),'3 / 3',mono('03-01 10:00'),btn('제거','r')],
+ [mono('park.sec'),mono('10.20.1.30'),'장비 접속 · 관리 콘솔',chip('적용됨'),'3 / 3',mono('03-01 10:00'),btn('제거','r')],
+ [mono('kim.storage'),mono('10.20.1.15'),'장비 접속 · 관리 콘솔',chip('적용됨'),'3 / 3',mono('09-01 14:20'),btn('제거','r')],
+ [mono('oh.san'),mono('10.20.1.22'),'장비 접속',chip('적용됨'),'3 / 3',mono('11-03 09:40'),btn('제거','r')],
+ [mono('lee.san'),mono('10.20.3.40'),'관리 콘솔',chip('제거됨 · 부서 이동','n'),'0 / 3',mono('12-19 17:30'),'<br>'],
+ [mono('choi.new'),mono('10.20.1.18'),'관리 콘솔',chip('활성화 대기','n'),'0 / 3',mono('12-20 10:12'),'<br>'],
+ [mono('han.dr'),mono('10.20.2.31'),'관리 콘솔',chip('승인 대기','a'),'0 / 3',mono('12-24 09:20'),'<br>'],
+],1000),'목록에 없는 주소는 두 포트에 연결조차 되지 않습니다. 장비 접속은 신청한 IP에만, 관리 콘솔은 관리 역할이 있는 계정의 IP에만 엽니다. 신청한 IP는 승인과 활성화가 모두 끝나야 허용되고, 계정을 잠그거나 지우면 바로 빠집니다. IP는 예시입니다.')
+body+=sec('방화벽 규칙',cards([
+ ('기본 정책','모두 차단','각 게이트 노드의 로컬 방화벽(nftables)에서 9443과 9444는 허용 목록의 주소만 통과'),
+ ('IP 형식','고정 IP 1개','대역은 받지 않음 · 계정당 1개는 가정한 값'),
+ ('변경','포털 신청 → 결재','결재자 1명이 승인하면 이전 IP를 빼고 새 IP를 넣음'),
+ ('규칙 관리','시스템이 생성','서버에서 손으로 고친 규칙은 다음 동기화 때 되돌리고 알림'),
+ ('접근 정책과의 관계','두 번 확인','방화벽을 지난 뒤에도 접근 정책의 허용 IP와 시간대를 장비마다 다시 확인')],220))
+body+=sec('주의할 점',cards([
+ ('IP는 본인 확인이 아님','로그인 인증은 그대로','같은 주소를 다른 사람이 쓸 수 있으므로 방화벽은 문을 하나 더하는 것일 뿐입니다'),
+ ('유동 IP · 공용 주소','신청 불가','주소가 바뀌는 PC나 여러 사람이 함께 나가는 주소는 허용하지 않습니다'),
+ ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 서버실에서 2명 입회로 되돌립니다')]))
+P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,1950))
+# ---- Recovery
+body=stats([('복구 저장 서버','연결됨','kms-rec-01 · [다른 전산실 위치]'),('전송 지연','0.4초','변경이 생기는 즉시 전송'),('마지막 전체 스냅샷','12-24 02:00','하루 1회 · 이후는 변경 기록'),('마지막 복구 훈련','[훈련 일자]','분기 1회 권장')])
+body+=sec('실시간으로 보내는 데이터',table([('데이터',20,L),('내용',38,L),('전송',22,L),('상태',20,L)],[
+ ['키 저장소','루트 키로 감싼 용도별 키와 모든 버전','완료 확인 뒤 처리 (동기)',chip('정상')],
+ ['정책 · 호출자','호출자 목록, 쓸 수 있는 키, 속도 제한, 승인 묶기 설정','즉시',chip('정상')],
+ ['계정 · 역할 · 방화벽','관리자 계정, 역할, 비밀번호 해시, 허용 IP 목록, 신청과 승인 기록','즉시',chip('정상')],
+ ['금고 · 접근 정책','암호화된 장비 계정 비밀번호, 접근 정책, 명령어 통제 규칙, 장비 ACL 기준','즉시',chip('정상')],
+ ['세션 녹화','SSH 기록과 웹 세션 영상 · 용량이 커서 따로 보냄','세션이 끝난 뒤 · [저장 위치 미정]',chip('정상')],
+ ['CA · 폐기 목록','감싼 상태의 중간 CA 키, 발급 기록, 인증서 폐기 목록','즉시',chip('정상')],
+ ['감사 로그','해시 체인으로 묶인 모든 요청 기록과 설정 변경 이력','즉시',chip('정상')],
+ ['설치 정보','노드 설정, 버전, 설치에 필요한 파일 목록','바뀔 때',chip('정상')],
+],1000),'키를 만들거나 회전하는 작업은 복구 저장 서버가 받았다고 확인해야 완료됩니다. 새 키 버전이 저장되기 전에 서버가 죽으면 그 키로 감싼 데이터를 영영 풀 수 없기 때문입니다. 나머지는 요청을 먼저 처리하고 바로 뒤따라 보냅니다.')
+body+=sec('보내지 않는 것 · 안전 장치',cards([
+ ('루트 키 · 키 조각','보내지 않음','복구 저장 서버는 암호문만 갖고 있어 혼자서는 아무것도 풀 수 없습니다'),
+ ('지우기 · 고치기','불가','추가만 되는 저장소라 KMS가 장악돼도 지난 기록을 지울 수 없습니다 · [보존 기간]'),
+ ('연결이 끊기면','쌓아 두고 다시 전송','풀기 요청은 계속 처리하고 30초가 넘으면 알림 · 키 생성과 회전은 멈춤'),
+ ('전송 구간','노드 인증서 · 포트 8300','KMS에서 저장 서버 쪽으로만 연결하고 반대 방향은 막습니다')]),'30초는 가정한 값입니다.')
+body+=sec('서버가 죽었을 때',table([('상황',18,L),('복구 방법',44,L),('복구 저장 서버',14,L),('잃는 데이터',24,L)],[
+ ['노드 1대 고장','새 서버에 설치해 클러스터에 넣으면 남은 노드에서 자동으로 복제됩니다.','쓰지 않음','없음'],
+ ['주 리전 3대 모두 고장','대기 복제본(kms-us-01)을 승격합니다. 상태 화면의 승격 절차를 따릅니다.','쓰지 않음','키는 없음 · 그 밖은 복제 지연만큼'],
+ ['모든 KMS 서버 손실','새 서버에 설치한 뒤 복구 저장 서버에서 복원합니다. 아래 절차를 따릅니다.','사용','키는 없음 · 그 밖은 전송 지연만큼'],
+ ['복구 저장 서버 고장','KMS는 계속 동작합니다. 새 저장 서버를 세우고 전체 스냅샷부터 다시 보냅니다.','다시 구축','없음'],
+],1000))
+steps=''.join(f'<li style="font-size: 14px; line-height: 1.7; color: #374151">{t}</li>' for t in ['새 서버에 KMS를 설치합니다. 설치 정보와 노드 설정은 복구 저장 서버에서 내려받습니다.','최신 전체 스냅샷과 그 뒤의 변경 기록을 받아 해시 체인을 검증합니다.','키 조각 보유자 3명이 조각을 제출해 봉인을 해제합니다. 조각이 없으면 복원한 데이터는 열리지 않습니다.','노드 인증서를 다시 발급하고, 방화벽 허용 목록과 호출자 정책을 다시 적용합니다.','게이트웨이가 새 KMS로 풀기 요청을 보낼 수 있는지 확인한 뒤 서비스를 엽니다.'])
+body+=sec('복구 저장 서버에서 복원하는 절차',f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 12px"><ol style="margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px">{steps}</ol><div>{btn("복구 훈련 요청")}</div></div>','훈련으로 확인하지 않은 백업은 믿을 수 없습니다. [복구 목표 시간]은 훈련 결과로 정합니다. 대기 복제본은 바로 승격할 수 있는 KMS이고, 복구 저장 서버는 저장만 하는 서버입니다.')
+P.append(page('Recovery','실시간 복구 저장','실시간 복구 저장','서버가 죽어도 새 서버에 설치해 되살릴 수 있도록, 복원에 필요한 데이터를 변경 즉시 다른 서버에 저장합니다.',body,1850))
+# ---- AclCheck
+body=stats([('점검 대상 장비','5','스토리지 2 · SAN 어레이 1 · FC 스위치 2'),('마지막 점검','12-24 09:30','30분마다 · 다음 10:00'),('지정 외 항목','3','장비 2대'),('알람 메일','2건 발송','12-24 02:00 · 09:30')])
+body+=sec('지정한 기준',table([('장비 그룹',16,L),('관리 접속을 허용하는 출발지',30,L),('허용하는 방식',22,L),('근거',32,L)],[
+ ['Isilon 운영 · DR','게이트 노드 3대 (gate-kr-01 ~ 03)','SSH, HTTPS 8080','접근 정책 "운영 스토리지 점검", "DR 장비 접근"'],
+ ['SAN 어레이','게이트 노드 3대','SSH','접근 정책 "SAN 변경 작업"'],
+ ['FC 스위치','게이트 노드 3대','SSH','접근 정책 "SAN 변경 작업"'],
+ ['공통 예외','[모니터링 서버 주소]','SNMP 읽기 전용','예외 등록 · 결재자 2명 승인'],
+],1000),'사용자 PC의 주소는 장비 ACL에 넣지 않습니다. 사용자는 게이트 노드를 거쳐서만 장비에 닿아야 하므로, 장비에는 게이트 노드와 등록한 예외만 남아야 합니다. 기준은 접근 정책과 예외 목록에서 자동으로 만들어집니다.')
+body+=sec('점검 결과',table([('장비',16,L),('종류',14,L),('수집 방식',20,L),('수집 시각',14,L),('결과',18,L),('지정 외',8,L),('동작',10,Rr)],[
+ [mono('isilon-prod-01'),'Isilon (OneFS)','읽기 전용 계정 · SSH',mono('12-24 09:30'),chip('기준과 일치'),'0','<br>'],
+ [mono('isilon-dr-01'),'Isilon (OneFS)','읽기 전용 계정 · SSH',mono('12-24 09:30'),chip('기준과 일치'),'0','<br>'],
+ [mono('san-array-01'),'SAN 스토리지','읽기 전용 계정 · SSH',mono('12-24 09:30'),chip('지정 외 항목','r'),'1',btn('보기')],
+ [mono('san-sw-core-a'),'FC 스위치','읽기 전용 계정 · SSH',mono('12-24 09:30'),chip('지정 외 항목','r'),'2',btn('보기')],
+ [mono('san-sw-core-b'),'FC 스위치','읽기 전용 계정 · SSH',mono('12-24 09:30'),chip('수집 실패 · 로그인 불가','a'),'알 수 없음',btn('재시도')],
+],1000),'수집에 실패한 장비는 "일치"로 치지 않고 따로 알립니다. san-sw-core-b는 금고의 비밀번호 변경 실패와 같은 원인으로 보입니다.')
+body+=sec('지정 외 항목',table([('장비',13,L),('장비에서 발견된 설정',25,L),('지정한 기준',17,L),('종류',11,L),('처음 발견',10,L),('알람 메일',8,L),('동작',16,Rr)],[
+ [mono('san-sw-core-a'),'관리 접속 허용 주소에 '+mono('10.20.3.0/24')+' 추가됨','게이트 노드 3대만','허용 IP 추가',mono('12-24 09:30'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('예외 등록')+'</span>'],
+ [mono('san-sw-core-a'),'telnet 접속이 켜져 있음','SSH만','접근 방식 추가',mono('12-24 09:30'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('예외 등록')+'</span>'],
+ [mono('san-array-01'),'허용 호스트에 벤더 주소 '+mono('10.30.9.5')+' 가 남아 있음','작업이 끝나면 삭제','만료된 허용',mono('12-24 02:00'),chip('발송됨'),'<span style="display: inline-flex; gap: 8px">'+btn('조사')+btn('예외 등록')+'</span>'],
+],1120),'san-sw-core-a의 추가된 대역은 모니터링 화면의 우회 접속 경보(출발지 10.20.3.77)와 같은 대역입니다. 이 시스템은 장비 설정을 스스로 고치지 않고 알리기만 합니다. 고치는 일은 승인된 세션에서 사람이 하고, 다음 점검에서 사라졌는지 확인합니다. 예외 등록은 결재자 2명의 승인이 필요합니다.')
+am=mail('보안 점검 알람','보안 관리자 · 감사자','[the DVC Gate KMS] 장비 ACL에서 지정하지 않은 설정이 발견됐습니다',['점검 시각: 12-24 09:30','san-sw-core-a · 지정 외 항목 2건 (허용 IP 추가 1, 접근 방식 추가 1)','san-array-01 · 지정 외 항목 1건 (만료된 허용 1)','관리 콘솔의 "보안 점검" 화면에서 내용을 확인하고 조사하거나 예외로 등록해 주세요.'],'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">발견된 IP와 설정 값은 메일에 싣지 않고 콘솔에서만 보여 줍니다.</p>')
+body+=sec('알람 메일',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px">{am}'+cards([
+ ('보내는 때','처음 발견한 즉시','해결되거나 예외로 등록될 때까지 하루 1번 다시 보냄'),
+ ('받는 사람','보안 관리자 · 감사자','받는 사람은 알림 규칙에서 바꿀 수 있고 SIEM에도 함께 보냄'),
+ ('수집 실패','따로 알림','점검을 못 한 장비도 메일로 알려 빈틈을 숨기지 않음')],200)+'</div>')
+body+=sec('점검 방식',cards([
+ ('주기','30분마다 + 지금 점검','세션이 끝난 직후에도 그 장비를 한 번 더 점검 · 30분은 가정한 값'),
+ ('수집 계정','금고의 읽기 전용 계정','설정을 바꿀 수 없는 계정으로 목록만 읽음'),
+ ('비교하는 것','허용 IP · 관리 서비스 · 로컬 계정','로컬 계정은 금고의 미관리 계정 탐지와 같은 수집 결과를 사용'),
+ ('장비별 명령','[장비와 OS 버전별 확정 필요]','Isilon, SAN 어레이, FC 스위치마다 ACL을 읽는 명령이 다름')],220))
+P.append(page('AclCheck','보안 점검 · 장비 ACL','보안 점검 · 장비 ACL','스토리지와 SAN 스위치의 접근 허용 설정을 주기적으로 읽어 와, 여기서 지정한 IP와 접근 정책 밖의 설정이 있으면 메일로 알립니다.',body,2060))
+# ======== screens taken over from the gateway mockup
+GW=os.path.join(os.path.dirname(os.path.abspath(__file__)),'gw')
+def gsrc(f,edits=()):
+    t=open(os.path.join(GW,f+'.dc.html'),encoding='utf-8').read()
+    for a,b in [('Storage Gate','the DVC Gate KMS'),('href="Main.dc.html"','href="Targets.dc.html"'),('href="Audit.dc.html"','href="Sessions.dc.html"'),('href="Approvals.dc.html"','href="AccessApprovals.dc.html"'),('href="MfaAdmin.dc.html"','href="Admins.dc.html"'),('lee.san','oh.san')]:
+        t=t.replace(a,b)
+    for a,b in edits:
+        assert t.count(a)==1,(f,a[:50],t.count(a)); t=t.replace(a,b)
+    return t
+def gput(src,name,title,edits=(),h=None,add=''):
+    t=gsrc(src,edits)
+    h0=int(re.search(r'"height":(\d+)',t).group(1))
+    if add:
+        i=t.rindex('</div>\n</x-dc>'); t=t[:i]+add+'\n'+t[i:]
+    if h: t=t.replace(f'"height":{h0}',f'"height":{h}')
+    open(os.path.join(R,name+'.dc.html'),'w').write(t); P.append((name,title,h or h0))
+def gpage(src,name,title,h,edits=()):
+    t=gsrc(src,edits)
+    a=t.index('</helmet>\n')+len('</helmet>\n'); b=t.rindex('</div>\n</x-dc>')
+    inner=t[a:b]
+    h1=re.search(r'<h1[^>]*>(.*?)</h1>',inner).group(1); lead=re.search(r'<p[^>]*>(.*?)</p>',inner).group(1)
+    i=inner.index('</p>\n</div>\n')+len('</p>\n</div>\n')
+    P.append(page(name,title,h1,lead,inner[i:],h))
+navl='<a href="{}" style="display: block; padding: 12px; border-radius: 8px; color: #D1D5DB; font-size: 15px">{}</a>\n'
+gput('Main','Targets','접속 대상 목록',[
+ (navl.format('Monitor.dc.html','실시간 모니터링'),navl.format('Monitor.dc.html','관리 콘솔 · 9444')),
+ (navl.format('Policy.dc.html','접근 정책 · 명령어 통제'),''),
+ (navl.format('Vault.dc.html','계정 · 비밀번호 금고'),''),
+ (navl.format('Admins.dc.html','사용자 · MFA 관리'),''),
+ ('">내 보안 설정</a>','">내 보안 설정 · 포털</a>'),
+ ('<div>운영자 · MFA 인증됨</div>','<div>장비 사용자 · OTP와 이메일 인증됨</div>'),
+ ('padding: 0 12px 20px">the DVC Gate KMS</div>','padding: 0 12px 4px">the DVC Gate KMS</div>\n<div style="font-size: 13px; color: #D1D5DB; padding: 0 12px 16px">장비 접속 · 포트 9443</div>')])
+gput('StepUp','StepUp','접속 전 OTP 재인증')
+gput('Terminal','Terminal','웹 터미널 세션 (SSH)')
+gput('WebSession','WebSession','웹 콘솔 세션 (HTTPS)')
+ab='<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('반려','r')+'</span>'
+body=sec('내가 승인할 요청',table([('번호',8,L),('요청자',12,L),('대상',16,L),('요청 내용 · 사유',30,L),('승인 현황',14,L),('동작',20,Rr)],[
+ [mono('#217'),mono('oh.san'),mono('san-sw-core-a'),'SSH 접속 2시간 · 조닝 변경 CHG-1191',chip('1 / 2 · park.sec','a'),ab],
+ [mono('#219'),mono('oh.san'),mono('isilon-prod-01')+' WebUI','스냅샷 삭제 요청 · 용량 점검 CHG-1188',chip('0 / 2','n'),ab],
+],1000),'요청은 결재 권한이 있는 사람 전원에게 가고, 요청자 본인은 자기 요청을 승인할 수 없습니다. 승인할 때 OTP로 다시 인증합니다.')
+body+=sec('내가 올린 요청',table([('번호',8,L),('대상',16,L),('요청 내용 · 사유',32,L),('접수 메일',12,L),('승인 현황',14,L),('만료',18,L)],[
+ [mono('#218'),mono('isilon-prod-01'),'스냅샷 일괄 삭제 명령 실행 · 사유 미입력',chip('발송됨'),chip('0 / 2','n'),'24시간 뒤 자동 취소'],
+],1000)+table([('결재자',14,L),('역할',24,L),('이메일',26,L),('전화번호',18,L),('#218 처리',18,L)],[
+ ['정○○','감사자',mono('jung.ciso@[회사 도메인]'),'[전화번호]',chip('대기','n')],
+ ['박○○','보안 관리자 · 키 관리자',mono('park.sec@[회사 도메인]'),'[전화번호]',chip('대기','n')],
+],1000),'요청하면 접수 완료 메일이 오고, 그 메일과 이 화면에 결재자의 이름, 이메일, 전화번호가 나옵니다. 결재 권한 보유자 3명 중 요청자 본인은 빠집니다. 사유를 적지 않은 요청은 결재자가 반려할 수 있습니다.')
+body+=sec('처리된 요청',table([('번호',8,L),('요청자',12,L),('대상',16,L),('요청 내용 · 사유',30,L),('승인자',18,L),('결과',16,L)],[
+ [mono('#216'),mono('oh.san'),mono('san-array-01'),'SSH 접속 1시간 · LUN 증설 CHG-1190',mono('park.sec'),chip('승인 · 만료됨','n')],
+ [mono('#215'),mono('kim.storage'),mono('isilon-dr-01'),'SSH 접속 · 사유 미입력',mono('park.sec'),chip('반려','r')],
+ [mono('#214'),mono('kim.storage'),mono('isilon-prod-01'),'녹화 파일 내려받기 · 감사 대응',mono('park.sec')+' · '+mono('jung.ciso'),chip('승인 · 완료')],
+],1000),'승인된 접근은 정해진 시간이 지나면 자동으로 회수됩니다.')
+zpage('AccessApprovals','접속 · 명령 승인 요청','접속 · 명령 승인 요청','민감한 장비 접속과 파괴적인 명령은 결재 권한이 있는 사람의 승인을 받아야 실행됩니다.',body,1170)
+gput('Audit','Sessions','세션 기록 · 접속 감사 로그',[
+ ('비밀번호 불일치 5회 · 계정 잠금 · 알림 발송','포털 · 비상 계정은 원격 로그인 불가 · 5회 시도 · 알림 발송'),
+ ('>TOTP<','>OTP + 이메일 인증번호<')])
+ipsec=sec('접속 IP',cards([
+ ('허용된 내 접속 IP','10.20.1.15','방화벽 적용됨 · 3 / 3 노드 · 장비 접속과 관리 콘솔'),
+ ('변경하려면','신청 → 결재자 1명 승인','승인되면 이전 IP를 빼고 새 IP를 넣습니다 · 접수 메일에 결재자 연락처 표시'),
+ ('로그인 방식','OTP + 이메일 인증번호','둘 다 맞아야 로그인됩니다')])+'<div>'+btn('접속 IP 변경 신청')+'</div>')
+gput('MfaSettings','MfaSettings','내 보안 설정',h=1140,add=ipsec)
+gput('MfaEnroll','MfaEnroll','OTP 재등록',[('최초 로그인 · 필수','OTP 재등록 · 포털')])
+gpage('Monitor','Monitor','실시간 모니터링',1040,[('admin 계정 5회 실패 후 잠금','포털 · 비상 계정 admin 로그인 5회 시도')])
+gpage('Policy','Policy','접근 정책 · 명령어 통제',1080)
+gpage('Vault','Vault','계정 · 비밀번호 금고',1080)
+# ---- Setup (install time)
+adm=table([('이름',10,L),('회사 이메일',27,L),('전화번호',13,L),('역할',24,L),('결재 권한',10,L),('접속 IP',16,L)],[
+ ['정○○',mono('jung.ciso@[회사 도메인]'),'[전화번호]','감사자',chip('있음'),mono('10.20.1.11')],
+ ['박○○',mono('park.sec@[회사 도메인]'),'[전화번호]','보안 관리자 · 키 관리자',chip('있음'),mono('10.20.1.30')],
+ ['김○○',mono('kim.storage@[회사 도메인]'),'[전화번호]','장비 사용자 · 운영자',chip('있음'),mono('10.20.1.15')],
+],760)
+ck=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; align-items: center; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('설치 토큰',chip('확인됨 · 30분 뒤 만료')),('결재 권한 보유자 2명 이상',chip('3명')),('감사자 1명 이상',chip('1명')),('메일 발송 시험',chip('성공'))])
+bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">최초 관리자 등록</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">설치 직후에는 결재할 사람이 없으므로, 처음 한 번만 관리자를 손으로 등록합니다. 설치를 마치면 그 뒤의 계정은 포털 신청과 결재로만 만들어집니다.</p></div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px">
+{fld('sn','이름')}
+{fld('se','회사 이메일','email','name@[회사 도메인]')}
+{fld('sp','전화번호','tel','','결재자 연락처로 접수 메일에 표시됩니다')}
+{fld('si','접속 IP','text','10.20.1.11','방화벽에서 허용할 고정 IP 1개')}
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="role" style="font-size: 13px; font-weight: 500">역할</label>{roleopt}</div>
+<label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; align-self: end"><input type="checkbox" checked style="width: 20px; height: 20px"> 결재 권한 주기</label>
+</div>
+<div>{btn('관리자 추가')}</div>
+<section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">등록한 관리자</h2>{adm}</section>
+<section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><h2 style="margin: 0; font-size: 16px; font-weight: 700">설치를 마치기 전 확인</h2>{ck}</section>
+<button type="button" style="{pbtn}">등록을 마치고 설치 화면 닫기</button>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">이 화면은 서버 자신에서만 열리고, 서버 콘솔에 한 번 출력되는 설치 토큰이 있어야 합니다. 설치를 마치면 다시 열 수 없습니다. 최초 관리자도 메일로 받은 활성화 코드로 비밀번호와 OTP를 직접 등록해야 로그인할 수 있고, 누가 등록됐는지는 감사 로그의 첫 기록으로 남습니다. 30분과 최소 인원은 가정한 값입니다.</p>""",1280,maxw=920,zone='설치 · 서버 로컬 전용')
+# ======== canvas
+W={'StepUp':480,'MfaEnroll':480}
+ROWS=[('설치 · 처음 한 번만',['Setup']),
+ ('포털 · 포트 8443 · 사내망 전체',['Signup','Activate','MfaSettings','MfaEnroll']),
+ ('장비 접속 · 포트 9443 · 승인된 IP만',['Login','Targets','StepUp','Terminal','WebSession','AccessApprovals','Sessions']),
+ ('관리 콘솔 · 포트 9444 · 접속 통제',['Monitor','Policy','Vault','AclCheck','Admins','Requests','Network']),
+ ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
+ ('관리 콘솔 · 시스템',['Health','Recovery','Audit']),
+ ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
+PD={n:(t,h) for n,t,h in P}
+boards={}; notes={}; order=[]; y=0
+for i,(lab,names) in enumerate(ROWS):
+    notes[f't{i+1}']={'x':0,'y':y,'text':lab,'kind':'title1','maxW':5000}
+    y+=300; x=0; mh=0
+    for n in names:
+        t,h=PD[n]; w=W.get(n,1280)
+        b={'x':x,'y':y,'w':w,'h':h,'title':t}
+        if w==1280: b['expand']='fill'
+        b['is_interactive']=True
+        boards[n+'.dc.html']=b; order.append(n+'.dc.html'); x+=w+80; mh=max(mh,h)
+    y+=mh+220
+assert set(PD)==set(n[:-8] for n in order),set(PD)^set(n[:-8] for n in order)
+c={"v":3,"createdOnFiles":{"v":1,"at":"2026-12-24T01:50:00Z"},"title":"the DVC Gate KMS 시안","launch":{"view":"canvas"},"pages":[],"boards":boards,"order":order,"notes":notes,"designSystems":[]}
+json.dump(c,open(os.path.join(R,'canvas.json'),'w'),ensure_ascii=False)

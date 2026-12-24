@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>웹 터미널 세션</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+</style>
+</helmet>
+<div style="display: flex; flex-direction: column; min-height: 900px">
+<header style="display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 12px 24px; background: #FFFFFF; border-bottom: 1px solid #DFE3EA">
+<a href="Main.dc.html" style="padding: 12px 0; font-size: 14px; font-weight: 500">← 접속 대상</a>
+<h1 style="margin: 0; font-size: 18px; font-weight: 700">isilon-prod-01</h1>
+<span style="font-size: 14px; font-family: 'JetBrains Mono', monospace; color: #4B5563">SSH · 10.50.0.11</span>
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: #FEE2E2; color: #7F1D1D; font-size: 13px; font-weight: 500"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #B91C1C"></span>녹화 중</span>
+<span style="font-size: 14px; color: #4B5563">세션 00:12:47 · 유휴 종료까지 14:20</span>
+<button type="button" style="margin-left: auto; height: 44px; padding: 0 16px; border: 1px solid #B91C1C; border-radius: 8px; background: #FFFFFF; color: #B91C1C; font: inherit; font-size: 14px; font-weight: 500">세션 종료</button>
+</header>
+<div style="display: flex; flex-wrap: wrap; flex: 1">
+<section aria-label="터미널" style="flex: 999 1 560px; min-width: 0; background: #0B1020; padding: 20px 24px; box-sizing: border-box; overflow-x: auto">
+<pre style="margin: 0; font-family: 'JetBrains Mono', monospace; font-size: 14px; line-height: 1.7; color: #E5E7EB">isilon-prod-01-1# isi status -q
+Cluster Name: isilon-prod-01
+Cluster Health:     [  OK ]
+Data Reduction:     1.42 : 1
+
+isilon-prod-01-1# isi snapshot snapshots list --limit 3
+ID     Name                         Path
+--------------------------------------------------
+1042   daily_2026-12-22_0100        /ifs/data
+1043   daily_2026-12-23_0100        /ifs/data
+1044   daily_2026-12-24_0100        /ifs/data
+--------------------------------------------------
+
+isilon-prod-01-1# isi snapshot snapshots delete --all
+<span style="color: #FDBA74">[Storage Gate] 차단된 명령입니다: 스냅샷 일괄 삭제는
+2인 승인이 필요합니다. 승인 요청 #218 이 생성되었습니다.</span>
+
+isilon-prod-01-1# <span style="background: #E5E7EB; color: #0B1020"> </span></pre>
+</section>
+<aside style="flex: 1 1 300px; max-width: 100%; background: #FFFFFF; border-left: 1px solid #DFE3EA; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">세션 정보</h2>
+<dl style="margin: 12px 0 0; display: grid; grid-template-columns: 88px 1fr; gap: 8px 12px; font-size: 14px">
+<dt style="color: #4B5563">사용자</dt><dd style="margin: 0">kim.storage</dd>
+<dt style="color: #4B5563">장비 계정</dt><dd style="margin: 0">svc-gate (금고 주입)</dd>
+<dt style="color: #4B5563">접속 IP</dt><dd style="margin: 0; font-family: 'JetBrains Mono', monospace">10.20.1.15</dd>
+<dt style="color: #4B5563">사유</dt><dd style="margin: 0">정기 점검 CHG-1182</dd>
+<dt style="color: #4B5563">호스트 키</dt><dd style="margin: 0">등록된 키와 일치</dd>
+</dl>
+</div>
+<div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">이 세션의 정책</h2>
+<ul style="margin: 12px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.8; color: #374151">
+<li>화면 출력 전체 녹화</li>
+<li>파괴적 명령은 2인 승인 후 실행</li>
+<li>복사·붙여넣기 기록</li>
+<li>유휴 15분 뒤 자동 종료</li>
+</ul>
+</div>
+<div style="background: #FFF7ED; border: 1px solid #FDBA74; border-radius: 8px; padding: 16px">
+<div style="font-size: 14px; font-weight: 700; color: #7C2D12">승인 요청 #218 대기 중</div>
+<div style="font-size: 13px; line-height: 1.6; color: #7C2D12; margin-top: 4px">스냅샷 일괄 삭제 · 승인자 2명 중 0명 승인</div>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
