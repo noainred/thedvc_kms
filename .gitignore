@@ -7,3 +7,4 @@ docs/guide/png/
 /kms-data/
 *.test
 /docs/all/.build/
+/mock-env/
