@@ -13,11 +13,14 @@ import (
 
 // Buckets of the store.
 const (
-	BucketSys   = "sys"   // seal configuration and the encrypted keyring
-	BucketVault = "vault" // encrypted device account secrets
+	BucketSys      = "sys"              // seal configuration and the encrypted keyring
+	BucketVault    = "vault"            // encrypted device account secrets
+	BucketAccounts = "accounts"         // user accounts, by email
+	BucketRequests = "account-requests" // account applications
+	BucketAcctAux  = "account-aux"      // counters, activation codes, login tickets
 )
 
-var buckets = []string{BucketSys, BucketVault}
+var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketAcctAux}
 
 // Store is an open store file.
 type Store struct {
