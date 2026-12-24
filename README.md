@@ -2,7 +2,7 @@
 
 스토리지와 SAN 스위치 같은 관리 대상 장비에 들어가는 길을 하나로 모으고(접속 통제), 그 장비 비밀번호를 지키는 키를 따로 관리하는(키 관리) 제품입니다.
 
-지금 저장소에는 **화면 시안, 설명 문서, 개발 1단계인 키 노드의 첫 부분, 그리고 릴리스에 서명하는 도구와 서명된 릴리스를 설치하는 도구**가 있습니다. 포털, 게이트 노드, 관리 콘솔은 아직 코드가 없습니다. 시안에 나오는 계정, IP, 장비 이름, 숫자는 모두 예시입니다.
+지금 저장소에는 **화면 시안, 설명 문서, 개발 1단계인 키 노드의 첫 부분, 릴리스에 서명하는 도구와 서명된 릴리스를 설치하는 도구, 그리고 키 노드 서버용 설치 패키지(Rocky Linux 9 · 10)**가 있습니다. 포털, 게이트 노드, 관리 콘솔은 아직 코드가 없습니다. 시안에 나오는 계정, IP, 장비 이름, 숫자는 모두 예시입니다.
 
 > 키 노드, 서명 도구, 설치 도구의 코드는 아직 외부 보안 검토를 받지 않았고, 키 노드는 한 대로만 동작합니다. 실제 장비의 비밀번호를 넣어 운영하기 전에 검토와 3중화가 먼저 필요합니다.
 
@@ -23,6 +23,8 @@
 | `configs/upgrade.example.json` | 설치 도구 설정 파일 예시 |
 | `configs/dvc-release.example.json` | 서명 정책 파일 예시 |
 | `.github/workflows/ci.yml`, `scripts/fuzz.sh` | 자동 검사와 퍼즈 테스트 |
+| `scripts/bundle.sh` | 릴리스 묶음을 만드는 스크립트 |
+| `packaging/` | 키 노드 서버용 설치 패키지: 서비스 등록 파일(`systemd/`), rpm 명세와 빌드 스크립트(`rpm/`), 설치 시험(`rpm/test/`) |
 | `docs/the_DVC_Gate_KMS_all.pdf` | 안내서, 설계 내용, 시안 화면 전체, 저장소 문서를 한 파일로 묶은 것. `docs/all/`의 스크립트로 만듭니다 |
 
 ## 키 노드
@@ -151,7 +153,7 @@ echo '{"region":"kr","data_dir":"./kms-data"}' > kmsd.json
 - 적용 시간대, 한 대씩 순서대로 올리기, 진행 중인 세션을 기다리기
 - 키 노드 업그레이드의 결재자 2명 승인, 알람 메일, 관리 콘솔의 "업그레이드" 화면
 - 설치 도구의 감사 로그에는 해시 체인만 있고 서명이 없습니다(키 노드가 봉인된 상태에서도 돌아야 하기 때문입니다). 키 노드의 감사 로그로 옮기는 일이 남아 있습니다
-- 서비스 단위 파일(systemd)과 실제 서버에서의 시험
+- 컨테이너가 아닌 실제 서버에서의 시험
 
 ### 써 보기
 
@@ -181,22 +183,22 @@ dvc-release keygen -out release-key.json
 dvc-release trust -required 1 -out release-keys.json release-key.json.pub
 ```
 
-묶음은 맨 위에 버전을 적은 `VERSION` 파일이 있는 tar.gz입니다. 이름은 소문자, 숫자, `.`, `_`, `-`만 쓰고 `.tar.gz`로 끝나야 합니다.
+묶음은 맨 위에 버전을 적은 `VERSION` 파일과 `bin/kmsd`가 있는 tar.gz입니다. 스크립트가 커밋된 코드로 빌드해 `dist/`에 만듭니다. 같은 커밋, 같은 버전, 같은 Go로 만들면 파일이 바이트까지 같아서, 다른 사람이 직접 만들어 SHA-256을 비교할 수 있습니다.
 
 ```bash
-tar -czf dvc-gate-kms-1.5.0.tar.gz VERSION bin
+scripts/bundle.sh 1.5.0
 ```
 
 서명 정책 파일(`configs/dvc-release.example.json`을 `dvc-release.json`으로 복사)이 있는 디렉터리에서 서명합니다. 묶음을 서버와 같은 방법으로 풀어 본 뒤에 비밀번호를 묻고, `manifest.json`과 `manifest.json.sig`를 씁니다. 이미 있는 파일은 덮어쓰지 않습니다.
 
 ```bash
-dvc-release sign -version 1.5.0 -bundle dvc-gate-kms-1.5.0.tar.gz
+dvc-release sign -version 1.5.0 -bundle dist/dvc-gate-kms-1.5.0-linux-amd64.tar.gz
 ```
 
 서버로 보내기 전에 서버와 같은 방법으로 확인합니다.
 
 ```bash
-dvc-release verify -trust release-keys.json -bundle dvc-gate-kms-1.5.0.tar.gz
+dvc-release verify -trust release-keys.json -bundle dist/dvc-gate-kms-1.5.0-linux-amd64.tar.gz
 ```
 
 | 서명 정책 항목 | 뜻 |
@@ -239,6 +241,110 @@ dvc-upgrade status
 | `health_timeout_seconds` | 새 버전이 올라올 때까지 기다리는 시간. 기본 60초 |
 | `keep` | 남겨 둘 이전 버전 수. 기본 2 |
 | `max_validity_days` | 받아들이는 서명 유효 기간의 상한. 7 ~ 365일, 기본 90일 |
+
+## 서버에 설치하기 (Rocky Linux 9 · 10)
+
+키 노드 서버용 rpm 패키지가 있습니다. 포털과 게이트 노드는 아직 코드가 없어 패키지도 없습니다.
+
+| 패키지 | 내용 |
+| --- | --- |
+| `dvc-gate-kms-keynode` | 서비스 계정 `dvc-kms`, 서비스 `dvc-kmsd`, 디렉터리와 권한, 설치 도구 `dvc-upgrade` |
+| `dvc-gate-kms-release-tools` | 서명 도구 `dvc-release`. 릴리스를 만드는 PC에 설치합니다. 서버에는 필요 없습니다 |
+
+**키 노드 프로그램은 패키지에 들어 있지 않습니다.** 첫 버전도 그 뒤의 버전과 똑같이, 서명된 릴리스를 `dvc-upgrade`가 확인해서 설치합니다. 서명 없이 프로그램이 서버에 들어가는 길을 두지 않기 위해서입니다.
+
+### 패키지 만들기
+
+Rocky Linux 9 또는 10에서 만듭니다. `rpm-build`, `systemd-rpm-macros`, `golang`, `git`이 필요합니다. 소스 묶음을 만드는 단계만 네트워크를 쓰고(Go 모듈을 받습니다), 빌드 단계는 네트워크 없이 돕니다. 빌드하면서 테스트도 함께 돌립니다.
+
+```bash
+packaging/rpm/build.sh all 0.1.0 dist/rpm
+```
+
+패키지에는 서명이 없습니다. 저장소에 올리기 전에 회사의 키로 서명해야 합니다(`rpmsign`).
+
+### 설치 순서
+
+```bash
+sudo dnf install ./dvc-gate-kms-keynode-0.1.0-1.el9.x86_64.rpm
+```
+
+키 노드 설정 파일을 씁니다. `configs/kmsd.example.json`이 예시입니다. 서비스 계정이 읽을 수 있어야 합니다.
+
+```bash
+sudo install -m 0640 -g dvc-kms kmsd.json /etc/dvc-kms/kmsd.json
+```
+
+릴리스를 만든 쪽에서 받은 신뢰 공개키 파일을 둡니다.
+
+```bash
+sudo install -m 0644 release-keys.json /etc/dvc-kms/release-keys.json
+```
+
+서명된 릴리스를 설치합니다. 서명, 유효 기간, 파일을 확인한 뒤 서비스를 시작하고, 키 노드가 그 버전이라고 답할 때까지 기다립니다.
+
+```bash
+sudo dvc-upgrade install -manifest manifest.json -sig manifest.json.sig -bundle dvc-gate-kms-1.5.0-linux-amd64.tar.gz
+```
+
+```bash
+sudo systemctl enable dvc-kmsd
+```
+
+처음 한 번 초기화하고, 키 조각 3개로 봉인을 해제합니다. 키 조각은 이때 한 번만 화면에 나옵니다.
+
+```bash
+sudo kmsd init
+```
+
+```bash
+sudo kmsd unseal
+```
+
+```bash
+sudo kmsd status
+```
+
+`memory locked`와 `core dumps off`가 둘 다 `yes`여야 합니다.
+
+### 설치되는 것
+
+| 위치 | 소유 · 권한 | 내용 |
+| --- | --- | --- |
+| `/etc/dvc-kms/` | root:dvc-kms 750 | 설정. 서비스 계정은 읽기만 합니다. `tls/`에 노드 인증서와 키(640)를 둡니다 |
+| `/etc/dvc-kms/upgrade.json` | root 644 | 설치 도구 설정. 패키지를 올려도 고친 내용은 그대로 남습니다 |
+| `/opt/dvc-kms/` | root 755 | 릴리스. `releases/<버전>/`과 `current` 링크. root만 쓸 수 있습니다 |
+| `/var/lib/dvc-kms/` | dvc-kms 700 | 키 저장 파일 |
+| `/var/log/dvc-kms/` | dvc-kms 700 | 키 감사 로그 |
+| `/var/log/dvc-upgrade/` | root 700 | 설치 도구의 감사 로그 |
+| `/run/dvc-kms/admin.sock` | dvc-kms 600 | 로컬 관리 소켓. root만 닿을 수 있어 `kmsd` 명령은 `sudo`로 실행합니다 |
+| `/usr/sbin/kmsd` | 링크 | 지금 설치된 릴리스의 `kmsd`를 가리킵니다 |
+
+서비스 계정 `dvc-kms`는 비밀번호, 셸, 홈 디렉터리가 없습니다.
+
+### 서비스에 건 제한
+
+`packaging/systemd/dvc-kmsd.service`에 있습니다.
+
+- 메모리 잠금에 필요한 권한(`CAP_IPC_LOCK`) 하나만 남기고 나머지 권한은 모두 없앱니다. 새 권한을 얻을 수도 없습니다
+- 쓸 수 있는 곳은 `/var/lib/dvc-kms`, `/var/log/dvc-kms`, `/run/dvc-kms`뿐이고 나머지 파일 시스템은 읽기 전용입니다. 홈 디렉터리, 장치, 다른 프로세스는 보이지 않습니다
+- 시스템 호출은 서비스에 필요한 묶음만 허용하고, 네트워크는 TCP/IP와 유닉스 소켓만 씁니다
+- 코어 덤프와 스왑을 끕니다
+- 설정 파일이나 설치된 릴리스가 없으면 시작하지 않습니다
+- 패키지를 올리거나 지워도 키 노드를 재시작하지 않습니다. 재시작하면 봉인되기 때문입니다. 패키지를 지워도 키, 감사 로그, 설치된 릴리스는 남습니다
+
+`systemd-analyze security dvc-kmsd`의 노출 점수는 1.5(OK)입니다.
+
+### 확인한 것과 못 한 것
+
+Rocky Linux 9.9와 10.3 컨테이너에서 패키지를 네트워크 없이 빌드하고, systemd를 띄운 컨테이너에 설치해 `packaging/rpm/test/server-test.sh`로 확인했습니다. 계정과 권한, 바뀐 묶음의 거부, 첫 릴리스 설치, 메모리 잠금, 서비스 계정이 프로그램을 고칠 수 없는 것, 초기화와 봉인 해제, 업그레이드, 낮은 버전의 거부, 되돌리기, 패키지 제거 뒤 데이터가 남는 것까지 두 OS에서 같은 결과가 나왔습니다. 패키지를 올릴 때 키 노드가 재시작하지 않는 것은 Rocky Linux 10에서 확인했습니다.
+
+확인하지 못한 것:
+
+- **SELinux.** 컨테이너에서는 SELinux가 꺼져 있습니다. 실제 서버(Enforcing)에서 `/opt/dvc-kms` 아래의 프로그램 실행과 소켓 생성이 정책에 걸리는지는 보지 못했습니다. 전용 SELinux 정책은 만들지 않았습니다
+- **메모리 잠금 한도.** 시험 환경이 한도를 올리지 못하게 막혀 있어, 잠금은 `CAP_IPC_LOCK`으로만 확인했습니다
+- 재부팅 뒤의 자동 시작, firewalld 설정, arm64 빌드
+- 패키지 서명, 사내 패키지 저장소에 올리는 일
 
 ## 시안과 안내서 다시 만들기
 

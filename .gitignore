@@ -7,3 +7,6 @@ docs/guide/png/
 /kms-data/
 *.test
 /docs/all/.build/
+/dist/
+/dvc-upgrade
+/dvc-release
