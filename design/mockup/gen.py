@@ -1009,14 +1009,14 @@ def banner2(k,t):
     b,c=CH[k]; return f'<div role="status" style="padding: 14px 16px; background: {b}; color: {c}; border-radius: 8px; font-size: 14px; line-height: 1.6">{t}</div>'
 # ---- Servers: the inventory, by place
 body=stats([('등록된 서버','12','Dell 6 · HPE 5 · Lenovo 1'),('하드웨어 상태','정상 8','경고 2 · 위험 1 · 수집 실패 1'),('전원','켜짐 10','꺼짐 1 · 알 수 없음 1'),('마지막 수집','12-24 09:30','5분마다 · 다음 09:35')])
-side=f'<nav aria-label="서버 위치" style="{card}; padding: 12px; display: flex; flex-direction: column; gap: 12px">'+seg(['위치별','서비스별'])+tree([
+side=f'<nav aria-label="법인과 위치" style="{card}; padding: 12px; display: flex; flex-direction: column; gap: 12px">'+seg(['법인별','서비스별'])+tree([
  (0,'전체 서버','12','',True,True),
- (1,'한국 센터','10','',False,True),
+ (1,'Seoul 법인','10','',False,True),
  (2,'전산실 A','10','',False,True),
  (3,'랙 A-01','4','경고 1',False,False),
  (3,'랙 A-02','4','위험 1 · 경고 1',False,False),
  (3,'랙 A-03','2','',False,False),
- (1,'DR 센터','2','',False,True),
+ (1,'Busan 법인','2','',False,True),
  (2,'랙 D-01','2','수집 실패 1',False,False)])+'</nav>'
 flt=f'<div role="search" aria-label="서버 검색" style="{card}; display: flex; flex-wrap: wrap; gap: 16px; align-items: end">'
 flt+='<div style="flex: 2 1 220px">'+lab('s-q','검색',tin('s-q',ph='서버 이름, 일련번호, 모델'))+'</div>'
@@ -1026,9 +1026,9 @@ flt+='<span style="display: inline-flex; gap: 8px">'+btn('내보내기 (CSV)')+l
 nw=lambda x: f'<span style="white-space: nowrap">{x}</span>'
 rows=[[nw(mono(s[0])),sst(s[1]),SALM.get(s[0],'—'),nw(SPW[s[2]]),nw(s[3]),nw(f'{s[4]} · U{s[5]}'),nw(s[7]),lbtn('열기','ServerDetail.dc.html')] for s in SV]
 tb=table([('서버',14,L),('상태',11,L),('열린 알람',21,L),('전원',10,L),('모델',15,L),('위치',11,L),('서비스',10,L),('동작',8,Rr)],rows,900)
-body+=secx(sech('서버 목록','전체 서버 12대'),twocol(side,flt+tb),'왼쪽에서 센터, 전산실, 랙을 고르면 그 안의 서버만 보입니다. "서비스별"로 바꾸면 같은 서버를 서비스 묶음으로 봅니다. 상태는 각 서버의 관리 보드(BMC)가 알려 주는 하드웨어 상태이고, 운영체제 안쪽의 상태(사용률, 서비스 동작)는 여기에 나오지 않습니다. 수집에 실패한 서버는 "정상"으로 치지 않습니다. 장비 사용자는 접근 정책이 허용한 서버만 봅니다.')
+body+=secx(sech('서버 목록','전체 서버 12대'),twocol(side,flt+tb),'왼쪽에서 법인, 전산실, 랙을 고르면 그 안의 서버만 보입니다. "서비스별"로 바꾸면 같은 서버를 서비스 묶음으로 봅니다. 상태는 각 서버의 관리 보드(BMC)가 알려 주는 하드웨어 상태이고, 운영체제 안쪽의 상태(사용률, 서비스 동작)는 여기에 나오지 않습니다. 수집에 실패한 서버는 "정상"으로 치지 않습니다. 장비 사용자는 접근 정책이 허용한 서버만 봅니다.')
 body+=sec('랙 배치','<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px">'+rack('A-01','4대 · 경고 1')+rack('A-02','4대 · 위험 1 · 경고 1')+rack('A-03','2대 · 꺼짐 1')+rack('D-01','2대 · 수집 실패 1')+'</div>','목록의 위치는 서버가 놓인 가장 아래 칸입니다. 왼쪽 숫자는 랙의 칸(U) 번호이고 U9 ~ U22만 그렸습니다. 랙과 칸 번호는 서버를 등록할 때 사람이 적는 값입니다. 관리 보드는 자기가 랙의 어디에 있는지 알지 못합니다. 서버 이름, 모델, 배치는 모두 예시입니다.')
-P.append(page('Servers','서버 목록 · 물리 서버','서버 목록','물리 서버를 위치와 서비스로 묶어 한 화면에서 봅니다. 서버마다 달린 관리 보드(BMC)에서 표준 방식(Redfish)으로 부품 목록과 상태를 읽어 옵니다.',body,1973))
+P.append(page('Servers','서버 목록 · 물리 서버','서버 목록','물리 서버를 법인과 서비스로 묶어 한 화면에서 봅니다. 서버마다 달린 관리 보드(BMC)에서 표준 방식(Redfish)으로 부품 목록과 상태를 읽어 옵니다.',body,1973))
 # ---- ServerDetail: one server
 def spark(vals,label,w=240,h=56):
     lo,hi=min(vals),max(vals); n=len(vals)
@@ -1046,7 +1046,7 @@ for i,(a,t) in enumerate([('sum','요약'),('sen','센서'),('hw','하드웨어'
     st='color: #161A22; font-weight: 700; border-bottom: 2px solid #1D4ED8' if i==0 else 'color: #4B5563; font-weight: 500; border-bottom: 2px solid transparent'
     tabs+=f'<a href="#{a}" style="display: inline-flex; align-items: center; height: 44px; padding: 0 4px; font-size: 14px; {st}">{t}</a>'
 tabs+='</nav>'
-body='<div style="font-size: 13px; color: #4B5563"><a href="Servers.dc.html">전체 서버</a> › 한국 센터 › 전산실 A › 랙 A-02 › app-prod-03</div>'+act+tabs
+body='<div style="font-size: 13px; color: #4B5563"><a href="Servers.dc.html">전체 서버</a> › Seoul 법인 › 전산실 A › 랙 A-02 › app-prod-03</div>'+act+tabs
 body+=banner2('r','<b>위험 · 메모리 DIMM B4에서 정정할 수 없는 오류</b> · 12-24 08:52 · 알람 메일 발송됨 · 교체를 위한 정상 종료 요청 <a href="ServerOps.dc.html" style="color: #7F1D1D; text-decoration: underline">S-0043</a>이 결재를 기다립니다 (0 / 2)')
 s1='<div id="sum" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: stretch">'
 s1+=cardt('기본 정보',kv([('제조사 · 모델','HPE ProLiant DL380 Gen11'),('일련번호',mono('[일련번호]')),('자산 번호',mono('[자산 번호]')),('위치','전산실 A · 랙 A-02 · U20–21'),('서비스','주문 API'),('담당','choi.sys · 서버운영팀'),('운영체제','RHEL 9 · 등록할 때 적은 값')]))
@@ -1210,7 +1210,7 @@ fm=f'<div style="{card}; display: flex; flex-direction: column; gap: 16px"><div 
 fm+=lab('a-bmc','관리 보드 주소',tin('a-bmc',val='10.99.10.31'),'관리망의 주소 · 게이트 노드에서 닿아야 함')
 fm+=lab('a-name','서버 이름',tin('a-name',val='app-prod-05'))
 fm+=lab('a-svc','서비스',sel('a-svc',['주문 API','주문 DB','백업','모니터링','가상화','새 서비스 만들기']),'서비스별 보기와 일괄 조작 제한에 씀')
-fm+=lab('a-site','센터 · 전산실',sel('a-site',['한국 센터 · 전산실 A','DR 센터']))
+fm+=lab('a-site','법인 · 전산실',sel('a-site',['Seoul 법인 · 전산실 A','Busan 법인 · 전산실 D']))
 fm+=lab('a-rack','랙',tin('a-rack',val='A-03'))
 fm+=lab('a-u','칸 (U)',tin('a-u',val='16–17'),'랙 배치 그림에 씀')
 fm+=lab('a-own','담당',tin('a-own',val='choi.sys'),'알람 메일을 받는 사람')
@@ -1245,6 +1245,116 @@ body+=sec('지원 범위',table([('관리 보드',24,L),('목록 · 상태 · �
  ('제조사마다 다른 것','원격 화면 · 일부 설정 이름','제조사별로 따로 만들고 따로 확인해야 합니다'),
  ('등록하지 않는 것','가상 서버','가상 서버는 가상화 관리 도구에서 다루고, 여기에는 그 아래의 물리 서버만 올립니다')],220),'"확인 전"은 아직 실제 장비로 동작을 확인하지 않았다는 뜻입니다. 어떤 제조사와 세대의 서버가 몇 대 있는지 정해지면 그 장비로 확인한 뒤 표를 채웁니다.')
 P.append(page('ServerAdd','서버 등록','서버 등록','서버의 관리 보드 주소를 넣어 등록합니다. 등록할 때 금고가 전용 계정을 만들고, 그 뒤로 사람은 관리 보드의 비밀번호를 쓰지 않습니다.',body,2258))
+# ---- SvcInv: where this is headed. Physical servers inside the DVC's service inventory, which is another product
+# with a dark screen of its own. Drawn after a screenshot the user gave; details of the real screen may differ.
+DK={'bg':'#0B1220','pn':'#111A2E','ln':'#22304D','tx':'#E5E7EB','mu':'#9FB0CC','ac':'#2563EB'}
+DCH={'g':('#0F3B2A','#86EFAC'),'a':('#42300A','#FCD34D'),'r':('#4A1717','#FCA5A5'),'n':('#1E293B','#CBD5E1'),'i':('#1E2A5A','#A5B4FC')}
+def dchip(t,k='g'):
+    b,c=DCH[k]; return f'<span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: {b}; color: {c}">{t}</span>'
+def dbtn(t,href,primary=False):
+    st=f'background: {DK["ac"]}; color: #FFFFFF; border: 1px solid {DK["ac"]}' if primary else f'background: transparent; color: {DK["tx"]}; border: 1px solid #3B4A6B'
+    return f'<a href="{href}" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; {st}; font-size: 14px; font-weight: 500; white-space: nowrap">{t}</a>'
+def dseg(opts,cur=0):
+    o=''
+    for i,t in enumerate(opts):
+        st=f'background: {DK["ac"]}; color: #FFFFFF' if i==cur else f'background: transparent; color: {DK["mu"]}'
+        pr='true' if i==cur else 'false'
+        o+=f'<button type="button" aria-pressed="{pr}" style="height: 44px; padding: 0 16px; border: 0; border-radius: 6px; {st}; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">{t}</button>'
+    return f'<div style="display: inline-flex; padding: 2px; border: 1px solid {DK["ln"]}; border-radius: 8px; background: {DK["pn"]}">{o}</div>'
+def dpanel(inner,pad=20):
+    return f'<div style="background: {DK["pn"]}; border: 1px solid {DK["ln"]}; border-radius: 12px; padding: {pad}px">{inner}</div>'
+def dtile(a,b,c):
+    return f'<div style="background: {DK["bg"]}; border: 1px solid {DK["ln"]}; border-radius: 10px; padding: 14px 16px"><div style="font-size: 13px; color: {DK["mu"]}">{a}</div><div style="font-size: 24px; font-weight: 700; margin-top: 2px">{b}</div><div style="font-size: 12px; color: {DK["mu"]}; margin-top: 2px">{c}</div></div>'
+def dtable(cols,rows,minw=860,cur=-1,nw=False):
+    h=''.join(f'<th scope="col" style="width: {w}%; text-align: {a}; padding: 12px 12px; font-size: 13px; font-weight: 500; white-space: nowrap; color: {DK["mu"]}; border-bottom: 1px solid {DK["ln"]}">{l}</th>' for l,w,a in cols)
+    b=''
+    for j,r in enumerate(rows):
+        bg='background: #16254A' if j==cur else ''
+        b+=f'<tr style="{bg}">'
+        for i,c in enumerate(r):
+            a=cols[i][2]; pad='8px 12px' if '<a ' in c else '12px 12px'
+            if nw: pad+='; white-space: nowrap'
+            tag='th scope="row"' if i==0 else 'td'
+            b+=f'<{tag} style="text-align: {a}; padding: {pad}; font-size: 14px; font-weight: {500 if i==0 else 400}; line-height: 1.5; border-bottom: 1px solid #1A2540">{c}</{tag.split()[0]}>'
+        b+='</tr>\n'
+    return f'<div style="overflow-x: auto"><table class="t" style="min-width: {minw}px"><thead><tr>{h}</tr></thead><tbody>\n{b}</tbody></table></div>'
+def dkv(rows):
+    return '<dl style="margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 20px; font-size: 14px">'+''.join(f'<dt style="color: {DK["mu"]}">{k}</dt><dd style="margin: 0">{v}</dd>' for k,v in rows)+'</dl>'
+dmono=lambda t: f'<span style="font-family: \'JetBrains Mono\', monospace; font-size: 13px; white-space: nowrap">{t}</span>'
+SPEC={'db-prod-01':(64,512,15.4),'db-prod-02':(64,512,15.4),'app-prod-01':(64,512,15.4),'app-prod-02':(64,512,15.4),'app-prod-03':(64,512,15.4),'app-prod-04':(64,512,15.4),'bk-media-01':(32,256,384.0),'mon-01':(32,128,3.8),'esx-mgmt-01':(48,384,1.9),'esx-mgmt-02':(48,384,1.9)}
+SEO=[s for s in SV if s[4].startswith('A-')]
+assert len(SEO)==10 and sum(SPEC[s[0]][0] for s in SEO)==544 and sum(SPEC[s[0]][1] for s in SEO)==4224 and round(sum(SPEC[s[0]][2] for s in SEO),1)==484.0
+dst=lambda k: dchip(SST[k][0],SST[k][1])
+trow=''
+for d,l,vm,bm,cur,par in [(0,'Seoul 법인','576','10',True,True),(1,'전산실 A','—','10',False,True),(2,'랙 A-01','—','4',False,False),(2,'랙 A-02','—','4',False,False),(2,'랙 A-03','—','2',False,False),(0,'Busan 법인','324','2',False,True),(0,'Ashburn 법인','484','0',False,True),(0,'Frankfurt 법인','480','0',False,True),(0,'Shanghai 법인','400','0',False,True)]:
+    st=f'background: #16254A; font-weight: 700' if cur else 'font-weight: 500'
+    ic=CARET.replace('#4B5563',DK['mu']) if par else '<span style="width: 12px"></span>'
+    trow+=f'<li><a href="SvcInv.dc.html" style="display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px 0 {12+d*18}px; border-radius: 8px; font-size: 14px; color: {DK["tx"]}; {st}">{ic}<span style="flex: 1; min-width: 0">{l}</span><span style="width: 44px; text-align: right; font-weight: 400; color: {DK["mu"]}">{vm}</span><span style="width: 44px; text-align: right; font-weight: 400; color: {DK["mu"]}">{bm}</span></a></li>'
+side=dpanel(f'<div style="display: flex; align-items: center; padding: 4px 12px 10px; font-size: 13px; color: {DK["mu"]}; border-bottom: 1px solid {DK["ln"]}"><span style="flex: 1">법인 · 전산실 · 랙</span><span style="width: 44px; text-align: right">VM</span><span style="width: 44px; text-align: right">물리</span></div><ul style="list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px">{trow}</ul>',12)
+tiles='<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px">'+dtile('물리 서버','10','베어메탈 8 · 호스트 2')+dtile('하드웨어 상태','정상 7','경고 2 · 위험 1')+dtile('코어','544','10대 합계')+dtile('메모리','4,224 <span style="font-size: 14px; font-weight: 500">GB</span>','10대 합계')+dtile('디스크','484.0 <span style="font-size: 14px; font-weight: 500">TB</span>','10대 합계')+dtile('진행 중인 조작','2','결재 대기 1 · 예약 1')+'</div>'
+KIND=lambda n: '가상화 호스트' if n.startswith('esx') else '베어메탈'
+mg=lambda: '<span style="display: inline-flex; gap: 8px">'+dbtn('콘솔','StepUp.dc.html')+dbtn('전원','ServerOps.dc.html')+'</span>'
+rows=[[dmono(s[0]),KIND(s[0]),s[7],s[3],dst(s[1]),'켜짐' if s[2]=='on' else '꺼짐',str(SPEC[s[0]][0]),f'{SPEC[s[0]][1]} GB',mg()] for s in SEO]
+mt=dtable([('서버',14,L),('구분',13,L),('서비스',10,L),('모델',16,L),('상태',9,L),('전원',7,L),('코어',5,Rr),('메모리',9,Rr),('관리',17,Rr)],rows,840,cur=4,nw=True)
+sel_=f'<div style="display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; border-top: 1px solid {DK["ln"]}; padding-top: 16px"><div style="flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 12px"><h3 style="margin: 0; font-size: 16px">app-prod-03 <span style="font-size: 13px; font-weight: 400; color: {DK["mu"]}">· 고른 서버</span></h3>'
+sel_+=dkv([('상태',dchip('위험','r')+' 메모리 DIMM B4 오류'),('서비스','주문 API'),('위치','전산실 A · 랙 A-02 · U20–21'),('진행 중인 조작',dmono('S-0043')+' 정상 종료 · '+dchip('결재 대기 0 / 2','a'))])+'</div>'
+sel_+=f'<div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">'
+for b,t in [(dbtn('콘솔 열기','StepUp.dc.html',True),'Gate KMS로 넘어가 OTP로 다시 인증한 뒤 열립니다. 화면은 녹화됩니다.'),(dbtn('전원 조작 요청','ServerOps.dc.html'),'Gate KMS에 요청이 올라가고, 결재자가 승인해야 실행됩니다.'),(dbtn('식별등 켜기','ServerOps.dc.html'),'승인 없이 실행하고 기록만 남깁니다.')]:
+    sel_+=f'<div style="display: flex; align-items: center; gap: 12px"><span style="flex: 0 0 150px">{b}</span><span style="font-size: 13px; line-height: 1.6; color: {DK["mu"]}">{t}</span></div>'
+sel_+='</div></div>'
+main=dpanel(f'<div style="display: flex; flex-direction: column; gap: 16px"><div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap"><h2 style="margin: 0; font-size: 22px">Seoul 법인</h2><span style="font-size: 14px; color: {DK["mu"]}">물리 서버 10대 · 전산실 1곳 · 랙 3개</span></div>{tiles}{mt}{sel_}</div>')
+flow='<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px">'
+for n,a,b in [('1','서비스 인벤토리','서버를 고르고 콘솔이나 전원 버튼을 누릅니다. 여기에는 조작할 수 있는 계정이 없습니다'),('2','Gate KMS · 확인','누른 사람을 OTP로 다시 확인하고, 전원 조작이면 결재자의 승인을 기다립니다'),('3','Gate KMS · 실행','승인된 조작만 금고의 조작용 계정으로 관리 보드에 전달하고, 한 일을 기록하고 녹화합니다'),('4','서비스 인벤토리','결과와 진행 상황을 받아 서버 줄에 보여 줍니다')]:
+    flow+=f'<div style="background: {DK["bg"]}; border: 1px solid {DK["ln"]}; border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 6px"><div style="font-size: 13px; color: {DK["mu"]}">{n}단계</div><div style="font-size: 16px; font-weight: 700">{a}</div><div style="font-size: 13px; line-height: 1.6; color: {DK["mu"]}">{b}</div></div>'
+flow+='</div>'
+has=dchip('이미 있음'); new=dchip('새로 만듦','i'); no=dchip('하지 않음','n')
+split=dtable([('하는 일',26,L),('the DVC · 서비스 인벤토리',37,L),('the DVC Gate KMS',37,L)],[
+ ['서버 찾기 · 목록 · 부품 · 센서',has+' 관리 보드를 읽어 모음',no+' 같은 것을 두 번 만들지 않음'],
+ ['법인 · 서비스 소속',has,no+' 받아서 씀'],
+ ['부품 장애 알림',has,no],
+ ['콘솔 · 전원 버튼',new+' 버튼과 진행 상황 표시만',new+' 확인 · 결재 · 실행 · 녹화'],
+ ['조작용 계정과 비밀번호',no+' 갖지 않음',new+' 금고에 보관 · 주기적으로 교체'],
+ ['관리 보드 설정 점검',no,new+' 기준과 다르면 알림'],
+],860)
+body=f'<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px"><h1 style="margin: 0; font-size: 24px; font-weight: 700">서비스 인벤토리</h1><span style="font-size: 14px; color: {DK["mu"]}">Seoul 법인 · <b style="color: {DK["tx"]}">576</b> VM · <b style="color: {DK["tx"]}">10</b> 물리 서버</span><span style="margin-left: auto">'+dchip('제안 · the DVC 화면을 본떠 그림','i')+'</span></div>'
+body+=f'<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">'+dseg(['법인별','서비스별'])+f'<label for="v-q" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">폴더 · 장비 이름 찾기</label><input id="v-q" type="text" placeholder="폴더 · 장비 이름 찾기" style="height: 48px; padding: 0 14px; width: 300px; max-width: 100%; box-sizing: border-box; border: 1px solid {DK["ln"]}; border-radius: 8px; background: {DK["pn"]}; color: {DK["tx"]}; font: inherit; font-size: 14px"><span style="margin-left: auto">'+dseg(['모두','VM 만','물리 서버만'],2)+'</span></div>'
+body+=f'<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start"><div style="flex: 0 0 260px; max-width: 100%">{side}</div><div style="flex: 1 1 600px; min-width: 0">{main}</div></div>'
+body+=dpanel(f'<div style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px">버튼을 누르면 일어나는 일</h2>{flow}</div>')
+body+=dpanel(f'<div style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px">두 제품이 나눠 맡는 일</h2>{split}<p style="margin: 0; font-size: 13px; line-height: 1.6; color: {DK["mu"]}">서버를 보는 일은 서비스 인벤토리가 이미 하고 있으므로, Gate KMS는 서버를 조작하는 일과 그 계정을 지키는 일만 맡습니다. 이렇게 나누면 서비스 인벤토리가 뚫려도 서버를 끄거나 콘솔을 열 수 없습니다. 이 화면은 the DVC의 서비스 인벤토리를 본떠 그린 제안이고, 실제 화면과 세부는 다를 수 있습니다. 서버 이름과 숫자는 예시입니다.</p></div>')
+def dpage(name,title,body,h):
+    html=f'''<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:{DK["tx"]};background:{DK["bg"]}}}
+a{{color:#93C5FD;text-decoration:none}}a:hover{{color:#BFDBFE}}
+.t{{border-collapse:separate;border-spacing:0;width:100%}}
+.t tbody tr:last-child td,.t tbody tr:last-child th{{border-bottom:0}}
+</style>
+</helmet>
+<main style="max-width: 1280px; margin: 0 auto; padding: 28px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; background: {DK["bg"]}; color: {DK["tx"]}">
+{body}
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
+class Component extends DCLogic {{
+renderVals() {{ return {{}}; }}
+}}
+</script>
+</body>
+</html>
+'''
+    open(os.path.join(R,name+'.dc.html'),'w').write(html)
+    return (name,title,h)
+P.append(dpage('SvcInv','서비스 인벤토리에 넣은 모습 · the DVC',body,2019))
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1254,7 +1364,8 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
- ('관리 콘솔 · 서버 관리 · 물리 서버 (제안 · 검토 전)',['Servers','ServerDetail','ServerOps','ServerEvents','BmcCheck','ServerAdd'])]
+ ('관리 콘솔 · 서버 관리 · 물리 서버 (제안 · 검토 전)',['Servers','ServerDetail','ServerOps','ServerEvents','BmcCheck','ServerAdd']),
+ ('the DVC · 서비스 인벤토리에 넣은 모습 (제안 · 검토 전)',['SvcInv'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):
