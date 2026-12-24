@@ -163,7 +163,7 @@ func TestInitUnsealSeal(t *testing.T) {
 	for _, k := range keys {
 		names = append(names, k.Name)
 	}
-	if got := strings.Join(names, ","); got != "audit-sign,otp-seed,vault-kr" {
+	if got := strings.Join(names, ","); got != "audit-sign,otp-seed,vault-cred-kr" {
 		t.Fatalf("keys after init: %s", got)
 	}
 
@@ -342,19 +342,19 @@ func TestContextEncodingIsUnambiguous(t *testing.T) {
 	}
 }
 
-func TestRotateDisableRewrap(t *testing.T) {
+func TestRotateRewrap(t *testing.T) {
 	n := ready(t)
 	ctx := map[string]string{"user": "oh.san"}
 	old, err := n.core.Encrypt(tester, OTPSeedKey, []byte("v1 value"), ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.core.DisableVersion(tester, OTPSeedKey, 1); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("disabling the latest version: %v", err)
-	}
 	k, err := n.core.RotateKey(tester, OTPSeedKey)
 	if err != nil || k.Latest != 2 || len(k.Versions) != 2 {
 		t.Fatalf("rotate: %+v %v", k, err)
+	}
+	if k.Versions[0].State != VersionDecryptOnly || k.Versions[1].State != VersionCurrent {
+		t.Fatalf("version states after a rotation: %+v", k.Versions)
 	}
 	fresh, _ := n.core.Encrypt(tester, OTPSeedKey, []byte("v2 value"), ctx)
 	if e, _ := parseEnvelope(fresh); e.version != 2 {
@@ -371,69 +371,167 @@ func TestRotateDisableRewrap(t *testing.T) {
 	if e, _ := parseEnvelope(moved); e.version != 2 {
 		t.Fatalf("re-wrapped ciphertext uses version %d", e.version)
 	}
-	if _, err := n.core.Rewrap(tester, OTPSeedKey, old, map[string]string{"user": "someone-else"}); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("re-wrap with another context: %v", err)
-	}
-
-	if _, err := n.core.DisableVersion(tester, OTPSeedKey, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n.core.Decrypt(tester, OTPSeedKey, old, ctx); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("old ciphertext with its version disabled: %v", err)
-	}
 	if pt, err := n.core.Decrypt(tester, OTPSeedKey, moved, ctx); err != nil || string(pt) != "v1 value" {
 		t.Fatalf("re-wrapped ciphertext: %q %v", pt, err)
 	}
-	if _, err := n.core.EnableVersion(tester, OTPSeedKey, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n.core.Decrypt(tester, OTPSeedKey, old, ctx); err != nil {
-		t.Fatalf("old ciphertext with its version enabled again: %v", err)
-	}
-	if _, err := n.core.DisableVersion(tester, OTPSeedKey, 7); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("unknown version: %v", err)
+	if _, err := n.core.Rewrap(tester, OTPSeedKey, old, map[string]string{"user": "someone-else"}); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("re-wrap with another context: %v", err)
 	}
 }
 
-func TestScheduledDeletion(t *testing.T) {
+// Disabling stops a whole key at once, and enabling brings it back as it
+// was.
+func TestDisableKey(t *testing.T) {
 	n := ready(t)
 	ctx := map[string]string{"user": "oh.san"}
-	old, _ := n.core.Encrypt(tester, OTPSeedKey, []byte("value"), ctx)
+	ct, _ := n.core.Encrypt(tester, OTPSeedKey, []byte("seed"), ctx)
 	n.core.RotateKey(tester, OTPSeedKey)
+	n.core.PutSecret(tester, "isilon-prod-01", "svc-gate", KindPassword, []byte("pw-1"))
 
-	if _, err := n.core.ScheduleDeletion(tester, OTPSeedKey, 2, 0); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("deleting the latest version: %v", err)
+	k, err := n.core.DisableKey(tester, OTPSeedKey)
+	if err != nil || k.State != StateDisabled {
+		t.Fatalf("disable: %+v %v", k, err)
 	}
-	if _, err := n.core.ScheduleDeletion(tester, OTPSeedKey, 1, 3); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("deletion in 3 days: %v", err)
+	if _, err := n.core.Encrypt(tester, OTPSeedKey, []byte("x"), ctx); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("encrypt with a disabled key: %v", err)
 	}
-	k, err := n.core.ScheduleDeletion(tester, OTPSeedKey, 1, 0)
+	if pt, err := n.core.Decrypt(tester, OTPSeedKey, ct, ctx); !errors.Is(err, ErrKeyState) || pt != nil {
+		t.Fatalf("decrypt with a disabled key: %q %v", pt, err)
+	}
+	if _, err := n.core.Rewrap(tester, OTPSeedKey, ct, ctx); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("re-wrap with a disabled key: %v", err)
+	}
+	if _, err := n.core.RotateKey(tester, OTPSeedKey); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("rotating a disabled key: %v", err)
+	}
+	if _, err := n.core.DisableKey(tester, OTPSeedKey); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("disabling twice: %v", err)
+	}
+	// Other keys are not touched.
+	if _, _, err := n.core.GetSecret(tester, "isilon-prod-01", "svc-gate", 0, ""); err != nil {
+		t.Fatalf("the vault while another key is disabled: %v", err)
+	}
+
+	// The state is kept across a restart.
+	n.restart()
+	n.unseal(0, 1, 2)
+	if _, err := n.core.Decrypt(tester, OTPSeedKey, ct, ctx); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("decrypt with a disabled key after a restart: %v", err)
+	}
+	if k, err := n.core.EnableKey(tester, OTPSeedKey); err != nil || k.State != StateActive {
+		t.Fatalf("enable: %+v %v", k, err)
+	}
+	if pt, err := n.core.Decrypt(tester, OTPSeedKey, ct, ctx); err != nil || string(pt) != "seed" {
+		t.Fatalf("decrypt after enabling again: %q %v", pt, err)
+	}
+	if _, err := n.core.EnableKey(tester, OTPSeedKey); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("enabling an active key: %v", err)
+	}
+	if _, err := n.core.DisableKey(tester, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown key: %v", err)
+	}
+
+	// With the vault key disabled, the vault neither gives nor takes.
+	if _, err := n.core.DisableKey(tester, VaultKey("kr")); err != nil {
+		t.Fatal(err)
+	}
+	if val, _, err := n.core.GetSecret(tester, "isilon-prod-01", "svc-gate", 0, ""); !errors.Is(err, ErrKeyState) || val != nil {
+		t.Fatalf("reading the vault with its key disabled: %q %v", val, err)
+	}
+	if _, err := n.core.PutSecret(tester, "isilon-prod-01", "svc-gate", KindPassword, []byte("pw-2")); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("writing the vault with its key disabled: %v", err)
+	}
+	for _, want := range []string{`"action":"key.disable","target":"otp-seed","outcome":"ok"`, `"action":"key.enable","target":"otp-seed","outcome":"ok"`} {
+		if !strings.Contains(n.auditText(), want) {
+			t.Errorf("audit log lacks %s", want)
+		}
+	}
+}
+
+// The audit log keeps being signed while the audit key is disabled for
+// callers.
+func TestDisabledAuditKeyStillSignsTheLog(t *testing.T) {
+	n := ready(t)
+	if _, err := n.core.DisableKey(tester, AuditKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.core.Sign(tester, AuditKey, []byte("m")); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("a caller signing with the disabled audit key: %v", err)
+	}
+	n.core.Encrypt(tester, OTPSeedKey, []byte("x"), nil)
+	pubs, err := n.core.PublicKeys(AuditKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1 := k.Versions[0]
-	want := n.clock.Add(DefaultDeletionDays * 24 * time.Hour)
-	if v1.State != StatePendingDeletion || v1.DeleteAfter == nil || !v1.DeleteAfter.Equal(want) {
-		t.Fatalf("scheduled version: %+v", v1)
+	keys := map[int]ed25519.PublicKey{}
+	for v, p := range pubs {
+		keys[v] = p
 	}
-	if _, err := n.core.Decrypt(tester, OTPSeedKey, old, ctx); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("decrypt with a version pending deletion: %v", err)
-	}
-
-	// Cancel, and it is recoverable.
-	if _, err := n.core.CancelDeletion(tester, OTPSeedKey, 1); err != nil {
+	rep, err := audit.Verify(strings.NewReader(n.auditText()), keys)
+	if err != nil {
 		t.Fatal(err)
 	}
-	n.core.EnableVersion(tester, OTPSeedKey, 1)
-	if _, err := n.core.Decrypt(tester, OTPSeedKey, old, ctx); err != nil {
-		t.Fatalf("decrypt after cancelling the deletion: %v", err)
+	if rep.UnsignedTail() != 0 {
+		t.Fatalf("%d entries at the end of the log are unsigned", rep.UnsignedTail())
+	}
+}
+
+func TestKeyDeletion(t *testing.T) {
+	n := ready(t)
+	ctx := map[string]string{"device": "lab-01"}
+	if _, err := n.core.CreateKey(tester, "vault-cred-lab", TypeAES); err != nil {
+		t.Fatal(err)
+	}
+	ct, _ := n.core.Encrypt(tester, "vault-cred-lab", []byte("value"), ctx)
+
+	// The keys the key node needs are never deleted.
+	for _, name := range []string{AuditKey, OTPSeedKey, VaultKey("kr")} {
+		n.core.DisableKey(tester, name)
+		if _, err := n.core.ScheduleKeyDeletion(tester, name); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("scheduling the deletion of %s: %v", name, err)
+		}
+		if _, err := n.core.EnableKey(tester, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A key has to be disabled first.
+	if _, err := n.core.ScheduleKeyDeletion(tester, "vault-cred-lab"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("scheduling the deletion of an active key: %v", err)
+	}
+	n.core.DisableKey(tester, "vault-cred-lab")
+	k, err := n.core.ScheduleKeyDeletion(tester, "vault-cred-lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := n.clock.Add(DeletionGraceDays * 24 * time.Hour)
+	if k.State != StatePendingDeletion || k.DeleteAfter == nil || !k.DeleteAfter.Equal(want) || k.System {
+		t.Fatalf("scheduled key: %+v", k)
+	}
+	if _, err := n.core.Decrypt(tester, "vault-cred-lab", ct, ctx); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("decrypt with a key pending deletion: %v", err)
+	}
+	if _, err := n.core.EnableKey(tester, "vault-cred-lab"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("enabling a key pending deletion without cancelling: %v", err)
+	}
+
+	// Cancel, and nothing is lost.
+	if k, err := n.core.CancelKeyDeletion(tester, "vault-cred-lab"); err != nil || k.State != StateDisabled || k.DeleteAfter != nil {
+		t.Fatalf("cancel: %+v %v", k, err)
+	}
+	n.core.EnableKey(tester, "vault-cred-lab")
+	if pt, err := n.core.Decrypt(tester, "vault-cred-lab", ct, ctx); err != nil || string(pt) != "value" {
+		t.Fatalf("decrypt after cancelling the deletion: %q %v", pt, err)
+	}
+	if _, err := n.core.CancelKeyDeletion(tester, "vault-cred-lab"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("cancelling when nothing is scheduled: %v", err)
 	}
 
 	// Schedule again and let the time pass.
-	if _, err := n.core.ScheduleDeletion(tester, OTPSeedKey, 1, 7); err != nil {
+	n.core.DisableKey(tester, "vault-cred-lab")
+	if _, err := n.core.ScheduleKeyDeletion(tester, "vault-cred-lab"); err != nil {
 		t.Fatal(err)
 	}
-	n.clock = n.clock.Add(7*24*time.Hour - time.Second)
+	n.clock = n.clock.Add(DeletionGraceDays*24*time.Hour - time.Second)
 	if done, err := n.core.PurgeDue(System); err != nil || done != 0 {
 		t.Fatalf("purge one second early: %d %v", done, err)
 	}
@@ -441,24 +539,75 @@ func TestScheduledDeletion(t *testing.T) {
 	if done, err := n.core.PurgeDue(System); err != nil || done != 1 {
 		t.Fatalf("purge when due: %d %v", done, err)
 	}
-	k, _ = n.core.Key(OTPSeedKey)
-	if k.Versions[0].State != StateDestroyed {
-		t.Fatalf("after purge: %+v", k.Versions[0])
+	k, _ = n.core.Key("vault-cred-lab")
+	if k.State != StateDestroyed || k.Versions[0].State != VersionRetired || k.Versions[0].Retired == nil {
+		t.Fatalf("after purge: %+v", k)
 	}
-	if _, err := n.core.CancelDeletion(tester, OTPSeedKey, 1); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("cancelling a destroyed version: %v", err)
+	for name, call := range map[string]func() error{
+		"cancel": func() error { _, err := n.core.CancelKeyDeletion(tester, "vault-cred-lab"); return err },
+		"enable": func() error { _, err := n.core.EnableKey(tester, "vault-cred-lab"); return err },
+	} {
+		if err := call(); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s on a destroyed key: %v", name, err)
+		}
+	}
+	if _, err := n.core.RotateKey(tester, "vault-cred-lab"); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("rotating a destroyed key: %v", err)
+	}
+	if _, err := n.core.CreateKey(tester, "vault-cred-lab", TypeAES); !errors.Is(err, ErrExists) {
+		t.Fatalf("reusing the name of a destroyed key: %v", err)
 	}
 	// The key material is gone from disk too, not only from memory.
 	n.restart()
 	n.unseal(0, 1, 2)
-	if _, err := n.core.Decrypt(tester, OTPSeedKey, old, ctx); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("decrypt with a destroyed version: %v", err)
+	if _, err := n.core.Decrypt(tester, "vault-cred-lab", ct, ctx); !errors.Is(err, ErrKeyState) {
+		t.Fatalf("decrypt with a destroyed key: %v", err)
 	}
 	n.core.mu.RLock()
-	gone := len(n.core.ring.Keys[OTPSeedKey].Versions[0].Material) == 0
+	gone := len(n.core.ring.Keys["vault-cred-lab"].Versions[0].Material) == 0
 	n.core.mu.RUnlock()
 	if !gone {
-		t.Fatal("destroyed version still has key material after a restart")
+		t.Fatal("destroyed key still has key material after a restart")
+	}
+	if done, err := n.core.PurgeDue(System); err != nil || done != 0 {
+		t.Fatalf("second purge: %d %v", done, err)
+	}
+}
+
+func TestRetireVersion(t *testing.T) {
+	n := ready(t)
+	// A signing key: the old version's signatures still verify.
+	n.core.CreateKey(tester, "recording-sign", TypeEd25519)
+	msg := []byte("sha256 of a session recording")
+	sig, _ := n.core.Sign(tester, "recording-sign", msg)
+	if _, err := n.core.RetireVersion(tester, "recording-sign", 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("retiring the current version: %v", err)
+	}
+	n.core.RotateKey(tester, "recording-sign")
+	k, err := n.core.RetireVersion(tester, "recording-sign", 1)
+	if err != nil || k.Versions[0].State != VersionRetired || k.Versions[1].State != VersionCurrent {
+		t.Fatalf("retire: %+v %v", k, err)
+	}
+	if ok, err := n.core.Verify("recording-sign", msg, sig); err != nil || !ok {
+		t.Fatalf("a signature of a retired version: %v %v", ok, err)
+	}
+	if _, err := n.core.RetireVersion(tester, "recording-sign", 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("retiring twice: %v", err)
+	}
+	if _, err := n.core.RetireVersion(tester, "recording-sign", 9); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown version: %v", err)
+	}
+
+	// A key whose values callers keep: the key node cannot tell whether
+	// the version is still needed, so it does not destroy it.
+	ctx := map[string]string{"user": "oh.san"}
+	ct, _ := n.core.Encrypt(tester, OTPSeedKey, []byte("seed"), ctx)
+	n.core.RotateKey(tester, OTPSeedKey)
+	if _, err := n.core.RetireVersion(tester, OTPSeedKey, 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("retiring a version of a key whose values the key node does not hold: %v", err)
+	}
+	if pt, err := n.core.Decrypt(tester, OTPSeedKey, ct, ctx); err != nil || string(pt) != "seed" {
+		t.Fatalf("decrypt after the refused retirement: %q %v", pt, err)
 	}
 }
 
@@ -492,8 +641,10 @@ func TestSignVerify(t *testing.T) {
 	// checked outside the key node with the exported public keys.
 	n.core.RotateKey(tester, "recording-sign")
 	check("recording-sign", msg, sig, true)
-	n.core.DisableVersion(tester, "recording-sign", 1)
-	check("recording-sign", msg, sig, false)
+	n.core.DisableKey(tester, "recording-sign")
+	if ok, err := n.core.Verify("recording-sign", msg, sig); !errors.Is(err, ErrKeyState) || ok {
+		t.Fatalf("verify with a disabled key: %v %v", ok, err)
+	}
 	pubs, err := n.core.PublicKeys("recording-sign")
 	if err != nil || len(pubs) != 2 || len(pubs[1]) != ed25519.PublicKeySize {
 		t.Fatalf("public keys: %v %v", pubs, err)
@@ -622,8 +773,19 @@ func TestVaultKeyRotation(t *testing.T) {
 	n.core.PutSecret(tester, "isilon-prod-01", "svc-gate", KindPassword, []byte("pw-2"))
 
 	// Version 1 of the vault key still wraps two stored secret versions.
-	if _, err := n.core.ScheduleDeletion(tester, VaultKey("kr"), 1, 0); !errors.Is(err, ErrInUse) {
-		t.Fatalf("deleting a vault key version that is in use: %v", err)
+	wrapped := func() (int, int) {
+		t.Helper()
+		k, err := n.core.Key(VaultKey("kr"))
+		if err != nil || k.Versions[0].Wrapped == nil || k.Versions[1].Wrapped == nil {
+			t.Fatalf("vault key: %+v %v", k, err)
+		}
+		return *k.Versions[0].Wrapped, *k.Versions[1].Wrapped
+	}
+	if v1, v2 := wrapped(); v1 != 2 || v2 != 1 {
+		t.Fatalf("values wrapped per version: %d and %d", v1, v2)
+	}
+	if _, err := n.core.RetireVersion(tester, VaultKey("kr"), 1); !errors.Is(err, ErrInUse) {
+		t.Fatalf("retiring a vault key version that is in use: %v", err)
 	}
 	res, err := n.core.RewrapSecrets(tester)
 	if err != nil || res.Rewrapped != 2 || res.Current != 1 || res.Failed != 0 {
@@ -632,8 +794,11 @@ func TestVaultKeyRotation(t *testing.T) {
 	if res, _ := n.core.RewrapSecrets(tester); res.Rewrapped != 0 || res.Current != 3 {
 		t.Fatalf("second rewrap: %+v", res)
 	}
-	if _, err := n.core.ScheduleDeletion(tester, VaultKey("kr"), 1, 0); err != nil {
-		t.Fatalf("deleting the old vault key version after the re-wrap: %v", err)
+	if v1, v2 := wrapped(); v1 != 0 || v2 != 3 {
+		t.Fatalf("values wrapped per version after the re-wrap: %d and %d", v1, v2)
+	}
+	if k, err := n.core.RetireVersion(tester, VaultKey("kr"), 1); err != nil || k.Versions[0].State != VersionRetired {
+		t.Fatalf("retiring the old vault key version after the re-wrap: %+v %v", k, err)
 	}
 	for dev, want := range map[string]string{"isilon-prod-01": "pw-2", "san-array-01": "pw-a"} {
 		if val, _, err := n.core.GetSecret(tester, dev, "svc-gate", 0, ""); err != nil || string(val) != want {

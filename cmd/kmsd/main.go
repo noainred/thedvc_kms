@@ -8,6 +8,8 @@
 //	kmsd seal          drop all keys from memory
 //	kmsd keys          list the purpose keys
 //	kmsd rotate NAME   add a new version to a purpose key
+//	kmsd disable NAME  stop every use of a purpose key at once
+//	kmsd enable NAME   make a disabled purpose key usable again
 //	kmsd audit-keys    print the audit log's public keys
 //	kmsd audit-verify  check an audit log file, without the key node
 //
@@ -79,6 +81,8 @@ func main() {
 		err = withAdmin(args, cmdKeys)
 	case "rotate":
 		err = withAdmin(args, cmdRotate)
+	case "disable", "enable":
+		err = withAdmin(args, func(a *admin, rest []string) error { return cmdKeyState(a, cmd, rest) })
 	case "audit-keys":
 		err = withAdmin(args, func(a *admin, _ []string) error {
 			var pubs api.PublicKeys
@@ -114,6 +118,8 @@ func usage() {
   seal          drop all keys from memory
   keys          list the purpose keys
   rotate NAME   add a new version to a purpose key
+  disable NAME  stop every use of a purpose key at once
+  enable NAME   make a disabled purpose key usable again
   audit-keys    print the audit log's public keys
   audit-verify  check an audit log file                 (-log FILE [-keys FILE])
 
@@ -320,14 +326,14 @@ func cmdKeys(a *admin, _ []string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTYPE\tLATEST\tVERSIONS\tROTATED")
+	fmt.Fprintln(w, "NAME\tTYPE\tSTATE\tLATEST\tVERSIONS\tROTATED")
 	for _, k := range out.Keys {
 		var states []string
 		for _, v := range k.Versions {
 			states = append(states, fmt.Sprintf("%d:%s", v.Version, v.State))
 		}
 		rotated := k.Versions[len(k.Versions)-1].Created.Local().Format("2006-01-02 15:04")
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", k.Name, k.Type, k.Latest, strings.Join(states, " "), rotated)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", k.Name, k.Type, k.State, k.Latest, strings.Join(states, " "), rotated)
 	}
 	return w.Flush()
 }
@@ -341,6 +347,22 @@ func cmdRotate(a *admin, args []string) error {
 		return err
 	}
 	fmt.Printf("%s is now at version %d. Older versions still decrypt and verify.\n", k.Name, k.Latest)
+	return nil
+}
+
+func cmdKeyState(a *admin, op string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: kmsd %s NAME", op)
+	}
+	var k kms.KeyInfo
+	if err := a.do("POST", "/v1/keys/"+args[0]+"/"+op, nil, &k); err != nil {
+		return err
+	}
+	if op == "disable" {
+		fmt.Printf("%s is disabled. Nothing is encrypted, decrypted or signed with it until \"kmsd enable %s\".\n", k.Name, k.Name)
+	} else {
+		fmt.Printf("%s is active again.\n", k.Name)
+	}
 	return nil
 }
 

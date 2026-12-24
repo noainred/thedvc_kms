@@ -13,7 +13,7 @@
     {
       "name": "gate-kr-01",
       "allow": ["sys.status", "keys.encrypt", "keys.decrypt", "vault.read", "vault.write"],
-      "keys": ["otp-seed"]
+      "keys": ["vault-cred-*", "otp-seed"]
     },
     {
       "name": "monitor",

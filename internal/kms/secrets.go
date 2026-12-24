@@ -371,12 +371,13 @@ func (c *Core) RewrapSecrets(a Actor) (RewrapResult, error) {
 	return res, nil
 }
 
-// secretsUsing counts the stored secret versions wrapped with one version
-// of a key. The caller holds the write lock, so no secret is being stored
-// at the same time.
-func (c *Core) secretsUsing(keyName string, version int) (int, error) {
-	n := 0
-	err := c.store.View(func(tx *storage.Tx) error {
+// vaultUsage counts the stored secret versions encrypted with each version
+// of a purpose key. What cannot be read is returned apart, so that callers
+// can count it as in use: better to refuse a deletion than to strand a
+// secret.
+func (c *Core) vaultUsage(keyName string) (byVersion map[int]int, unreadable int, err error) {
+	byVersion = map[int]int{}
+	err = c.store.View(func(tx *storage.Tx) error {
 		return tx.ForEach(storage.BucketVault, func(id string, raw []byte) error {
 			var rec secretRecord
 			if err := json.Unmarshal(raw, &rec); err != nil {
@@ -388,17 +389,23 @@ func (c *Core) secretsUsing(keyName string, version int) (int, error) {
 			for _, v := range rec.Versions {
 				e, err := parseEnvelope(v.Cipher)
 				if err != nil {
-					// Count what cannot be read as in use: better to
-					// refuse a deletion than to strand a secret.
-					n++
+					unreadable++
 					continue
 				}
-				if e.version == version {
-					n++
-				}
+				byVersion[e.version]++
 			}
 			return nil
 		})
 	})
-	return n, err
+	return byVersion, unreadable, err
+}
+
+// secretsUsing counts the stored secret versions encrypted with one
+// version of a purpose key, counting what cannot be read as in use.
+func (c *Core) secretsUsing(keyName string, version int) (int, error) {
+	byVersion, unreadable, err := c.vaultUsage(keyName)
+	if err != nil {
+		return 0, err
+	}
+	return byVersion[version] + unreadable, nil
 }

@@ -56,7 +56,9 @@ type Client struct {
 	Name  string   `json:"name"`
 	Allow []string `json:"allow"`
 	// Keys limits keys.encrypt, keys.decrypt and keys.sign to these key
-	// names. "*" means every key. Empty means none.
+	// names. A name ending in "*" covers every key that starts with what
+	// comes before it ("vault-cred-*"); "*" alone means every key. Empty
+	// means none.
 	Keys []string `json:"keys,omitempty"`
 }
 
@@ -74,7 +76,10 @@ func (c *Client) allows(perm, key string) bool {
 		return true
 	}
 	for _, k := range c.Keys {
-		if k == "*" || k == key {
+		if k == key {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(k, "*"); ok && strings.HasPrefix(key, prefix) {
 			return true
 		}
 	}
@@ -112,6 +117,11 @@ func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
 		for _, p := range c.Allow {
 			if !knownPerms[p] {
 				return nil, fmt.Errorf("api: client %q has unknown permission %q", c.Name, p)
+			}
+		}
+		for _, k := range c.Keys {
+			if k == "" || strings.Contains(strings.TrimSuffix(k, "*"), "*") {
+				return nil, fmt.Errorf("api: client %q has key pattern %q; a pattern is a key name, optionally ending in one \"*\"", c.Name, k)
 			}
 		}
 		s.clients[c.Name] = &c
@@ -320,25 +330,21 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 		if err != nil {
 			return nil, fmt.Errorf("%w: the version is not a number", kms.ErrInvalid)
 		}
-		name := r.PathValue("name")
-		switch r.PathValue("op") {
-		case "disable":
-			return s.core.DisableVersion(c.actor, name, version)
-		case "enable":
-			return s.core.EnableVersion(c.actor, name, version)
-		case "schedule-deletion":
-			var in struct {
-				Days int `json:"days"`
-			}
-			if err := decode(r, &in); err != nil {
-				return nil, err
-			}
-			return s.core.ScheduleDeletion(c.actor, name, version, in.Days)
-		case "cancel-deletion":
-			return s.core.CancelDeletion(c.actor, name, version)
+		if r.PathValue("op") != "retire" {
+			return nil, fmt.Errorf("%w: unknown operation", kms.ErrNotFound)
 		}
-		return nil, fmt.Errorf("%w: unknown operation", kms.ErrNotFound)
+		return s.core.RetireVersion(c.actor, r.PathValue("name"), version)
 	})
+	for op, fn := range map[string]func(kms.Actor, string) (kms.KeyInfo, error){
+		"disable":           s.core.DisableKey,
+		"enable":            s.core.EnableKey,
+		"schedule-deletion": s.core.ScheduleKeyDeletion,
+		"cancel-deletion":   s.core.CancelKeyDeletion,
+	} {
+		add("POST /v1/keys/{name}/"+op, PermKeysManage, false, func(c caller, r *http.Request) (any, error) {
+			return fn(c.actor, r.PathValue("name"))
+		})
+	}
 
 	type cryptoIn struct {
 		Plaintext  []byte            `json:"plaintext"`
@@ -513,7 +519,7 @@ func classify(err error) (int, string) {
 		return http.StatusBadRequest, trim(err)
 	case errors.Is(err, kms.ErrNotFound):
 		return http.StatusNotFound, trim(err)
-	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse):
+	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse), errors.Is(err, kms.ErrKeyState):
 		return http.StatusConflict, trim(err)
 	}
 	return http.StatusInternalServerError, "internal error"

@@ -167,20 +167,47 @@ func TestLocalAdminFlow(t *testing.T) {
 	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/rotate", nil, &key); code != 200 || key.Latest != 2 {
 		t.Fatalf("rotate: %d %+v", code, key)
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/versions/1/disable", nil, &key); code != 200 || key.Versions[0].State != kms.StateDisabled {
-		t.Fatalf("disable: %d %+v", code, key)
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/rotate", nil, &key); code != 200 || key.Latest != 2 {
+		t.Fatalf("rotate the signing key: %d %+v", code, key)
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/versions/1/schedule-deletion", m{"days": 10}, &key); code != 200 || key.Versions[0].State != kms.StatePendingDeletion {
-		t.Fatalf("schedule deletion: %d %+v", code, key)
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/versions/1/retire", nil, &key); code != 200 || key.Versions[0].State != kms.VersionRetired {
+		t.Fatalf("retire a version: %d %+v", code, key)
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/versions/1/cancel-deletion", nil, nil); code != 200 {
-		t.Fatalf("cancel deletion: %d", code)
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/versions/2/retire", nil, nil); code != 400 {
+		t.Fatalf("retire the current version: %d", code)
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/versions/1/explode", nil, nil); code != 404 {
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/versions/1/explode", nil, nil); code != 404 {
 		t.Fatalf("unknown version operation: %d", code)
 	}
-	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/versions/x/disable", nil, nil); code != 400 {
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/versions/x/retire", nil, nil); code != 400 {
 		t.Fatalf("version that is not a number: %d", code)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/schedule-deletion", nil, nil); code != 400 {
+		t.Fatalf("schedule the deletion of an active key: %d", code)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/disable", nil, &key); code != 200 || key.State != kms.StateDisabled {
+		t.Fatalf("disable: %d %+v", code, key)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/sign", m{"message": []byte("x")}, nil); code != 409 {
+		t.Fatalf("sign with a disabled key: %d", code)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/schedule-deletion", nil, &key); code != 200 || key.State != kms.StatePendingDeletion || key.DeleteAfter == nil {
+		t.Fatalf("schedule deletion: %d %+v", code, key)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/cancel-deletion", nil, &key); code != 200 || key.State != kms.StateDisabled {
+		t.Fatalf("cancel deletion: %d %+v", code, key)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/recording-sign/enable", nil, &key); code != 200 || key.State != kms.StateActive {
+		t.Fatalf("enable: %d %+v", code, key)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/disable", nil, nil); code != 200 {
+		t.Fatalf("disable a system key: %d", code)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/schedule-deletion", nil, nil); code != 400 {
+		t.Fatalf("schedule the deletion of a system key: %d", code)
+	}
+	if code := call(t, c, "POST", u+"/v1/keys/otp-seed/enable", nil, nil); code != 200 {
+		t.Fatalf("enable a system key: %d", code)
 	}
 	if code := call(t, c, "GET", u+"/v1/keys/nope", nil, nil); code != 404 {
 		t.Fatalf("unknown key: %d", code)
@@ -286,11 +313,37 @@ func TestClientListIsChecked(t *testing.T) {
 		"unknown permission": {{Name: "gate", Allow: []string{"keys.everything"}}},
 		"repeated name":      {{Name: "gate"}, {Name: "gate"}},
 		"empty name":         {{Allow: []string{PermStatus}}},
+		"star in the middle": {{Name: "gate", Allow: []string{PermEncrypt}, Keys: []string{"vault-*-kr"}}},
+		"two stars":          {{Name: "gate", Allow: []string{PermEncrypt}, Keys: []string{"vault-**"}}},
+		"empty key pattern":  {{Name: "gate", Allow: []string{PermEncrypt}, Keys: []string{""}}},
 	}
 	for name, clients := range bad {
 		if _, err := New(nil, clients, Hardening{}); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestKeyPatterns(t *testing.T) {
+	gate := Client{Name: "gate-kr-01", Allow: []string{PermEncrypt}, Keys: []string{"vault-cred-*", "otp-seed"}}
+	for key, want := range map[string]bool{
+		"vault-cred-kr": true, "vault-cred-us": true, "vault-cred-": true, "otp-seed": true,
+		"vault-cred": false, "vault-kr": false, "otp-seed-2": false, "audit-sign": false, "xvault-cred-kr": false,
+	} {
+		if got := gate.allows(PermEncrypt, key); got != want {
+			t.Errorf("%q with vault-cred-* and otp-seed: %v, want %v", key, got, want)
+		}
+	}
+	if gate.allows(PermDecrypt, "otp-seed") {
+		t.Error("a permission that is not listed was allowed")
+	}
+	none := Client{Name: "monitor", Allow: []string{PermEncrypt}}
+	if none.allows(PermEncrypt, "otp-seed") {
+		t.Error("a client with no key list may use a key")
+	}
+	all := Client{Name: "admin", Allow: []string{PermEncrypt}, Keys: []string{"*"}}
+	if !all.allows(PermEncrypt, "anything") {
+		t.Error("\"*\" does not cover every key")
 	}
 }
 
@@ -410,8 +463,8 @@ func TestKeyAPINeedsACertificateAndAPolicy(t *testing.T) {
 		path   string
 		body   any
 	}{
-		{"gate, a key not in its list", gate, "POST", "/v1/keys/vault-kr/encrypt", m{"plaintext": []byte("x")}},
-		{"gate, a key not in its list (decrypt)", gate, "POST", "/v1/keys/vault-kr/decrypt", m{"ciphertext": enc.Ciphertext}},
+		{"gate, a key not in its list", gate, "POST", "/v1/keys/vault-cred-kr/encrypt", m{"plaintext": []byte("x")}},
+		{"gate, a key not in its list (decrypt)", gate, "POST", "/v1/keys/vault-cred-kr/decrypt", m{"ciphertext": enc.Ciphertext}},
 		{"gate, signing", gate, "POST", "/v1/keys/audit-sign/sign", m{"message": []byte("x")}},
 		{"gate, rotating", gate, "POST", "/v1/keys/otp-seed/rotate", nil},
 		{"gate, sealing", gate, "POST", "/v1/sys/seal", nil},
@@ -434,7 +487,7 @@ func TestKeyAPINeedsACertificateAndAPolicy(t *testing.T) {
 	logText, _ := os.ReadFile(filepath.Join(f.dir, "audit.log"))
 	for _, want := range []string{
 		`"actor":"gate-kr-01"`, `"action":"api.denied"`, `"outcome":"denied"`,
-		`"actor":"gate-kr-99"`, `"target":"POST /v1/keys/vault-kr/encrypt"`, `"reason":"keys.encrypt"`,
+		`"actor":"gate-kr-99"`, `"target":"POST /v1/keys/vault-cred-kr/encrypt"`, `"reason":"keys.encrypt"`,
 	} {
 		if !strings.Contains(string(logText), want) {
 			t.Errorf("audit log lacks %s", want)

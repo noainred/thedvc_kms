@@ -42,6 +42,7 @@ var (
 	ErrInvalid            = errors.New("kms: invalid request")
 	ErrDecrypt            = errors.New("kms: decryption failed")
 	ErrInUse              = errors.New("kms: still in use")
+	ErrKeyState           = errors.New("kms: key is not active")
 	ErrAudit              = errors.New("kms: audit log unavailable")
 )
 
@@ -53,9 +54,9 @@ func isNotFound(err error) bool { return errors.Is(err, ErrNotFound) }
 
 // Names of the purpose keys made at initialization.
 const (
-	AuditKey       = "audit-sign" // signs the audit log
-	OTPSeedKey     = "otp-seed"   // encrypts users' OTP seeds
-	vaultKeyPrefix = "vault-"     // + region: encrypts device account secrets
+	AuditKey       = "audit-sign"  // signs the audit log
+	OTPSeedKey     = "otp-seed"    // encrypts users' OTP seeds
+	vaultKeyPrefix = "vault-cred-" // + region: encrypts device account secrets
 )
 
 const (
@@ -140,6 +141,17 @@ func (c *Core) Region() string { return c.region }
 // VaultKey returns the name of the purpose key that encrypts the vault of
 // a region.
 func VaultKey(region string) string { return vaultKeyPrefix + region }
+
+// isSystemKey reports whether the key node itself needs the key: the keys
+// made at initialization. They can be rotated and disabled, never deleted.
+func (c *Core) isSystemKey(name string) bool {
+	return name == AuditKey || name == OTPSeedKey || name == VaultKey(c.region)
+}
+
+// holdsValuesOf reports whether the values encrypted with a key are stored
+// in the key node, so that it can count them. That is the vault key; what
+// callers encrypt with other keys they keep themselves.
+func (c *Core) holdsValuesOf(name string) bool { return name == VaultKey(c.region) }
 
 // Status describes the seal state.
 type Status struct {
@@ -346,6 +358,10 @@ func (c *Core) clearPending() {
 
 // installSigner makes the audit log sign with the latest version of the
 // audit key. The caller holds the write lock.
+//
+// Disabling the audit key stops callers from signing with it; the key
+// node's own log keeps being signed, because an emergency is when the log
+// has to hold. If the key itself is suspect, rotate it.
 func (c *Core) installSigner() {
 	c.log.SetSigner(nil)
 	wipe(c.signKey)

@@ -118,10 +118,10 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		case <-purge.C:
 			n, err := core.PurgeDue(kms.System)
 			if err != nil && !errors.Is(err, kms.ErrSealed) && !errors.Is(err, kms.ErrNotInitialized) {
-				log.Printf("destroying key versions that are due: %v", err)
+				log.Printf("destroying keys that are due: %v", err)
 			}
 			if n > 0 {
-				log.Printf("destroyed %d key version(s) whose scheduled deletion time had passed", n)
+				log.Printf("destroyed %d key(s) whose scheduled deletion time had passed", n)
 			}
 		case err := <-errc:
 			shutdown(servers)

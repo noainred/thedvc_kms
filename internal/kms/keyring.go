@@ -18,12 +18,22 @@ const (
 	TypeEd25519 = "ed25519"    // signs and verifies
 )
 
-// States of a key version.
+// States of a key. A key is disabled, scheduled for deletion and destroyed
+// as a whole, with all its versions.
 const (
 	StateActive          = "active"           // usable
 	StateDisabled        = "disabled"         // kept, but not usable until enabled again
 	StatePendingDeletion = "pending-deletion" // not usable, destroyed after DeleteAfter
-	StateDestroyed       = "destroyed"        // the secret part is gone for good
+	StateDestroyed       = "destroyed"        // the secret parts are gone for good
+)
+
+// States of a key version, as reported. They follow from the version's
+// place in the key and are not stored.
+const (
+	VersionCurrent     = "current"      // the latest version: new encryptions and signatures use it
+	VersionDecryptOnly = "decrypt-only" // an older AES version: decrypts what it encrypted, nothing new
+	VersionVerifyOnly  = "verify-only"  // an older Ed25519 version: its signatures still verify
+	VersionRetired     = "retired"      // the secret part is gone for good
 )
 
 const keySize = 32
@@ -35,19 +45,22 @@ type keyring struct {
 }
 
 type keyEntry struct {
-	Name     string        `json:"name"`
-	Type     string        `json:"type"`
-	Created  time.Time     `json:"created"`
-	Versions []*keyVersion `json:"versions"` // Versions[i] is version i+1
+	Name    string    `json:"name"`
+	Type    string    `json:"type"`
+	Created time.Time `json:"created"`
+	State   string    `json:"state"`
+	// DeleteAfter is set while State is StatePendingDeletion.
+	DeleteAfter *time.Time    `json:"delete_after,omitempty"`
+	Versions    []*keyVersion `json:"versions"` // Versions[i] is version i+1
 }
 
 type keyVersion struct {
-	Version     int        `json:"version"`
-	Created     time.Time  `json:"created"`
-	State       string     `json:"state"`
-	DeleteAfter *time.Time `json:"delete_after,omitempty"`
+	Version int       `json:"version"`
+	Created time.Time `json:"created"`
+	// Retired is when the secret part was destroyed.
+	Retired *time.Time `json:"retired,omitempty"`
 	// Material is the AES key, or the seed of the Ed25519 private key.
-	// It is empty once the version is destroyed.
+	// It is empty once the version is retired.
 	Material []byte `json:"material,omitempty"`
 	// Public is the Ed25519 public key. It outlives the private part so
 	// that old signatures can still be checked.
@@ -55,6 +68,18 @@ type keyVersion struct {
 }
 
 func (k *keyEntry) latest() *keyVersion { return k.Versions[len(k.Versions)-1] }
+
+// retire destroys the secret part of a version. The public part of a
+// signing key stays, so that old signatures can still be checked.
+func (v *keyVersion) retire(now time.Time) {
+	wipe(v.Material)
+	v.Material = nil
+	if v.Retired == nil {
+		v.Retired = &now
+	}
+}
+
+func (v *keyVersion) retired() bool { return len(v.Material) == 0 }
 
 func (k *keyEntry) version(v int) *keyVersion {
 	if v < 1 || v > len(k.Versions) {
@@ -64,7 +89,7 @@ func (k *keyEntry) version(v int) *keyVersion {
 }
 
 func newKeyVersion(typ string, version int, now time.Time) (*keyVersion, error) {
-	v := &keyVersion{Version: version, Created: now, State: StateActive}
+	v := &keyVersion{Version: version, Created: now}
 	switch typ {
 	case TypeAES:
 		m, err := randBytes(keySize)
@@ -94,21 +119,25 @@ func (r *keyring) add(name, typ string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	r.Keys[name] = &keyEntry{Name: name, Type: typ, Created: now, Versions: []*keyVersion{v}}
+	r.Keys[name] = &keyEntry{Name: name, Type: typ, Created: now, State: StateActive, Versions: []*keyVersion{v}}
 	return nil
 }
 
 func (r *keyring) clone() *keyring {
 	out := &keyring{Keys: make(map[string]*keyEntry, len(r.Keys))}
 	for name, k := range r.Keys {
-		nk := &keyEntry{Name: k.Name, Type: k.Type, Created: k.Created}
+		nk := &keyEntry{Name: k.Name, Type: k.Type, Created: k.Created, State: k.State}
+		if k.DeleteAfter != nil {
+			t := *k.DeleteAfter
+			nk.DeleteAfter = &t
+		}
 		for _, v := range k.Versions {
 			nv := *v
 			nv.Material = append([]byte(nil), v.Material...)
 			nv.Public = append([]byte(nil), v.Public...)
-			if v.DeleteAfter != nil {
-				t := *v.DeleteAfter
-				nv.DeleteAfter = &t
+			if v.Retired != nil {
+				t := *v.Retired
+				nv.Retired = &t
 			}
 			nk.Versions = append(nk.Versions, &nv)
 		}

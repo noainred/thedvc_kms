@@ -14,43 +14,83 @@ import (
 
 var keyNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-// Deletion of a key version is scheduled, not immediate, so that a mistake
-// can be undone. These bounds are assumed values.
-const (
-	MinDeletionDays     = 7
-	MaxDeletionDays     = 90
-	DefaultDeletionDays = 30
-)
+// DeletionGraceDays is how long a key waits between being scheduled for
+// deletion and being destroyed, so that a mistake can be undone. It is an
+// assumed value.
+const DeletionGraceDays = 30
 
 // KeyInfo describes a purpose key without its secret parts.
 type KeyInfo struct {
-	Name     string        `json:"name"`
-	Type     string        `json:"type"`
-	Created  time.Time     `json:"created"`
+	Name    string    `json:"name"`
+	Type    string    `json:"type"`
+	Created time.Time `json:"created"`
+	State   string    `json:"state"`
+	// DeleteAfter is when a key scheduled for deletion will be destroyed.
+	DeleteAfter *time.Time `json:"delete_after,omitempty"`
+	// System marks the keys the key node itself needs. They cannot be
+	// deleted.
+	System   bool          `json:"system"`
 	Latest   int           `json:"latest"`
 	Versions []VersionInfo `json:"versions"`
 }
 
 // VersionInfo describes one version of a purpose key.
 type VersionInfo struct {
-	Version     int        `json:"version"`
-	Created     time.Time  `json:"created"`
-	State       string     `json:"state"`
-	DeleteAfter *time.Time `json:"delete_after,omitempty"`
-	PublicKey   []byte     `json:"public_key,omitempty"` // Ed25519 keys only
+	Version int        `json:"version"`
+	Created time.Time  `json:"created"`
+	State   string     `json:"state"`
+	Retired *time.Time `json:"retired,omitempty"`
+	// Wrapped is how many stored vault values are still encrypted with
+	// this version. It is given only for the key whose values the key
+	// node holds; for other keys the key node cannot know.
+	Wrapped   *int   `json:"wrapped,omitempty"`
+	PublicKey []byte `json:"public_key,omitempty"` // Ed25519 keys only
 }
 
-func info(k *keyEntry) KeyInfo {
-	out := KeyInfo{Name: k.Name, Type: k.Type, Created: k.Created, Latest: k.latest().Version}
+func versionState(k *keyEntry, v *keyVersion) string {
+	switch {
+	case v.retired():
+		return VersionRetired
+	case v == k.latest():
+		return VersionCurrent
+	case k.Type == TypeEd25519:
+		return VersionVerifyOnly
+	default:
+		return VersionDecryptOnly
+	}
+}
+
+// info describes a key. The caller holds a lock.
+func (c *Core) info(k *keyEntry) (KeyInfo, error) {
+	out := KeyInfo{
+		Name: k.Name, Type: k.Type, Created: k.Created, State: k.State,
+		System: c.isSystemKey(k.Name), Latest: k.latest().Version,
+	}
+	if k.DeleteAfter != nil {
+		t := *k.DeleteAfter
+		out.DeleteAfter = &t
+	}
+	var usage map[int]int
+	if c.holdsValuesOf(k.Name) {
+		u, _, err := c.vaultUsage(k.Name)
+		if err != nil {
+			return KeyInfo{}, err
+		}
+		usage = u
+	}
 	for _, v := range k.Versions {
-		vi := VersionInfo{Version: v.Version, Created: v.Created, State: v.State, PublicKey: append([]byte(nil), v.Public...)}
-		if v.DeleteAfter != nil {
-			t := *v.DeleteAfter
-			vi.DeleteAfter = &t
+		vi := VersionInfo{Version: v.Version, Created: v.Created, State: versionState(k, v), PublicKey: append([]byte(nil), v.Public...)}
+		if v.Retired != nil {
+			t := *v.Retired
+			vi.Retired = &t
+		}
+		if usage != nil {
+			n := usage[v.Version]
+			vi.Wrapped = &n
 		}
 		out.Versions = append(out.Versions, vi)
 	}
-	return out
+	return out, nil
 }
 
 // ringLocked returns the keyring, or why there is none. The caller holds
@@ -83,7 +123,11 @@ func (c *Core) ListKeys() ([]KeyInfo, error) {
 	}
 	out := make([]KeyInfo, 0, len(r.Keys))
 	for _, k := range r.Keys {
-		out = append(out, info(k))
+		ki, err := c.info(k)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ki)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -101,7 +145,30 @@ func (c *Core) Key(name string) (KeyInfo, error) {
 	if err != nil {
 		return KeyInfo{}, err
 	}
-	return info(k), nil
+	return c.info(k)
+}
+
+// changeKey runs one change on a key, records it, and returns the key as
+// it is afterwards. The caller holds the write lock.
+func (c *Core) changeKey(a Actor, action, name string, detail map[string]string, fn func(*keyEntry) error) (KeyInfo, error) {
+	if detail == nil {
+		detail = map[string]string{}
+	}
+	err := c.mutateRing(a, action, name, detail, func(r *keyring) error {
+		k, err := lookup(r, name)
+		if err != nil {
+			return err
+		}
+		return fn(k)
+	})
+	if err != nil {
+		return KeyInfo{}, err
+	}
+	return c.info(c.ring.Keys[name])
+}
+
+func notActive(k *keyEntry) error {
+	return fmt.Errorf("%w: key %q is %s", ErrKeyState, k.Name, k.State)
 }
 
 // CreateKey makes a new purpose key with one version.
@@ -118,7 +185,7 @@ func (c *Core) CreateKey(a Actor, name, typ string) (KeyInfo, error) {
 	if err != nil {
 		return KeyInfo{}, err
 	}
-	return info(c.ring.Keys[name]), nil
+	return c.info(c.ring.Keys[name])
 }
 
 // RotateKey adds a new version to a key. New encryptions and signatures use
@@ -128,10 +195,9 @@ func (c *Core) RotateKey(a Actor, name string) (KeyInfo, error) {
 	defer c.mu.Unlock()
 	now := c.now().UTC()
 	detail := map[string]string{}
-	err := c.mutateRing(a, "key.rotate", name, detail, func(r *keyring) error {
-		k, err := lookup(r, name)
-		if err != nil {
-			return err
+	return c.changeKey(a, "key.rotate", name, detail, func(k *keyEntry) error {
+		if k.State != StateActive {
+			return notActive(k)
 		}
 		v, err := newKeyVersion(k.Type, len(k.Versions)+1, now)
 		if err != nil {
@@ -141,116 +207,127 @@ func (c *Core) RotateKey(a Actor, name string) (KeyInfo, error) {
 		detail["version"] = strconv.Itoa(v.Version)
 		return nil
 	})
-	if err != nil {
-		return KeyInfo{}, err
-	}
-	return info(c.ring.Keys[name]), nil
 }
 
-// changeVersion runs one state change on an older version of a key. The
-// latest version cannot be changed: rotate first.
-func (c *Core) changeVersion(a Actor, action, name string, version int, detail map[string]string, fn func(*keyVersion) error) (KeyInfo, error) {
-	if detail == nil {
-		detail = map[string]string{}
-	}
-	detail["version"] = strconv.Itoa(version)
-	err := c.mutateRing(a, action, name, detail, func(r *keyring) error {
-		k, err := lookup(r, name)
+// DisableKey stops every use of a key at once: nothing is encrypted,
+// decrypted or signed with it until it is enabled again. Nothing is lost.
+func (c *Core) DisableKey(a Actor, name string) (KeyInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changeKey(a, "key.disable", name, nil, func(k *keyEntry) error {
+		if k.State != StateActive {
+			return notActive(k)
+		}
+		k.State = StateDisabled
+		return nil
+	})
+}
+
+// EnableKey makes a disabled key usable again, as it was.
+func (c *Core) EnableKey(a Actor, name string) (KeyInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changeKey(a, "key.enable", name, nil, func(k *keyEntry) error {
+		if k.State != StateDisabled {
+			return invalid("key %q is %s, not disabled", name, k.State)
+		}
+		k.State = StateActive
+		return nil
+	})
+}
+
+// ScheduleKeyDeletion marks a disabled key to be destroyed, with all its
+// versions, after DeletionGraceDays. Until then it stays unusable and
+// CancelKeyDeletion brings it back. It is refused for the keys the key
+// node itself needs, and while a stored vault value is still encrypted
+// with the key.
+func (c *Core) ScheduleKeyDeletion(a Actor, name string) (KeyInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	after := c.now().UTC().Add(DeletionGraceDays * 24 * time.Hour)
+	detail := map[string]string{"delete_after": after.Format(time.RFC3339)}
+	return c.changeKey(a, "key.schedule-deletion", name, detail, func(k *keyEntry) error {
+		if c.isSystemKey(name) {
+			return invalid("key %q is needed by the key node itself and cannot be deleted", name)
+		}
+		if k.State != StateDisabled {
+			return invalid("key %q is %s; disable it before scheduling its deletion", name, k.State)
+		}
+		byVersion, unreadable, err := c.vaultUsage(name)
 		if err != nil {
 			return err
+		}
+		n := unreadable
+		for _, m := range byVersion {
+			n += m
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d vault value(s) are still encrypted with key %q", ErrInUse, n, name)
+		}
+		k.State = StatePendingDeletion
+		k.DeleteAfter = &after
+		return nil
+	})
+}
+
+// CancelKeyDeletion takes a key off the deletion schedule. It comes back
+// disabled.
+func (c *Core) CancelKeyDeletion(a Actor, name string) (KeyInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changeKey(a, "key.cancel-deletion", name, nil, func(k *keyEntry) error {
+		if k.State != StatePendingDeletion {
+			return invalid("key %q is %s, not scheduled for deletion", name, k.State)
+		}
+		k.State = StateDisabled
+		k.DeleteAfter = nil
+		return nil
+	})
+}
+
+// RetireVersion destroys the secret part of an older version of a key.
+// This cannot be undone. An AES version is retired only when the key node
+// can see that no stored value is still encrypted with it; a signing
+// version keeps its public part, so its signatures still verify.
+func (c *Core) RetireVersion(a Actor, name string, version int) (KeyInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now().UTC()
+	detail := map[string]string{"version": strconv.Itoa(version)}
+	return c.changeKey(a, "key.version.retire", name, detail, func(k *keyEntry) error {
+		if k.State == StateDestroyed {
+			return notActive(k)
 		}
 		v := k.version(version)
 		if v == nil {
 			return fmt.Errorf("%w: version %d of key %q", ErrNotFound, version, name)
 		}
 		if v == k.latest() {
-			return invalid("version %d is the latest version of %q; rotate the key first", version, name)
+			return invalid("version %d is the current version of %q; rotate the key first", version, name)
 		}
-		return fn(v)
-	})
-	if err != nil {
-		return KeyInfo{}, err
-	}
-	return info(c.ring.Keys[name]), nil
-}
-
-// DisableVersion stops a version from decrypting or verifying until it is
-// enabled again.
-func (c *Core) DisableVersion(a Actor, name string, version int) (KeyInfo, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.changeVersion(a, "key.version.disable", name, version, nil, func(v *keyVersion) error {
-		if v.State != StateActive {
-			return invalid("version %d is %s", v.Version, v.State)
+		if v.retired() {
+			return invalid("version %d of %q is already retired", version, name)
 		}
-		v.State = StateDisabled
+		if k.Type == TypeAES {
+			if !c.holdsValuesOf(name) {
+				return invalid("the key node does not hold the values encrypted with %q, so it cannot tell whether version %d is still needed", name, version)
+			}
+			n, err := c.secretsUsing(name, version)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return fmt.Errorf("%w: %d vault value(s) are still encrypted with version %d of %q; re-wrap them first", ErrInUse, n, version, name)
+			}
+		}
+		v.retire(now)
 		return nil
 	})
 }
 
-// EnableVersion makes a disabled version usable again.
-func (c *Core) EnableVersion(a Actor, name string, version int) (KeyInfo, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.changeVersion(a, "key.version.enable", name, version, nil, func(v *keyVersion) error {
-		if v.State != StateDisabled {
-			return invalid("version %d is %s", v.Version, v.State)
-		}
-		v.State = StateActive
-		return nil
-	})
-}
-
-// ScheduleDeletion marks a version to be destroyed after the given number
-// of days (0 means DefaultDeletionDays). Until then it is unusable but can
-// be recovered with CancelDeletion. A version that vault secrets are still
-// wrapped with is refused: re-wrap them first.
-func (c *Core) ScheduleDeletion(a Actor, name string, version, days int) (KeyInfo, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if days == 0 {
-		days = DefaultDeletionDays
-	}
-	if days < MinDeletionDays || days > MaxDeletionDays {
-		return KeyInfo{}, invalid("deletion can be scheduled %d to %d days ahead", MinDeletionDays, MaxDeletionDays)
-	}
-	after := c.now().UTC().Add(time.Duration(days) * 24 * time.Hour)
-	detail := map[string]string{"delete_after": after.Format(time.RFC3339)}
-	return c.changeVersion(a, "key.version.schedule-deletion", name, version, detail, func(v *keyVersion) error {
-		if v.State != StateActive && v.State != StateDisabled {
-			return invalid("version %d is %s", v.Version, v.State)
-		}
-		n, err := c.secretsUsing(name, version)
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			return fmt.Errorf("%w: %d vault secret(s) are wrapped with version %d of %q; re-wrap them first", ErrInUse, n, version, name)
-		}
-		v.State = StatePendingDeletion
-		v.DeleteAfter = &after
-		return nil
-	})
-}
-
-// CancelDeletion takes a version off the deletion schedule. It comes back
-// disabled.
-func (c *Core) CancelDeletion(a Actor, name string, version int) (KeyInfo, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.changeVersion(a, "key.version.cancel-deletion", name, version, nil, func(v *keyVersion) error {
-		if v.State != StatePendingDeletion {
-			return invalid("version %d is %s", v.Version, v.State)
-		}
-		v.State = StateDisabled
-		v.DeleteAfter = nil
-		return nil
-	})
-}
-
-// PurgeDue destroys the secret part of every version whose scheduled
-// deletion time has passed, and returns how many it destroyed. This cannot
-// be undone.
+// PurgeDue destroys every key whose scheduled deletion time has passed,
+// with all its versions, and returns how many keys it destroyed. This
+// cannot be undone.
 func (c *Core) PurgeDue(a Actor) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -259,31 +336,21 @@ func (c *Core) PurgeDue(a Actor) (int, error) {
 		return 0, err
 	}
 	now := c.now().UTC()
-	type due struct {
-		name    string
-		version int
-	}
-	var list []due
+	var due []string
 	for _, k := range r.Keys {
-		for _, v := range k.Versions {
-			if v.State == StatePendingDeletion && v.DeleteAfter != nil && !v.DeleteAfter.After(now) {
-				list = append(list, due{k.Name, v.Version})
-			}
+		if k.State == StatePendingDeletion && k.DeleteAfter != nil && !k.DeleteAfter.After(now) {
+			due = append(due, k.Name)
 		}
 	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].name != list[j].name {
-			return list[i].name < list[j].name
-		}
-		return list[i].version < list[j].version
-	})
+	sort.Strings(due)
 	done := 0
-	for _, d := range list {
-		_, err := c.changeVersion(a, "key.version.destroy", d.name, d.version, nil, func(v *keyVersion) error {
-			wipe(v.Material)
-			v.Material = nil
-			v.State = StateDestroyed
-			v.DeleteAfter = nil
+	for _, name := range due {
+		_, err := c.changeKey(a, "key.destroy", name, nil, func(k *keyEntry) error {
+			for _, v := range k.Versions {
+				v.retire(now)
+			}
+			k.State = StateDestroyed
+			k.DeleteAfter = nil
 			return nil
 		})
 		if err != nil {
@@ -294,8 +361,20 @@ func (c *Core) PurgeDue(a Actor) (int, error) {
 	return done, nil
 }
 
-// useKey returns a key of the wanted type, for use with a context.
+// useKey returns an active key of the wanted type, for use with a context.
 func (c *Core) useKey(name, typ string, ctx map[string]string) (*keyEntry, error) {
+	k, err := c.findKey(name, typ, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if k.State != StateActive {
+		return nil, notActive(k)
+	}
+	return k, nil
+}
+
+// findKey returns a key of the wanted type, whatever its state.
+func (c *Core) findKey(name, typ string, ctx map[string]string) (*keyEntry, error) {
 	r, err := c.ringLocked()
 	if err != nil {
 		return nil, err
@@ -347,8 +426,8 @@ func usable(k *keyEntry, version int) (*keyVersion, error) {
 	if v == nil {
 		return nil, ErrDecrypt
 	}
-	if v.State != StateActive {
-		return nil, fmt.Errorf("%w: version %d of key %q is %s", ErrDecrypt, version, k.Name, v.State)
+	if v.retired() {
+		return nil, fmt.Errorf("%w: version %d of key %q was retired", ErrDecrypt, version, k.Name)
 	}
 	return v, nil
 }
@@ -450,15 +529,19 @@ func (c *Core) Sign(a Actor, name string, message []byte) (string, error) {
 	return out, nil
 }
 
-// Verify reports whether a signature made by Sign fits the message. A
-// disabled or pending-deletion version does not verify; a destroyed one
-// still does, because only its private part is gone.
+// Verify reports whether a signature made by Sign fits the message. A key
+// that is disabled or scheduled for deletion does not verify. A retired
+// version and a destroyed key still do, because only the private parts
+// are gone.
 func (c *Core) Verify(name string, message []byte, signature string) (bool, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	k, err := c.useKey(name, TypeEd25519, nil)
+	k, err := c.findKey(name, TypeEd25519, nil)
 	if err != nil {
 		return false, err
+	}
+	if k.State != StateActive && k.State != StateDestroyed {
+		return false, notActive(k)
 	}
 	rest, ok := strings.CutPrefix(signature, signaturePrefix)
 	if !ok {
@@ -472,9 +555,6 @@ func (c *Core) Verify(name string, message []byte, signature string) (bool, erro
 	if v == nil || len(v.Public) != ed25519.PublicKeySize {
 		return false, nil
 	}
-	if v.State != StateActive && v.State != StateDestroyed {
-		return false, nil
-	}
 	return ed25519.Verify(v.Public, message, buf[4:]), nil
 }
 
@@ -483,7 +563,7 @@ func (c *Core) Verify(name string, message []byte, signature string) (bool, erro
 func (c *Core) PublicKeys(name string) (map[int][]byte, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	k, err := c.useKey(name, TypeEd25519, nil)
+	k, err := c.findKey(name, TypeEd25519, nil)
 	if err != nil {
 		return nil, err
 	}
