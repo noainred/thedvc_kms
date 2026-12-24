@@ -306,7 +306,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 				if status == http.StatusInternalServerError {
 					s.logf("api: %s %s: %v", r.Method, r.URL.Path, err)
 				}
-				writeError(w, status, msg)
+				writeFault(w, status, msg, account.Reason(err))
 				return
 			}
 			writeJSON(w, http.StatusOK, out)
@@ -619,8 +619,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, status int, msg string) {
+func writeError(w http.ResponseWriter, status int, msg string) { writeFault(w, status, msg, "") }
+
+// writeFault is writeError with the name of what was wrong with what a
+// person typed, for the screen that shows it to them.
+func writeFault(w http.ResponseWriter, status int, msg, reason string) {
 	writeJSON(w, status, struct {
-		Error string `json:"error"`
-	}{msg})
+		Error  string `json:"error"`
+		Reason string `json:"reason,omitempty"`
+	}{msg, reason})
 }

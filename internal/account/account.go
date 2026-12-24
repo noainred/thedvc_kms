@@ -104,6 +104,37 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
+// A fault is an invalid request with a short fixed name for what was
+// wrong with it. The message is for whoever reads a log; the name is for
+// a screen, which says it in its own words.
+type fault struct{ reason, msg string }
+
+func (f *fault) Error() string { return ErrInvalid.Error() + ": " + f.msg }
+func (f *fault) Unwrap() error { return ErrInvalid }
+
+func invalidAs(reason, format string, args ...any) error {
+	return &fault{reason: reason, msg: fmt.Sprintf(format, args...)}
+}
+
+// Reason names what was wrong with what a person typed: "email",
+// "email.domain", "phone", "ip", "role", "password", "mismatch" for a
+// code, password or OTP that did not match, or a field with
+// what was wrong with it, as "name.required", "reason.long",
+// "department.characters". It is empty when the error has no such name.
+// The names are part of the key API: a screen turns them into its text.
+func Reason(err error) string {
+	var f *fault
+	switch {
+	case errors.As(err, &f):
+		return f.reason
+	case errors.Is(err, ErrWeakPassword):
+		return "password"
+	case errors.Is(err, ErrCode):
+		return "mismatch"
+	}
+	return ""
+}
+
 // Keys is the part of the key node the directory needs.
 type Keys interface {
 	Encrypt(a kms.Actor, name string, plaintext []byte, ctx map[string]string) (string, error)
@@ -194,7 +225,7 @@ func CheckRoles(roles []string) error {
 		switch r {
 		case RoleUser, RoleOperator, RoleSecurity, RoleKeyAdmin, RoleAuditor:
 		default:
-			return invalid("%q is not a role", r)
+			return invalidAs("role", "%q is not a role", r)
 		}
 		if seen[r] {
 			return invalid("role %q is given twice", r)
@@ -392,7 +423,7 @@ func normEmail(s string) (email, domain string, err error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	local, dom, ok := strings.Cut(s, "@")
 	if !ok || len(s) > 254 || !localRE.MatchString(local) || !domainRE.MatchString(dom) {
-		return "", "", invalid("that is not a mail address")
+		return "", "", invalidAs("email", "that is not a mail address")
 	}
 	return s, dom, nil
 }
@@ -405,7 +436,7 @@ func (d *Directory) CompanyAddress(s string) (string, error) {
 		return "", err
 	}
 	if !d.domains[domain] {
-		return "", invalid("use your company mail address")
+		return "", invalidAs("email.domain", "use your company mail address")
 	}
 	return email, nil
 }
@@ -414,15 +445,16 @@ func (d *Directory) CompanyAddress(s string) (string, error) {
 // no control characters.
 func text(field, s string, max int, required bool) (string, error) {
 	s = strings.TrimSpace(s)
+	name := strings.TrimPrefix(field, "the ")
 	if s == "" && required {
-		return "", invalid("%s is required", field)
+		return "", invalidAs(name+".required", "%s is required", field)
 	}
 	if len(s) > max {
-		return "", invalid("%s is too long", field)
+		return "", invalidAs(name+".long", "%s is too long", field)
 	}
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f {
-			return "", invalid("%s has characters that cannot be used", field)
+			return "", invalidAs(name+".characters", "%s has characters that cannot be used", field)
 		}
 	}
 	return s, nil
@@ -431,7 +463,7 @@ func text(field, s string, max int, required bool) (string, error) {
 func checkIP(s string) (string, error) {
 	ip, err := netip.ParseAddr(strings.TrimSpace(s))
 	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
-		return "", invalid("the IP must be one fixed address")
+		return "", invalidAs("ip", "the IP must be one fixed address")
 	}
 	return ip.Unmap().String(), nil
 }

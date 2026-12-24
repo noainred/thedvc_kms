@@ -1,0 +1,16 @@
+{
+  "listen": ":8443",
+  "tls": {
+    "cert": "/etc/dvc-gate-kms/tls/portal.pem",
+    "key": "/etc/dvc-gate-kms/tls/portal.key"
+  },
+  "key_api": {
+    "address": "kms-kr-01.corp.example:8200",
+    "ca": "/etc/dvc-gate-kms/tls/node-ca.pem",
+    "cert": "/etc/dvc-gate-kms/tls/portal-node.pem",
+    "key": "/etc/dvc-gate-kms/tls/portal-node.key"
+  },
+  "login_url": "https://gate.corp.example:9443/",
+  "contact": "보안팀(내선 1234)",
+  "mail_domain": "corp.example"
+}

@@ -1,0 +1,52 @@
+/* The portal's pages, as drawn in design/mockup (the Signup, Activate and
+   RecoveryCodes boards). Everything a page needs comes from this server. */
+@font-face{font-family:'Noto Sans KR';src:url(fonts/NotoSansKR.woff2) format('woff2');font-weight:400 700;font-display:swap}
+@font-face{font-family:'JetBrains Mono';src:url(fonts/JetBrainsMono.woff2) format('woff2');font-weight:400 500;font-display:swap}
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}
+a:hover{color:#1E3A8A}
+.wrap{min-height:100vh;box-sizing:border-box;padding:48px 24px;display:flex;align-items:center;justify-content:center}
+.card{width:100%;max-width:480px;background:#FFFFFF;border:1px solid #DFE3EA;border-radius:12px;padding:32px;box-sizing:border-box;display:flex;flex-direction:column;gap:20px}
+.brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700}
+.zone{margin-left:auto}
+.chip{display:inline-block;padding:4px 10px;border-radius:999px;font-size:13px;white-space:nowrap;background:#F3F4F6;color:#374151}
+h1{margin:0;font-size:24px;font-weight:700}
+.lead{margin:8px 0 0;font-size:14px;line-height:1.6;color:#4B5563}
+.form{display:flex;flex-direction:column;gap:20px;border:0;margin:0;padding:0;min-width:0}
+.fld{display:flex;flex-direction:column;gap:6px}
+.fld label{font-size:13px;font-weight:500}
+.hint{font-size:12px;color:#4B5563}
+.in{height:44px;padding:0 12px;border:1px solid #9CA3AF;border-radius:8px;font:inherit;font-size:14px;box-sizing:border-box;width:100%;color:inherit;background:#FFFFFF}
+textarea.in{height:auto;padding:10px 12px;resize:vertical}
+.in:disabled{background:#F4F5F7;color:#4B5563}
+.in[aria-invalid=true]{border-color:#B91C1C}
+.row{display:flex;gap:8px}
+.row .in{flex:1 1 auto;width:auto;min-width:0}
+.btn{height:44px;padding:0 20px;border-radius:8px;border:1px solid #1D4ED8;background:#1D4ED8;color:#FFFFFF;font:inherit;font-size:15px;font-weight:500;cursor:pointer}
+.btn2{height:44px;padding:0 14px;border-radius:8px;border:1px solid #1D4ED8;background:#FFFFFF;color:#1D4ED8;font:inherit;font-size:14px;font-weight:500;white-space:nowrap;cursor:pointer}
+.btn:disabled,.btn2:disabled{opacity:.5;cursor:default}
+.btn:focus-visible,.btn2:focus-visible,.in:focus-visible,a:focus-visible{outline:2px solid #1D4ED8;outline-offset:2px}
+.linkbtn{display:inline-flex;align-items:center;justify-content:center;height:44px;font-size:14px;font-weight:500}
+.outline{display:flex;align-items:center;justify-content:center;height:44px;border-radius:8px;border:1px solid #1D4ED8;color:#1D4ED8;font-size:15px;font-weight:500}
+.note{margin:0;font-size:13px;line-height:1.6;color:#4B5563}
+.qrrow{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+.qr{width:148px;height:148px;border:1px dashed #9CA3AF;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:13px;color:#4B5563;background:#F9FAFB;text-align:center}
+.qr.on{border-style:solid;border-color:#DFE3EA;background:#FFFFFF}
+.qr svg{display:block;width:140px;height:140px}
+.qrtext{flex:1 1 200px;font-size:13px;line-height:1.7;color:#4B5563}
+.mono{font-family:'JetBrains Mono',monospace;font-size:13px}
+.box{padding:16px;border-radius:8px;background:#F4F5F7;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.kv{display:flex;justify-content:space-between;gap:16px}
+.kv .k{color:#4B5563}
+.appr{padding:12px 16px 2px;border-radius:8px;background:#F4F5F7}
+.appr .head{font-size:13px;color:#4B5563;padding-bottom:8px}
+.appr .p{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-top:1px solid #DFE3EA;font-size:14px;line-height:1.5}
+.appr .n{font-weight:500}
+.codes{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.codes div{padding:10px 12px;border-radius:8px;background:#F4F5F7;text-align:center}
+.warn{padding:12px 16px;border-radius:8px;background:#FEF3C7;color:#78350F;font-size:13px;line-height:1.6}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px}
+.check input{width:20px;height:20px;margin:0 4px}
+/* Not on the boards: what a page says when something was refused. */
+.err{padding:12px 16px;border-radius:8px;background:#FEE2E2;color:#7F1D1D;font-size:13px;line-height:1.6}
+.ok{padding:12px 16px;border-radius:8px;background:#DCFCE7;color:#14532D;font-size:13px;line-height:1.6}

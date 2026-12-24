@@ -1,0 +1,9 @@
+{{define "body"}}<div><h1>이메일 인증</h1><p class="lead">입력한 주소로 6자리 인증번호를 보냈습니다. 10분 안에 입력해 주세요. 인증이 끝나야 신청이 접수됩니다.</p></div>
+{{template "alert" .}}
+<form class="form" method="post" action="/signup/code">
+<div class="fld"><label for="vc">인증번호 6자리</label><input class="in" id="vc" name="code" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus></div>
+<button class="btn" type="submit" name="action" value="verify">신청 접수</button>
+</form>
+<form class="form" method="post" action="/signup/code">
+<button class="btn2" type="submit" name="action" value="resend">인증번호 다시 받기</button>
+</form>{{end}}

@@ -1,0 +1,281 @@
+// Package keyclient is how a portal or a gate node asks the key node
+// about accounts. It speaks the key API over TLS 1.3 with a client
+// certificate, to one address, checking the key node's certificate
+// against the node CA. It keeps nothing of what passes through it.
+package keyclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"time"
+)
+
+// Config says where the key node is and who this node is.
+type Config struct {
+	// Address is the key API, as host:port. The host must be a name or
+	// address in the key node's certificate.
+	Address string
+	// CAFile holds the CA that signed the key node's certificate.
+	CAFile string
+	// CertFile and KeyFile are this node's own certificate, the one the
+	// key node's list of callers names.
+	CertFile, KeyFile string
+	// Timeout bounds one request. Zero means ten seconds.
+	Timeout time.Duration
+}
+
+// Client asks one key node.
+type Client struct {
+	base string
+	http *http.Client
+}
+
+// maxAnswer bounds what is read of an answer.
+const maxAnswer = 1 << 20
+
+// New checks the configuration and loads the certificates. It does not
+// connect: a key node that is down now may be up at the first request.
+func New(cfg Config) (*Client, error) {
+	host, port, err := net.SplitHostPort(cfg.Address)
+	if err != nil || host == "" || port == "" {
+		return nil, fmt.Errorf("keyclient: the key API address must be host:port, not %q", cfg.Address)
+	}
+	pem, err := os.ReadFile(cfg.CAFile)
+	if err != nil {
+		return nil, fmt.Errorf("keyclient: reading the node CA: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("keyclient: no certificate found in %s", cfg.CAFile)
+	}
+	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("keyclient: loading this node's certificate: %w", err)
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	tr := &http.Transport{
+		// No proxy: the key API is reached directly or not at all.
+		Proxy: nil,
+		TLSClientConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			RootCAs:      pool,
+			Certificates: []tls.Certificate{cert},
+		},
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       60 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
+	return &Client{
+		base: "https://" + net.JoinHostPort(host, port),
+		http: &http.Client{
+			Transport: tr,
+			Timeout:   timeout,
+			// The key API does not redirect; an answer that does is not it.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}, nil
+}
+
+// Error is the key node's refusal.
+type Error struct {
+	// Status is the HTTP status of the answer.
+	Status int
+	// Reason names what was wrong with what a person typed, when the
+	// key node says: "email", "email.domain", "phone", "ip", "role",
+	// "password", "name.required" and the like.
+	Reason string
+	// Message is the key node's own sentence, for a log. It holds no
+	// secret, and it is not for a person's screen.
+	Message string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("keyclient: the key node answered %d: %s", e.Status, e.Message)
+}
+
+// ErrUnreachable is returned when no answer came from the key node.
+var ErrUnreachable = errors.New("keyclient: the key node did not answer")
+
+// What kind of refusal it was, for a caller that shows it to a person.
+func refused(err error, status int) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == status
+}
+
+// Mismatch reports that a code, password or OTP did not match, or that
+// what it belonged to is gone. The key node does not say which.
+// A refusal for another cause, such as a right this node was not given,
+// is not a mismatch.
+func Mismatch(err error) bool {
+	return refused(err, http.StatusForbidden) && Reason(err) == "mismatch"
+}
+
+// Invalid reports that what was sent cannot be taken as it is.
+func Invalid(err error) bool { return refused(err, http.StatusBadRequest) }
+
+// TooMany reports that the key node wants the caller to wait.
+func TooMany(err error) bool { return refused(err, http.StatusTooManyRequests) }
+
+// Unavailable reports that the key node cannot serve now: it is sealed,
+// has no accounts set up, or did not answer.
+func Unavailable(err error) bool {
+	return errors.Is(err, ErrUnreachable) || refused(err, http.StatusServiceUnavailable)
+}
+
+// Reason returns the name the key node gave to what was wrong, or "".
+func Reason(err error) string {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Reason
+	}
+	return ""
+}
+
+func (c *Client) post(ctx context.Context, path string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		// The error of a failed request can quote the address; it never
+		// holds the body.
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
+	if err != nil {
+		return fmt.Errorf("%w: reading the answer: %v", ErrUnreachable, err)
+	}
+	if len(raw) > maxAnswer {
+		return fmt.Errorf("%w: the answer is too long", ErrUnreachable)
+	}
+	if res.StatusCode != http.StatusOK {
+		e := &Error{Status: res.StatusCode}
+		var fault struct {
+			Error  string `json:"error"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(raw, &fault) == nil {
+			e.Message, e.Reason = fault.Error, fault.Reason
+		}
+		return e
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("%w: the answer could not be read: %v", ErrUnreachable, err)
+	}
+	return nil
+}
+
+// Application is what a person fills in to ask for an account.
+type Application struct {
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Dept   string `json:"dept"`
+	Phone  string `json:"phone"`
+	IP     string `json:"ip"`
+	Role   string `json:"role"`
+	Reason string `json:"reason"`
+}
+
+// Signup hands in an application. The key node mails a code to the
+// address; the handle names the application for the steps that follow.
+func (c *Client) Signup(ctx context.Context, app Application) (handle string, err error) {
+	var out struct {
+		Handle string `json:"handle"`
+	}
+	if err := c.post(ctx, "/v1/accounts/signup", app, &out); err != nil {
+		return "", err
+	}
+	if out.Handle == "" {
+		return "", fmt.Errorf("%w: no handle in the answer", ErrUnreachable)
+	}
+	return out.Handle, nil
+}
+
+// SignupResend asks for the mail code once more.
+func (c *Client) SignupResend(ctx context.Context, handle string) error {
+	return c.post(ctx, "/v1/accounts/signup/resend", map[string]string{"handle": handle}, nil)
+}
+
+// Contact is one person who can approve.
+type Contact struct {
+	Name  string   `json:"name"`
+	Email string   `json:"email"`
+	Phone string   `json:"phone"`
+	Roles []string `json:"roles"`
+}
+
+// Receipt is what the applicant is shown once the address is verified.
+type Receipt struct {
+	ID        string    `json:"id"`
+	IP        string    `json:"ip"`
+	Expires   time.Time `json:"expires"`
+	Need      int       `json:"need"`
+	Approvers []Contact `json:"approvers"`
+}
+
+// SignupVerify hands in the mail code. With the right code the
+// application is filed and waits for its approvals.
+func (c *Client) SignupVerify(ctx context.Context, handle, code string) (Receipt, error) {
+	var out Receipt
+	err := c.post(ctx, "/v1/accounts/signup/verify", map[string]string{"handle": handle, "code": code}, &out)
+	return out, err
+}
+
+// Activation is what the person needs to set up the authenticator app.
+type Activation struct {
+	Email string `json:"email"`
+	// OTPURI holds the new OTP seed. It goes to the person's screen as
+	// a QR code and nowhere else: not to a log, not to a file.
+	OTPURI string `json:"otp_uri"`
+}
+
+// ActivationStart hands in the activation code of the approval mail.
+// Each call makes a new seed; only the last one can finish.
+func (c *Client) ActivationStart(ctx context.Context, code string) (Activation, error) {
+	var out Activation
+	if err := c.post(ctx, "/v1/accounts/activation/start", map[string]string{"code": code}, &out); err != nil {
+		return Activation{}, err
+	}
+	if out.OTPURI == "" {
+		return Activation{}, fmt.Errorf("%w: no OTP address in the answer", ErrUnreachable)
+	}
+	return out, nil
+}
+
+// ActivationFinish sets the password and the OTP. It returns the
+// recovery codes, which exist in the clear only in this answer.
+func (c *Client) ActivationFinish(ctx context.Context, code, password, otp string) ([]string, error) {
+	var out struct {
+		RecoveryCodes []string `json:"recovery_codes"`
+	}
+	in := map[string]string{"code": code, "password": password, "otp": otp}
+	if err := c.post(ctx, "/v1/accounts/activation/finish", in, &out); err != nil {
+		return nil, err
+	}
+	return out.RecoveryCodes, nil
+}

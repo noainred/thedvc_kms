@@ -56,13 +56,13 @@ func (d *Directory) person(email, name, phone, ip string) (string, string, strin
 		return "", "", "", "", err
 	}
 	if !d.domains[dom] {
-		return "", "", "", "", invalid("only company mail addresses are accepted")
+		return "", "", "", "", invalidAs("email.domain", "only company mail addresses are accepted")
 	}
 	if name, err = text("the name", name, 80, true); err != nil {
 		return "", "", "", "", err
 	}
 	if phone = strings.TrimSpace(phone); !phoneRE.MatchString(phone) {
-		return "", "", "", "", invalid("that is not a phone number")
+		return "", "", "", "", invalidAs("phone", "that is not a phone number")
 	}
 	if ip, err = checkIP(ip); err != nil {
 		return "", "", "", "", err

@@ -1,0 +1,20 @@
+{{define "page"}}<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/static/portal.css">
+</head>
+<body>
+<div class="wrap">
+<main class="card">
+<div class="brand"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span class="zone"><span class="chip">{{.Zone}}</span></span></div>
+{{template "body" .}}
+</main>
+</div>
+</body>
+</html>
+{{end}}
+{{define "alert"}}{{if .Error}}<div class="err" role="alert">{{.Error}}</div>{{end}}{{if .Notice}}<div class="ok" role="status">{{.Notice}}</div>{{end}}{{end}}

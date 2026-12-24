@@ -518,13 +518,21 @@ P.append(page('Mails','통보 메일','통보 메일','계정 신청의 단계, 
 # ---- Activate
 qr='<div role="img" aria-label="OTP 등록용 QR 코드 자리" style="width: 148px; height: 148px; border: 1px dashed #9CA3AF; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 13px; color: #4B5563; background: #F9FAFB">QR 코드</div>'
 bare('Activate','계정 활성화',f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정 활성화</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">승인 통보 메일로 받은 코드를 넣고, 비밀번호를 정한 뒤 OTP를 등록합니다. 끝나면 신청한 IP에서 역할에 맞는 화면(장비 접속 9443, 관리 콘솔 9444)이 열립니다.</p></div>
-{fld('ac','활성화 코드','text','승인 통보 메일의 코드')}
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="ac" style="font-size: 13px; font-weight: 500">활성화 코드</label><div style="display: flex; gap: 8px"><input id="ac" type="text" placeholder="승인 통보 메일의 코드" style="{inp}; flex: 1 1 auto; width: auto; min-width: 0">{btn('코드 확인')}</div><span style="font-size: 12px; color: #4B5563">코드가 확인되면 아래 칸이 열리고 QR 코드가 나타납니다.</span></div>
 {fld('np','새 비밀번호','password','','12자 이상 · 영문, 숫자, 기호 포함')}
 {fld('np2','새 비밀번호 확인','password')}
 <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center">{qr}<div style="flex: 1 1 200px; font-size: 13px; line-height: 1.7; color: #4B5563">인증 앱으로 QR 코드를 읽은 뒤, 앱에 표시된 6자리를 아래에 입력하세요. 보안 키(FIDO2)는 로그인한 뒤 내 설정에서 추가할 수 있습니다.</div></div>
 {fld('oc','OTP 6자리','text','000000')}
-<a href="Login.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">활성화하고 로그인하기</a>
-<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">코드는 한 번 쓰면 무효가 되고 5번 틀리면 폐기됩니다. 24시간이 지났거나 폐기됐다면 보안 관리자에게 새 코드를 요청하세요. 활성화가 끝나면 메일을 받을 수 없을 때 쓰는 복구 코드 6개를 한 번만 보여 줍니다.</p>""",1060)
+<a href="RecoveryCodes.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">활성화하기</a>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">코드는 한 번 쓰면 무효가 되고 5번 틀리면 폐기됩니다. 24시간이 지났거나 폐기됐다면 보안 관리자에게 새 코드를 요청하세요. 활성화가 끝나면 메일을 받을 수 없을 때 쓰는 복구 코드 6개를 한 번만 보여 줍니다.</p>""",1030)
+# ---- Recovery codes (shown once, right after activation)
+rc=''.join(f'<div style="padding: 10px 12px; border-radius: 8px; background: #F4F5F7; text-align: center">{mono(c)}</div>' for c in ['7K2MQ-X9D4T','HB3W8-NZCV6','P9DL2-GKTM4','W5QFR-J7N3B','C8VYZ-T2K9L','N4XG6-PWBR7'])
+bare('RecoveryCodes','복구 코드',f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정이 활성화됐습니다</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 복구 코드 6개를 지금 적어서 안전한 곳에 보관하세요. 이 화면을 닫으면 다시 볼 수 없습니다.</p></div>
+<div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px">{rc}</div>
+<div style="padding: 12px 16px; border-radius: 8px; background: #FEF3C7; color: #78350F; font-size: 13px; line-height: 1.6">복구 코드는 메일을 받을 수 없을 때 로그인의 이메일 인증번호를 대신합니다. 하나에 한 번만 쓸 수 있고, OTP는 그대로 필요합니다. 메일이나 메신저로 보내지 말고, PC에 파일로 저장하지 마세요.</div>
+<label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px"><input type="checkbox" style="width: 20px; height: 20px"> 복구 코드를 적어 두었습니다</label>
+<a href="Login.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">확인하고 로그인 화면으로</a>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">로그인은 신청한 IP의 PC에서 역할에 맞는 화면(장비 접속 9443, 관리 콘솔 9444)으로 합니다. 복구 코드를 다 썼거나 잃어버렸다면 보안 관리자에게 알려 주세요.</p>""",787)
 
 # ---- Network
 body=stats([('허용된 접속 IP','4','계정마다 1개 · 그 밖은 모두 차단'),('적용 대기','3','승인 대기 2 · 활성화 대기 1'),('방화벽 동기화','3 / 3 노드','마지막 적용 12-24 09:13'),('차단된 접속 시도','7','오늘 · 포트 9443과 9444')])
@@ -956,7 +964,7 @@ bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; 
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
- ('포털 · 포트 8443 · 사내망 전체',['Signup','Activate','MfaSettings','MfaEnroll']),
+ ('포털 · 포트 8443 · 사내망 전체',['Signup','Activate','RecoveryCodes','MfaSettings','MfaEnroll']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
  ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
