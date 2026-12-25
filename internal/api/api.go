@@ -659,6 +659,8 @@ func decode(r *http.Request, v any) error {
 // to show the caller.
 func classify(err error) (int, string) {
 	switch {
+	case errors.Is(err, kms.ErrSealUnrecorded):
+		return http.StatusInternalServerError, trim(err)
 	case errors.Is(err, kms.ErrAudit), errors.Is(err, account.ErrAudit):
 		return http.StatusInternalServerError, "the audit log cannot be written; nothing was done"
 	case errors.Is(err, storage.ErrUnsettled):

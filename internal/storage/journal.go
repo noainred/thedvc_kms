@@ -34,6 +34,9 @@ const (
 // taken would make another one.
 const BucketRecovery = "recovery"
 
+// KeyLink is there, in that bucket, as long as a recovery server is set.
+const KeyLink = "link"
+
 // What may wait at most. Past it the entries are of no more use than a
 // whole copy of the store, which has to be taken instead. Assumed values.
 var (
@@ -116,9 +119,10 @@ func since(tx *bolt.Tx, was int) error {
 // Confirm says that this change must not be made here before it is safe
 // elsewhere: a new key that is lost with the disk takes with it whatever
 // was encrypted with it. It fails if that cannot be had now. Without a
-// journal it does nothing.
+// recovery server it does nothing. One that is set and whose journal has not
+// begun yet, or not again after another key node led, cannot have it.
 func (t *Tx) Confirm() error {
-	if _, on := t.Journal(); !on || t.confirm {
+	if _, on := t.Journal(); t.confirm || !on && t.Get(BucketRecovery, KeyLink) == nil {
 		return nil
 	}
 	if t.confirmer == nil {
@@ -175,6 +179,9 @@ func (s *Store) journal(t *Tx) (*Change, error) {
 	out := t.tx.Bucket([]byte(bucketOutbox))
 	c := &Change{Number: headOf(out) + 1, At: time.Now().UTC(), Writes: t.writes}
 	if _, on := t.Journal(); !on {
+		if t.confirm {
+			return nil, errors.New("storage: the journal has not begun, so the change cannot be safe elsewhere first")
+		}
 		return c, set(out, outboxHead, c.Number)
 	}
 	if t.broken {

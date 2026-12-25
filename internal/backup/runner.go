@@ -51,14 +51,16 @@ type Config struct {
 	Failed func(a kms.Actor, reason string) error
 	Logf   func(string, ...any)
 	Now    func() time.Time // nil means time.Now
+	// Busy is held while a backup is made. Runners that follow each other
+	// share it: one of before may still be waiting for its disk.
+	Busy *sync.Mutex // nil: one of its own
 }
 
 // Runner makes the backups of a key node: every day, and soon after a
 // change of the keys, for a key that is in no backup is lost with the disk.
 type Runner struct {
-	cfg  Config
-	at   time.Duration // since midnight
-	busy sync.Mutex
+	cfg Config
+	at  time.Duration // since midnight
 }
 
 // Last is what is known of the backups, kept in the store.
@@ -110,6 +112,9 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.Busy == nil {
+		cfg.Busy = new(sync.Mutex)
 	}
 	return &Runner{cfg: cfg, at: at}, nil
 }
@@ -208,8 +213,8 @@ func (r *Runner) Dir() string { return r.cfg.Dir }
 
 // Running reports whether one is being made.
 func (r *Runner) Running() bool {
-	if r.busy.TryLock() {
-		r.busy.Unlock()
+	if r.cfg.Busy.TryLock() {
+		r.cfg.Busy.Unlock()
 		return false
 	}
 	return true
@@ -223,11 +228,11 @@ func (r *Runner) Start(a kms.Actor) error {
 	case st.Sealed:
 		return kms.ErrSealed
 	}
-	if !r.busy.TryLock() {
+	if !r.cfg.Busy.TryLock() {
 		return ErrBusy
 	}
 	go func() {
-		defer r.busy.Unlock()
+		defer r.cfg.Busy.Unlock()
 		if _, err := r.locked(a); err != nil {
 			r.cfg.Logf("backup: %v", err)
 		}
@@ -238,10 +243,10 @@ func (r *Runner) Start(a kms.Actor) error {
 // Make makes one now. It is on record whether it worked or not, and one
 // that is not on record is not kept.
 func (r *Runner) Make(a kms.Actor) (Last, error) {
-	if !r.busy.TryLock() {
+	if !r.cfg.Busy.TryLock() {
 		return Last{}, ErrBusy
 	}
-	defer r.busy.Unlock()
+	defer r.cfg.Busy.Unlock()
 	return r.locked(a)
 }
 

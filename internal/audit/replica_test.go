@@ -15,11 +15,22 @@ type group struct {
 	err    error
 	leader *Log
 	lines  [][]byte
+	later  []Event
 }
 
-func (g *group) Leads() bool { return g.leads }
+func (g *group) Term() uint64 {
+	if g.leads {
+		return 7
+	}
+	return 0
+}
 
-func (g *group) Propose(line []byte) error {
+func (g *group) Later(ev Event) { g.later = append(g.later, ev) }
+
+func (g *group) Propose(term uint64, line []byte) error {
+	if term != 7 {
+		return errors.New("another term")
+	}
 	if g.err != nil {
 		return g.err
 	}

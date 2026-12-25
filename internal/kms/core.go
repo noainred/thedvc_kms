@@ -46,6 +46,8 @@ var (
 	ErrInUse              = errors.New("kms: still in use")
 	ErrKeyState           = errors.New("kms: key is not active")
 	ErrAudit              = errors.New("kms: audit log unavailable")
+	// ErrSealUnrecorded reports a key node that was sealed without a record.
+	ErrSealUnrecorded = errors.New("kms: the key node is sealed, but that is not on record yet")
 )
 
 func invalid(format string, args ...any) error {
@@ -412,9 +414,9 @@ func (c *Core) Quorum(a Actor, purpose string, shares [][]byte) error {
 	return c.finish(a, action, purpose, detail, nil)
 }
 
-// Seal drops the root key and every purpose key from memory. The key node
-// is sealed when Seal returns, even if it returns an error for an audit
-// record that could not be written.
+// Seal drops the root key and every purpose key from memory. That comes
+// first and always happens: it is the one thing that is not left undone for
+// want of a record. If there is none, the error is ErrSealUnrecorded.
 func (c *Core) Seal(a Actor) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -424,15 +426,36 @@ func (c *Core) Seal(a Actor) error {
 	if c.root == nil {
 		return nil
 	}
-	err := c.finish(a, "sys.seal", "", nil, nil)
-	c.sealLocked()
-	return err
+	return c.sealAnd(audit.Event{Actor: a.Name, Source: a.Source, Action: "sys.seal", Outcome: audit.OutcomeOK})
+}
+
+// sealAnd seals the key node and then records it, which can take a while.
+// Only the key the audit log is signed with stays until then.
+func (c *Core) sealAnd(ev audit.Event) error {
+	c.dropKeys()
+	_, err := c.log.Append(ev)
+	c.dropSigner()
+	if err == nil {
+		return nil
+	}
+	if c.log.Later(ev) {
+		return fmt.Errorf("%w; it will be as soon as a key node leads (%v)", ErrSealUnrecorded, err)
+	}
+	return fmt.Errorf("%w (%v)", ErrSealUnrecorded, err)
 }
 
 func (c *Core) sealLocked() {
+	c.dropSigner()
+	c.dropKeys()
+}
+
+func (c *Core) dropSigner() {
 	c.log.SetSigner(nil)
 	wipe(c.signKey)
 	c.signKey = nil
+}
+
+func (c *Core) dropKeys() {
 	wipe(c.root)
 	c.root = nil
 	c.ring.wipe()

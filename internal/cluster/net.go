@@ -57,7 +57,7 @@ type Member struct {
 	Address string `json:"address"` // host:port
 	Pin     string `json:"pin"`     // SHA-256 of its public key
 	// Standby is set for one in another place, which has everything and has
-	// no say in what is decided.
+	// no say in what is decided: it is given entries and can give none.
 	Standby bool `json:"standby,omitempty"`
 	// Voter is set once it counts for the majority.
 	Voter bool `json:"voter,omitempty"`
@@ -134,33 +134,66 @@ type Own struct {
 // LoadOwn reads the key of this member, or makes it.
 func LoadOwn(dir, name string) (Own, error) {
 	path := filepath.Join(dir, fileOwn)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		cert, key, err := stream.NewCert(name)
-		if err != nil {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if _, err := newOwn(dir, name); err != nil {
 			return Own{}, err
 		}
-		defer clear(key)
-		raw = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})
-		raw = append(raw, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
-		tmp := path + "." + stream.NewID()
-		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		if err := takeNew(dir); err != nil {
 			return Own{}, err
 		}
-		err = os.Link(tmp, path)
-		os.Remove(tmp)
-		if err != nil && !errors.Is(err, os.ErrExist) {
-			return Own{}, err
-		}
-		if err := syncDir(dir); err != nil {
-			return Own{}, err
-		}
-		if raw, err = os.ReadFile(path); err != nil {
-			return Own{}, err
-		}
-	} else if err != nil {
+	}
+	return readOwn(path)
+}
+
+// newOwn makes a key and puts it next to the one there may be. It is the
+// key of this member once takeNew was called.
+func newOwn(dir, name string) (Own, error) {
+	cert, key, err := stream.NewCert(name)
+	if err != nil {
 		return Own{}, err
 	}
+	defer clear(key)
+	raw := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})
+	raw = append(raw, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
+	defer clear(raw)
+	path := filepath.Join(dir, fileOwn+".new")
+	if err := discard(path); err != nil {
+		return Own{}, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return Own{}, fmt.Errorf("cluster: %w", err)
+	}
+	_, err = f.Write(raw)
+	if err := errors.Join(err, f.Sync(), f.Close(), syncDir(dir)); err != nil {
+		return Own{}, fmt.Errorf("cluster: %w", err)
+	}
+	return readOwn(path)
+}
+
+// takeNew puts the key newOwn made in its place. The one of before, which
+// may lie in a copy of this disk too, is of no use to anybody then.
+func takeNew(dir string) error {
+	path := filepath.Join(dir, fileOwn)
+	old, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cluster: %w", err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		return fmt.Errorf("cluster: %w", err)
+	}
+	if err := syncDir(dir); err != nil || old == nil {
+		return err
+	}
+	return errors.Join(zero(old), old.Close())
+}
+
+func readOwn(path string) (Own, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Own{}, fmt.Errorf("cluster: %w", err)
+	}
+	defer clear(raw)
 	fi, err := os.Stat(path)
 	if err != nil {
 		return Own{}, err
@@ -179,31 +212,74 @@ func LoadOwn(dir, name string) (Own, error) {
 	return Own{Cert: c, Pin: stream.PinText(stream.Pin(leaf))}, nil
 }
 
-// peers knows who is a member. The list of members this node has may be
-// older than the cluster: it was off when another one joined, and that one
-// now leads and is the only one who could tell. Then a member this node
-// does know is asked, and its word counts: whoever is a member is trusted
-// with everything already.
+// ownOf reads the key of a member whose replicated log this is. A key node
+// that joins gets a new one each time, and a crash may have come between
+// the log, which says which key it is, and the key taking its place.
+func ownOf(dir string, log *logFile) (Own, error) {
+	var want string
+	if err := log.view(func(tx *bolt.Tx) error { want = string(tx.Bucket(bucketMeta).Get(keyOwn)); return nil }); err != nil {
+		return Own{}, err
+	}
+	path := filepath.Join(dir, fileOwn)
+	own, err := readOwn(path)
+	if err == nil && (own.Pin == want || want == "") {
+		return own, discard(path + ".new")
+	}
+	if next, err2 := readOwn(path + ".new"); err2 == nil && next.Pin == want {
+		return next, takeNew(dir)
+	}
+	if err == nil {
+		err = fmt.Errorf("cluster: the key in %s is not the one the others know this key node by", path)
+	}
+	return Own{}, err
+}
+
+// peers knows who is a member. That is what the list in the replicated log
+// says.
+//
+// That list may be older than the cluster: this node was off when another
+// one joined, and that one now leads and is the only one who could tell.
+// Only then, while there is no leader this node knows of, the members it
+// does know are asked, and the word of one of them counts until there is
+// one. It is not kept any longer, and it is never kept on the disk: a
+// member that was taken out, because it is somebody else's by now, must not
+// go on having its say through what it said before.
 type peers struct {
 	own  Own
 	log  *logFile
 	logf func(string, ...any)
 	net  func(ctx context.Context, network, address string) (net.Conn, error) // nil: the usual
+	// heard is told that a member vouched for one this node did not know.
+	heard func(from, of Member)
 
-	mu      sync.Mutex
-	vouched roll                 // counts while it is newer than the list in the log
-	asked   map[string]time.Time // for whom, and when
-	asking  bool
+	mu    sync.Mutex
+	given roll                            // what the leader said when this one joined; until there is a list in the log
+	told  *roll                           // what a member said
+	leads func() (pin string, known bool) // whom this node takes for the leader; nil: it cannot tell yet
+	last  *inquiry
+}
+
+// inquiry is one round of questions. Everybody who is not known waits for
+// the same one: strangers cannot keep a member from being asked about.
+type inquiry struct {
+	done chan struct{} // closed when the answers are there
+	at   time.Time     // when they were
+	said []saying
+}
+
+type saying struct {
+	from Member
+	list roll
 }
 
 func newPeers(own Own, log *logFile, logf func(string, ...any)) (*peers, error) {
-	p := &peers{own: own, log: log, logf: logf, asked: map[string]time.Time{}}
+	p := &peers{own: own, log: log, logf: logf, heard: func(Member, Member) {}}
 	var list *roll
 	if err := log.view(func(tx *bolt.Tx) error { return readMeta(tx, keyMembers, &list) }); err != nil {
 		return nil, err
 	}
 	if list != nil {
-		p.vouched = *list
+		p.given = *list
 	}
 	return p, nil
 }
@@ -216,88 +292,130 @@ func byPin(list []Member, pin string) (Member, bool) {
 	return list[i], true
 }
 
-// list is the newest list of members this node knows of. Without one it
-// knows nobody.
+// sees sets how this node tells who leads.
+func (p *peers) sees(leads func() (string, bool)) {
+	p.mu.Lock()
+	p.leads = leads
+	p.mu.Unlock()
+}
+
+// list is the list of members this node goes by. Without one it knows
+// nobody.
 func (p *peers) list() roll {
-	here, err := p.log.roll()
+	here := p.here()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.told == nil {
+		return here
+	}
+	if p.told.Index <= here.Index || p.settled(here) {
+		p.told = nil
+		return here
+	}
+	return *p.told
+}
+
+// here is the list in the log.
+func (p *peers) here() roll {
+	r, err := p.log.roll()
 	if err != nil {
 		p.logf("%v", err)
 		return roll{}
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.vouched.Index > here.Index {
-		return p.vouched
+	if r.Index == 0 {
+		return p.given
 	}
-	return here
+	return r
+}
+
+// settled reports whether somebody leads whom the list in the log names,
+// this node included. Then that one says who is a member, and nobody else.
+// The caller holds mu.
+func (p *peers) settled(here roll) bool {
+	if p.leads == nil {
+		return true
+	}
+	pin, known := p.leads()
+	if !known {
+		return false
+	}
+	_, ok := byPin(here.Members, pin)
+	return ok
 }
 
 // find says who has the key, if it is a member's.
 func (p *peers) find(pin string) (Member, bool) { return byPin(p.list().Members, pin) }
 
-const askAgain = 5 * time.Second
+const (
+	askAgain = 2 * time.Second // for new answers
+	askFor   = 2 * time.Second // and no longer than that
+)
 
 // inquire asks the members this node knows whether they know the key.
 func (p *peers) inquire(pin string) bool {
+	here := p.here()
 	p.mu.Lock()
-	now := time.Now()
-	for k, at := range p.asked {
-		if now.Sub(at) > askAgain {
-			delete(p.asked, k)
-		}
-	}
-	_, again := p.asked[pin]
-	if again || p.asking || len(p.asked) > 32 {
+	if p.settled(here) {
 		p.mu.Unlock()
 		return false
 	}
-	p.asked[pin], p.asking = now, true
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.asking = false
-		p.mu.Unlock()
-	}()
-	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
-	defer stop()
-	here := p.list()
-	answers := make(chan roll, len(here.Members))
-	n := 0
-	for _, m := range here.Members {
-		if m.Pin == p.own.Pin {
-			continue
-		}
-		n++
-		go func() {
-			var a roll
-			if err := p.ask(ctx, m, http.MethodGet, "/v1/members", nil, &a); err != nil {
-				a = roll{}
+	q := p.last
+	if q != nil {
+		select {
+		case <-q.done:
+			if time.Since(q.at) >= askAgain {
+				q = nil
 			}
-			answers <- a
-		}()
+		default:
+		}
 	}
-	for range n {
-		a := <-answers
-		if a.Index <= here.Index || slices.ContainsFunc(a.Members, func(m Member) bool { return m.check() != nil }) {
-			continue
-		}
-		if m, ok := byPin(a.Members, pin); ok {
-			p.logf("cluster: %s is a member this key node had not heard of", m.Name)
-			if err := p.vouch(a); err != nil {
-				p.logf("cluster: %v", err)
+	if q == nil {
+		q = &inquiry{done: make(chan struct{})}
+		p.last = q
+		go p.round(q, here)
+	}
+	p.mu.Unlock()
+	<-q.done
+	for _, s := range q.said {
+		if m, ok := byPin(s.list.Members, pin); ok && s.list.Index > here.Index {
+			p.mu.Lock()
+			if p.settled(here) {
+				p.mu.Unlock()
+				return false
 			}
+			p.told = &s.list
+			p.mu.Unlock()
+			p.logf("cluster: %s is a member this key node had not heard of; %s says so", m.Name, s.from.Name)
+			p.heard(s.from, m)
 			return true
 		}
 	}
 	return false
 }
 
-// vouch stores a list of members another one gave.
-func (p *peers) vouch(list roll) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.vouched = list
-	return p.log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyMembers, list) })
+// round asks all of them at once. A standby is not asked: it has no say.
+func (p *peers) round(q *inquiry, here roll) {
+	ctx, stop := context.WithTimeout(context.Background(), askFor)
+	defer stop()
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	for _, m := range here.Members {
+		if m.Pin == p.own.Pin || m.Standby {
+			continue
+		}
+		all.Go(func() {
+			var a roll
+			if err := p.ask(ctx, m, http.MethodGet, "/v1/members", nil, &a); err != nil || slices.ContainsFunc(a.Members, func(m Member) bool { return m.check() != nil }) {
+				return
+			}
+			mu.Lock()
+			q.said = append(q.said, saying{m, a})
+			mu.Unlock()
+		})
+	}
+	all.Wait()
+	q.at = time.Now()
+	close(q.done)
 }
 
 // dial connects to a member and to nobody else.
@@ -513,19 +631,20 @@ func (p *port) serve() {
 					return stream.ErrPeer
 				}
 				pin = stream.PinText(stream.Pin(cs.PeerCertificates[0]))
-				if m, ok := p.peers.find(pin); ok {
-					name = m.Name
+				m, ok := p.peers.find(pin)
+				if !ok && cs.NegotiatedProtocol == protoAsk && p.guest() {
 					return nil
 				}
-				if cs.NegotiatedProtocol == protoAsk && p.guest() {
-					return nil
+				if !ok && p.peers.inquire(pin) {
+					m, ok = p.peers.find(pin)
 				}
-				if p.peers.inquire(pin) {
-					m, _ := p.peers.find(pin)
-					name = m.Name
-					return nil
+				// The library speaks as the one who leads or wants to. A
+				// standby is never either.
+				if !ok || m.Standby && cs.NegotiatedProtocol != protoAsk {
+					return stream.ErrPeer
 				}
-				return stream.ErrPeer
+				name = m.Name
+				return nil
 			}
 			c := tls.Server(raw, cfg)
 			ctx, stop := context.WithTimeout(context.Background(), shake)

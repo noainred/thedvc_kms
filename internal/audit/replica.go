@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,13 +21,18 @@ import (
 
 // Replicator gives an entry to the other logs.
 type Replicator interface {
-	// Leads reports whether entries are made here.
-	Leads() bool
+	// Term returns the term this log makes entries in, or zero if another
+	// one makes them.
+	Term() uint64
 	// Propose returns once most of the logs have the line, and this one has
-	// taken it by Follow.
-	Propose(line []byte) error
+	// taken it by Follow. term is what Term returned before the line was
+	// made: if another one has made entries since then, the line does not
+	// follow the last one any more and must not get through.
+	Propose(term uint64, line []byte) error
 	// Forward has the leader make an entry of what happened here.
 	Forward(ev Event) (Entry, error)
+	// Later has it made as soon as there is a leader. It does not wait.
+	Later(ev Event)
 }
 
 // ErrDiverged reports a log that is not what the leader holds.
@@ -37,6 +43,25 @@ func (l *Log) SetReplicator(r Replicator) {
 	l.turn.Lock()
 	defer l.turn.Unlock()
 	l.repl = r
+}
+
+// Later records what has happened already and could not be recorded, once
+// that is possible again. It returns false if this log is by itself: then
+// there is no other time than now.
+func (l *Log) Later(ev Event) bool {
+	l.turn.Lock()
+	repl := l.repl
+	l.turn.Unlock()
+	if repl == nil {
+		return false
+	}
+	ev.Detail = maps.Clone(ev.Detail)
+	if ev.Detail == nil {
+		ev.Detail = map[string]string{}
+	}
+	ev.Detail["happened"] = l.now().UTC().Format(time.RFC3339)
+	repl.Later(ev)
+	return true
 }
 
 // Follow takes a line the leader made. One that is here already is passed

@@ -1293,6 +1293,62 @@ Key share, 1 of 3:
 Key share, 2 of 3:
 Key share, 3 of 3:'''.split(chr(10)))}
 {nt('-before 로 시각을 정하면 그때의 상태로 만듭니다. 기록이 빠지거나 바뀌었으면 복원하지 않습니다. -check 를 붙이면 아무것도 바꾸지 않고 끝까지 열어 봅니다.')}""",note='설명: 시안에는 없던 "잇기" 명령과, 시안의 복원 절차 가운데 서버에서 치는 부분입니다. 코드와 숫자는 예시입니다.')
+bare('KeyNodes','키 노드 여러 대 · 서버에서 쓰는 명령',f"""{hd('세 대를 하나로 묶기','첫 번째 노드에서 시작하고, 나머지를 한 대씩 들입니다. 이유와 결재자 1명의 OTP가 필요하고, 들인 사실은 메일로 갑니다.')}
+{term('''[kms-kr-01]# kmsd cluster invite
+Why is this needed? It is recorded: 3중화
+Let one more key node have everything this one
+has, encrypted? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+Type this at the new key node, once, until 10:40:
+
+  kmsd cluster join 10.20.0.11:8201
+
+Code: K7QF2M-9TXAEN-…
+
+Whoever has the code can bring in a machine of
+theirs. Do not mail it.'''.split(chr(10)))}
+{term('''[kms-kr-02]# kmsd cluster join 10.20.0.11:8201
+Code, from "kmsd cluster invite" there:
+
+[kms-kr-02]# kmsd unseal
+Key share, 1 of 3:'''.split(chr(10)))}
+{term('''[kms-kr-01]# kmsd cluster status
+cluster  kms-kr-01; kms-kr-01 leads;
+         3 of 3 are well
+
+NAME       ROLE     SEALED  BEHIND  STATE
+kms-kr-01  leads    no      0       well
+kms-kr-02  follows  no      0       well
+kms-kr-03  follows  no      0       well
+kms-us-01  standby  yes     0       well'''.split(chr(10)))}
+{nt('시안의 "노드 인증서" 대신 미리 기억한 공개 키로 서로를 알아봅니다. 노드 CA의 키는 봉인된 저장소 안에 있는데, 정전 뒤처럼 모두 봉인된 때에도 만나야 하기 때문입니다.')}""",1280,maxw=560,zone='키 노드 서버의 로컬 터미널',second=f"""{hd('한 대만 남았을 때','대기 복제본이나 남은 한 대를 새 원본으로 승격합니다. 다른 노드를 네트워크에서 떼거나 디스크를 지운 뒤에 합니다.')}
+{term('''[kms-us-01]# kmsd cluster promote
+kms-us-01 goes on alone from here, with
+everything it was given. What the others did and
+could not pass on is lost.
+
+None of the others may start again as it is:
+kms-kr-01, kms-kr-02, kms-kr-03.
+There would be two that take themselves for the
+original. Take them off the network, or erase
+their disks, before you go on.
+
+Why is this needed? It is recorded and mailed:
+주 리전 화재
+Are all of them down, for good? Type promote:
+promote
+
+Whoever enters a share agrees to this. 3 shares
+are needed, from 3 people.
+Key share 1 of 3:
+Key share 2 of 3:
+Key share 3 of 3:
+
+kms-us-01 is the original now and works.'''.split(chr(10)))}
+{nt('시안은 "운영자가 요청하고 결재자 1명이 승인"이었습니다. 리더가 없는 동안에는 감사 기록을 남길 수 없어 OTP를 확인할 수 없으므로, 키 조각을 가진 세 사람이 결정합니다. 비상 복구와 같습니다. 첫 기록과 메일에 이유와 조각 번호가 남습니다.')}
+{nt('다른 노드가 하나라도 닿으면 하지 않습니다. 꺼져 있는 동안 빠진 노드도 마찬가지입니다. 거절된 승격은 기록에 남습니다. 과반이 살아 있으면 승격이 필요 없습니다. 몇 초 안에 저절로 이어집니다.')}""",note='설명: 시안의 "클러스터 노드"와 "대기 복제본 승격" 가운데 만들어진 부분입니다. 화면이 아니라 서버의 명령입니다. 시안의 개요와 상태 · 알림 화면은 아직 만들지 않았습니다. 코드와 숫자는 예시입니다.')
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1302,7 +1358,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
- ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey','CertsBuilt','NodeEnroll','RecoveryBuilt','RecoveryPair'])]
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey','CertsBuilt','NodeEnroll','RecoveryBuilt','RecoveryPair','KeyNodes'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

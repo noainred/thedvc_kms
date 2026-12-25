@@ -233,7 +233,7 @@ type word struct {
 }
 
 const (
-	keyLink   = "link"
+	keyLink   = storage.KeyLink
 	keyStream = "stream"
 	keyAt     = "position"
 	keyCopy   = "copy"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Makes the release bundle that dvc-release signs and dvc-upgrade installs:
-# a tar.gz with VERSION and the programs of the four kinds of server, kmsd,
-# dvc-gate, dvc-portal and dvc-recovery, in bin. A server runs the one it is
-# set up for.
+# a tar.gz with VERSION, the LICENSES of what is linked in, and in bin the
+# programs of the four kinds of server: kmsd, dvc-gate, dvc-portal and
+# dvc-recovery. A server runs the one it is set up for.
 #
 #   scripts/bundle.sh VERSION [DIR]     (DIR defaults to ./dist)
 #   GOARCH=arm64 scripts/bundle.sh VERSION
@@ -12,7 +12,7 @@
 # byte for byte, so that someone else can check a bundle by building it.
 set -euo pipefail
 
-[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.5.0" >&2; exit 2; }
 
@@ -35,11 +35,12 @@ for program in kmsd dvc-gate dvc-portal dvc-recovery; do
 	chmod 0755 "$work/bin/$program"
 done
 printf '%s\n' "$version" > "$work/VERSION"
+GOARCH=$arch "$top/scripts/licenses.sh" kmsd dvc-gate dvc-portal dvc-recovery > "$work/LICENSES"
 chmod 0755 "$work/bin"
-chmod 0644 "$work/VERSION"
+chmod 0644 "$work/VERSION" "$work/LICENSES"
 
 file=$out/dvc-gate-kms-$version-linux-$arch.tar.gz
 tar -C "$work" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@$when" \
-	-cf - VERSION bin | gzip -n -9 > "$file"
+	-cf - VERSION LICENSES bin | gzip -n -9 > "$file"
 echo "$file"
 sha256sum "$file" | cut -d' ' -f1

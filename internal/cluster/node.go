@@ -16,7 +16,9 @@
 //
 // The members trust each other. Whoever takes over one of them completely
 // can become the leader, and a leader can write anything. The algorithm
-// protects from failures, not from a member that lies.
+// protects from failures, not from a member that lies. Once such a member
+// was taken out, though, nothing it said counts any more. A standby cannot
+// lead and cannot write.
 //
 // Not reviewed by an independent party yet.
 package cluster
@@ -28,11 +30,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -85,13 +89,11 @@ type Leading struct {
 
 // Kinds of Event.
 const (
-	EventLeader  = "leader"  // another member leads
-	EventAway    = "away"    // a member cannot be reached
-	EventBehind  = "behind"  // a member is there and does not keep up
-	EventHalted  = "halted"  // a member cannot follow; Reason says why
-	EventBack    = "back"    // it is well again
-	EventJoined  = "joined"  // a member came in
-	EventRemoved = "removed" // a member was taken out
+	EventLeader = "leader" // another member leads
+	EventAway   = "away"   // a member cannot be reached
+	EventBehind = "behind" // a member is there and does not keep up
+	EventHalted = "halted" // a member cannot follow; Reason says why
+	EventBack   = "back"   // it is well again
 )
 
 // Event is something people are to hear of.
@@ -125,6 +127,11 @@ type Config struct {
 	// Tell passes on what people are to hear of. It is called at the leader
 	// only, while Lead runs, and must not block.
 	Tell func(Event)
+	// Members is given the list of members once it is decided, by every
+	// leader when it begins and after each change. Who came in and who is
+	// out is to be told from that: the leader that made a change may be gone
+	// before it knows that it went through. It must not block.
+	Members func([]Member)
 	// Last is called when the member stops, while it can still record.
 	Last func()
 	Logf func(format string, args ...any)
@@ -156,7 +163,9 @@ type Node struct {
 	view    map[string]*sight // the other members, as the leader sees them
 	invited *invitation
 	owed    []audit.Entry // records of what may not have happened
-	notes   []audit.Event // that nobody waits for
+	notes   []audit.Event // see Later
+	quota   map[string]*quota
+	ending  atomic.Bool // this member is to stop
 
 	quit chan struct{}
 	all  sync.WaitGroup
@@ -179,6 +188,9 @@ func (c *Config) defaults() error {
 	}
 	if c.Tell == nil {
 		c.Tell = func(Event) {}
+	}
+	if c.Members == nil {
+		c.Members = func([]Member) {}
 	}
 	if c.Last == nil {
 		c.Last = func() {}
@@ -243,14 +255,17 @@ func Begin(cfg Config) error {
 	if in, err := In(cfg.Dir); err != nil || in {
 		return errors.Join(err, invalid("this key node is in a cluster already"))
 	}
-	return begin(cfg, false)
-}
-
-func begin(cfg Config, replace bool) error {
-	own, err := LoadOwn(cfg.Dir, cfg.Name)
+	own, err := newOwn(cfg.Dir, cfg.Name)
 	if err != nil {
 		return err
 	}
+	if err := begin(cfg, own, false); err != nil {
+		return err
+	}
+	return takeNew(cfg.Dir)
+}
+
+func begin(cfg Config, own Own, replace bool) error {
 	if err := cfg.Store.ForgetPlace(); err != nil {
 		return err
 	}
@@ -258,7 +273,7 @@ func begin(cfg Config, replace bool) error {
 	return create(cfg.Dir, replace, func(tx *bolt.Tx) error {
 		// The log begins after what is there: whoever joins has to be given
 		// all of that first.
-		return errors.Join(tx.Bucket(bucketStable).Put([]byte("CurrentTerm"), place(1)), writeMeta(tx, keySnap, snapMeta{
+		return errors.Join(tx.Bucket(bucketStable).Put([]byte("CurrentTerm"), place(1)), tx.Bucket(bucketMeta).Put(keyOwn, []byte(own.Pin)), writeMeta(tx, keySnap, snapMeta{
 			Version: raft.SnapshotVersionMax, Index: 1, Term: 1, MembersI: 1,
 			Members: raft.Configuration{Servers: []raft.Server{{Suffrage: raft.Voter, ID: raft.ServerID(m.Name), Address: m.target()}}}}))
 	})
@@ -283,10 +298,6 @@ func Promote(cfg Config, ev audit.Event) error {
 	if in, err := In(cfg.Dir); err != nil || !in {
 		return errors.Join(err, ErrNone)
 	}
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		return fmt.Errorf("cluster: %w", err)
-	}
 	log, err := openLog(filepath.Join(cfg.Dir, fileLog))
 	if err != nil {
 		return err
@@ -297,12 +308,22 @@ func Promote(cfg Config, ev audit.Event) error {
 		err = invalid("the others never gave this key node anything")
 	}
 	if err == nil {
-		err = log.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Put(keyPromote, raw) })
+		err = log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, promotion{Event: ev}) })
 	}
 	if err := errors.Join(err, log.Close()); err != nil {
 		return err
 	}
 	return promoted(cfg)
+}
+
+// promotion is how far a promotion is. A crash can come between any two
+// steps, and each can be done again.
+type promotion struct {
+	Event audit.Event `json:"event"`
+	// Seq is the number of the record of it. It is known once the store and
+	// the audit log have everything, and from then on nothing is taken from
+	// the replicated log again.
+	Seq uint64 `json:"seq,omitempty"`
 }
 
 // promoted does the rest of a promotion that was begun, if there is one.
@@ -311,27 +332,56 @@ func promoted(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	var raw []byte
-	err = log.view(func(tx *bolt.Tx) error {
-		raw = append(raw, tx.Bucket(bucketMeta).Get(keyPromote)...)
-		return nil
-	})
-	if err != nil || len(raw) == 0 {
-		return errors.Join(err, log.Close())
-	}
-	var ev audit.Event
-	err = json.Unmarshal(raw, &ev)
-	if err == nil {
-		err = drain(cfg, log)
-	}
-	if err := errors.Join(err, log.Close()); err != nil {
-		return fmt.Errorf("cluster: this key node was to go on alone, and cannot: %w", err)
-	}
-	if _, err := cfg.Audit.Append(ev); err != nil {
+	defer func() { log.Close() }()
+	var p *promotion
+	var notes *[]audit.Event
+	if err := log.view(func(tx *bolt.Tx) error {
+		return errors.Join(readMeta(tx, keyPromote, &p), readMeta(tx, keyNotes, &notes))
+	}); err != nil || p == nil {
 		return err
 	}
+	fail := func(err error) error {
+		return fmt.Errorf("cluster: this key node was to go on alone, and cannot: %w", err)
+	}
+	// There is nobody to ask from here on.
+	cfg.Store.SetReplicator(nil)
+	cfg.Audit.SetReplicator(nil)
+	// The others know this key node by its key. If one of them is asked to
+	// go on alone too, that is how it finds this one.
+	own, err := ownOf(cfg.Dir, log)
+	if err != nil {
+		return fail(err)
+	}
+	if p.Seq == 0 {
+		if err := drain(cfg, log); err != nil {
+			return fail(err)
+		}
+		if notes != nil {
+			for _, ev := range *notes {
+				if _, err := cfg.Audit.Append(ev); err != nil {
+					return fail(err)
+				}
+			}
+		}
+		last, _ := cfg.Audit.Head()
+		p.Seq = last + 1
+		if err := log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, p) }); err != nil {
+			return fail(err)
+		}
+	}
+	if last, _ := cfg.Audit.Head(); last < p.Seq {
+		if _, err := cfg.Audit.Append(p.Event); err != nil {
+			return fail(err)
+		}
+	}
+	if err := log.Close(); err != nil {
+		return fail(err)
+	}
+	if err := begin(cfg, own, true); err != nil {
+		return fail(err)
+	}
 	cfg.Logf("cluster: %s goes on alone from here, as the first of a new cluster", cfg.Name)
-	return begin(cfg, true)
+	return nil
 }
 
 // drain puts everything that is in the replicated log into the store and
@@ -388,24 +438,33 @@ func Open(cfg Config) (*Node, error) {
 	if err := promoted(cfg); err != nil {
 		return nil, err
 	}
-	own, err := LoadOwn(cfg.Dir, cfg.Name)
-	if err != nil {
-		return nil, err
-	}
-	n := &Node{cfg: cfg, pace: usual, own: Member{Name: cfg.Name, Address: cfg.Address, Pin: own.Pin}, view: map[string]*sight{},
+	n := &Node{cfg: cfg, pace: usual, own: Member{Name: cfg.Name, Address: cfg.Address}, view: map[string]*sight{}, quota: map[string]*quota{},
 		turned: make(chan struct{}, 1), stop: make(chan error, 1), wake: make(chan struct{}, 1)}
 	if cfg.pace != nil {
 		n.pace = *cfg.pace
 	}
+	var err error
 	if n.log, err = openLog(filepath.Join(cfg.Dir, fileLog)); err != nil {
 		return nil, err
+	}
+	own, err := ownOf(cfg.Dir, n.log)
+	if err != nil {
+		n.log.Close()
+		return nil, err
+	}
+	n.own.Pin = own.Pin
+	var notes *[]audit.Event
+	if err := n.log.view(func(tx *bolt.Tx) error { return readMeta(tx, keyNotes, &notes) }); err != nil {
+		n.log.Close()
+		return nil, err
+	}
+	if notes != nil {
+		n.notes = *notes
 	}
 	n.f = &follower{store: cfg.Store, audit: cfg.Audit, log: n.log, dir: cfg.Dir, sys: cfg.Changed,
 		other: func(path string) {
 			cfg.Logf("cluster: the audit log that was here is not the beginning of the leader's; it is kept as %s", path)
-			n.mu.Lock()
-			n.notes = append(n.notes, audit.Event{Actor: "system", Action: "cluster.log.other", Target: cfg.Name, Outcome: audit.OutcomeError, Detail: map[string]string{"kept_as": path}})
-			n.mu.Unlock()
+			n.later(audit.Event{Actor: "system", Action: "cluster.log.other", Target: cfg.Name, Outcome: audit.OutcomeError, Detail: map[string]string{"kept_as": path}})
 		},
 		stop: func(err error) {
 			select {
@@ -413,9 +472,14 @@ func Open(cfg Config) (*Node, error) {
 			default:
 			}
 		}}
+	n.log.fail = func(err error) {
+		// Started again, this key node goes by what is on the disk.
+		n.f.halt(err)
+		cfg.Store.Distrust()
+	}
 	// What was received and not put in its place yet, before anybody reads
 	// the store.
-	if err := n.f.install(); err != nil {
+	if err := errors.Join(n.f.install(), leftovers(cfg.Dir)); err != nil {
 		n.log.Close()
 		return nil, err
 	}
@@ -424,6 +488,10 @@ func Open(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n.peers.net = cfg.dial
+	n.peers.heard = func(from, of Member) {
+		n.later(audit.Event{Actor: "system", Action: "cluster.member.told", Target: of.Name, Outcome: audit.OutcomeOK,
+			Detail: map[string]string{"by": from.Name, "address": of.Address, "key": of.Pin}})
+	}
 	if m, ok := n.peers.find(own.Pin); ok {
 		// Its name and its address are in the list, and it is only by them
 		// that it can take part.
@@ -437,8 +505,7 @@ func Open(cfg Config) (*Node, error) {
 	cfg.Store.SetReplicator(inStore{n})
 	cfg.Audit.SetReplicator(inLog{n})
 	if err := n.start(); err != nil {
-		cfg.Store.SetReplicator(nil)
-		cfg.Audit.SetReplicator(nil)
+		Hold(cfg.Store, cfg.Audit)
 		n.log.Close()
 		return nil, err
 	}
@@ -476,20 +543,31 @@ func (n *Node) start() (err error) {
 		n.port.close()
 		return fmt.Errorf("cluster: %w", err)
 	}
+	n.peers.sees(func() (string, bool) {
+		if n.raft.State() == raft.Leader {
+			return n.own.Pin, true
+		}
+		to, ok := n.Leader()
+		return to.Pin, ok
+	})
 	n.quit = make(chan struct{})
 	heard := make(chan raft.Observation, 16)
 	n.raft.RegisterObserver(raft.NewObserver(heard, false, func(o *raft.Observation) bool { _, ok := o.Data.(raft.LeaderObservation); return ok }))
 	n.all.Go(func() { n.watch(notify, heard, n.quit) })
 	n.all.Go(func() { n.answer(n.quit) })
 	n.all.Go(func() { n.tend(n.quit) })
+	n.all.Go(func() { n.record(n.quit) })
 	return nil
 }
 
 // Run leads whenever it is this member's turn, until ctx is done, and then
 // ends its part in the cluster. If this key node cannot follow the others
-// any more it stays there and says so, until ctx is done.
+// any more it stays there and says so, until ctx is done. After it the store
+// and the audit log take nothing: what were written then would be here and
+// at none of the others.
 func (n *Node) Run(ctx context.Context) {
 	defer n.log.Close()
+	defer Hold(n.cfg.Store, n.cfg.Audit)
 	inner, halt := context.WithCancel(ctx)
 	led := make(chan struct{})
 	go func() { defer close(led); n.manage(inner) }()
@@ -500,6 +578,9 @@ func (n *Node) Run(ctx context.Context) {
 		n.mu.Lock()
 		n.halted, n.term = err, 0
 		n.mu.Unlock()
+	}
+	if ctx.Err() != nil {
+		n.ending.Store(true)
 	}
 	halt()
 	<-led
@@ -516,6 +597,7 @@ func (n *Node) Run(ctx context.Context) {
 	if n.Halted() != nil {
 		<-ctx.Done()
 	}
+	n.ending.Store(true)
 	close(n.quit)
 	n.port.close()
 	n.all.Wait()
@@ -697,20 +779,33 @@ func (n inStore) Propose(change []byte, scrub bool) (uint64, error) {
 
 func (n inStore) Settled(kept bool) { n.f.changed(kept) }
 
+// Hold keeps the store and the audit log of a key node that is one of
+// several from taking anything while it has no part in the cluster.
+func Hold(s *storage.Store, l *audit.Log) {
+	s.SetReplicator(held{})
+	l.SetReplicator(heldLog{})
+}
+
+type held struct{}
+
+func (held) Ready() error                         { return ErrNotLeader }
+func (held) Propose([]byte, bool) (uint64, error) { return 0, ErrNotLeader }
+func (held) Settled(bool)                         {}
+
+type heldLog struct{}
+
+func (heldLog) Term() uint64                             { return 0 }
+func (heldLog) Propose(uint64, []byte) error             { return ErrNotLeader }
+func (heldLog) Forward(audit.Event) (audit.Entry, error) { return audit.Entry{}, ErrNotLeader }
+func (heldLog) Later(audit.Event)                        {}
+
 // inLog is what the audit log of a member uses.
 type inLog struct{ *Node }
 
-func (n inLog) Leads() bool { return n.leads() != 0 }
+func (n inLog) Term() uint64 { return n.leads() }
 
-func (n inLog) Propose(line []byte) error {
-	term := n.leads()
-	if term == 0 {
-		return ErrNotLeader
-	}
-	answer, err := wait(n.raft.Apply(encode(kindAudit, term, line), enqueue))
-	if err == nil {
-		return answer
-	}
+func (n inLog) Propose(term uint64, line []byte) error {
+	err := outcome(n.raft.Apply(encode(kindAudit, term, line), enqueue))
 	if errors.Is(err, storage.ErrUnsettled) {
 		// The record may come through although nobody will act on it.
 		var e audit.Entry
@@ -728,39 +823,94 @@ func (n inLog) Propose(line []byte) error {
 
 func (n inLog) Forward(ev audit.Event) (audit.Entry, error) { return n.forward(ev) }
 
-// forward has the leader record what happened here.
+func (n inLog) Later(ev audit.Event) { n.later(ev) }
+
+// forward has the leader record what happened here. If there is none it
+// waits for one, but not when this member stops: what has happened is on the
+// disk then, and comes after the next start.
 func (n *Node) forward(ev audit.Event) (e audit.Entry, err error) {
 	ctx, stop := context.WithTimeout(context.Background(), n.pace.forward)
 	defer stop()
 	err = errors.New("no key node leads")
-	for ; ; time.Sleep(n.pace.election / 10) {
-		if ctx.Err() != nil {
+	for tried := false; ; tried = true {
+		if tried {
+			pause(ctx, n.pace.election/10)
+		}
+		if ctx.Err() != nil || tried && n.ending.Load() {
 			return e, fmt.Errorf("cluster: the leader could not record it: %w", err)
 		}
 		if n.IsLeader() {
 			return n.cfg.Audit.Append(ev)
 		}
-		if n.Halted() != nil {
-			return e, fmt.Errorf("cluster: this key node cannot follow the others: %w", n.Halted())
-		}
-		to, ok := n.Leader()
-		if !ok || to.Name == n.cfg.Name {
-			continue
-		}
-		err = n.peers.ask(ctx, to, "POST", "/v1/record", ev, &e)
-		var no *refused
-		switch {
-		case err == nil:
-			return e, nil
-		case errors.Is(err, errUnsent), errors.As(err, &no) && no.text == ErrNotLeader.Error():
-			// Nothing was recorded: once more, there or at the next leader.
-		default:
-			return e, fmt.Errorf("cluster: the leader could not record it: %w", err)
+		for _, to := range n.ahead() {
+			err = n.peers.ask(ctx, to, http.MethodPost, "/v1/record", ev, &e)
+			var no *refused
+			switch {
+			case err == nil:
+				return e, nil
+			case errors.Is(err, errUnsent), errors.As(err, &no) && no.text == ErrNotLeader.Error():
+				// Nothing was recorded: once more, there or at the next leader.
+			default:
+				return e, fmt.Errorf("cluster: the leader could not record it: %w", err)
+			}
 		}
 	}
 }
 
-// note records what nobody waits for.
+// ahead returns the member that leads. One that stopped following does not
+// hear any more who that is, and still has to be able to say what happened:
+// it asks all of them, and only the one that leads takes it.
+func (n *Node) ahead() (list []Member) {
+	if n.Halted() == nil {
+		if to, ok := n.Leader(); ok && to.Name != n.cfg.Name {
+			list = append(list, to)
+		}
+		return list
+	}
+	for _, m := range n.peers.list().Members {
+		if m.Pin != n.own.Pin && !m.Standby {
+			list = append(list, m)
+		}
+	}
+	return list
+}
+
+const maxNotes = 200 // assumed value
+
+// later has something recorded once there is a leader: what has happened
+// already and cannot be made undone for want of a record. It is on the
+// disk until then.
+func (n *Node) later(ev audit.Event) {
+	n.mu.Lock()
+	full := len(n.notes) >= maxNotes
+	if !full {
+		n.notes = append(n.notes, ev)
+	}
+	n.mu.Unlock()
+	if full {
+		n.cfg.Logf("cluster: too much waits to be recorded; this will not be: %s %s %v", ev.Action, ev.Target, ev.Detail)
+		return
+	}
+	n.keepNotes()
+	poke(n.wake)
+}
+
+// keepNotes writes down what waits.
+func (n *Node) keepNotes() {
+	err := n.log.update(func(tx *bolt.Tx) error {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if len(n.notes) == 0 {
+			return tx.Bucket(bucketMeta).Delete(keyNotes)
+		}
+		return writeMeta(tx, keyNotes, n.notes)
+	})
+	if err != nil {
+		n.cfg.Logf("cluster: what waits to be recorded could not be written down: %v", err)
+	}
+}
+
+// note records what waits.
 func (n *Node) note() {
 	for {
 		n.mu.Lock()
@@ -771,12 +921,37 @@ func (n *Node) note() {
 		ev := n.notes[0]
 		n.mu.Unlock()
 		if _, err := n.cfg.Audit.Append(ev); err != nil {
-			n.cfg.Logf("cluster: %s could not be recorded yet: %v", ev.Action, err)
 			return
 		}
 		n.mu.Lock()
 		n.notes = n.notes[1:]
 		n.mu.Unlock()
+		n.keepNotes()
+	}
+}
+
+// record does so until quit is closed. It can take long each time.
+func (n *Node) record(quit <-chan struct{}) {
+	soon := time.NewTicker(time.Second)
+	defer soon.Stop()
+	for {
+		if n.ending.Load() {
+			<-quit
+		}
+		select {
+		case <-quit:
+			n.mu.Lock()
+			left := len(n.notes)
+			n.mu.Unlock()
+			if left != 0 {
+				n.cfg.Logf("cluster: %d thing(s) that happened here are not on record yet; they will be after the next start", left)
+			}
+			return
+		case <-soon.C:
+		case <-n.wake:
+		}
+		n.note()
+		n.repay()
 	}
 }
 
@@ -790,13 +965,8 @@ func (n *Node) tend(quit <-chan struct{}) {
 		case <-quit:
 			return
 		case <-soon.C:
-		case <-n.wake:
 		}
 		n.port.prune()
-		if n.Halted() == nil {
-			n.note()
-			n.repay()
-		}
 		if time.Since(last) >= n.pace.upkeep {
 			last = time.Now()
 			if err := n.Scrub(); err != nil {
@@ -806,25 +976,28 @@ func (n *Node) tend(quit <-chan struct{}) {
 	}
 }
 
-// repay records of an entry this member made as it lost the lead, and that
-// came through, that what it says did not happen.
+// repay records of an entry this member made as it lost the lead, or could
+// not take itself, and that came through, that nobody acted on it.
 func (n *Node) repay() {
 	n.mu.Lock()
 	owed := n.owed
 	n.mu.Unlock()
 	for len(owed) > 0 {
 		e := owed[0]
-		if head, _ := n.cfg.Audit.Head(); head < e.Seq {
-			return // it may still come
-		}
-		there, err := n.hasEntry(e)
-		if err != nil {
-			n.cfg.Logf("cluster: looking for entry %d: %v", e.Seq, err)
-			return
+		there := true // one that stopped following cannot look; the record names the entry by its hash
+		if n.Halted() == nil {
+			if head, _ := n.cfg.Audit.Head(); head < e.Seq {
+				return // it may still come
+			}
+			var err error
+			if there, err = n.hasEntry(e); err != nil {
+				n.cfg.Logf("cluster: looking for entry %d: %v", e.Seq, err)
+				return
+			}
 		}
 		if there {
 			_, err := n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.not-done", Target: strconv.FormatUint(e.Seq, 10), Outcome: audit.OutcomeError,
-				Detail: map[string]string{"action": e.Action, "hash": e.Hash, "error": "the leader lost the lead as it recorded this; what that entry says was not done"}})
+				Detail: map[string]string{"action": e.Action, "hash": e.Hash, "error": "the key node that recorded this did not learn that it was recorded, and acted as if it was not"}})
 			if err != nil {
 				return
 			}
@@ -881,9 +1054,6 @@ func (n *Node) Scrub() error {
 		return errors.New("the entries are still needed")
 	}
 	if err := n.log.scrub(); err != nil {
-		if errors.Is(err, storage.ErrInDoubt) {
-			n.f.halt(err)
-		}
 		return err
 	}
 	return n.log.update(func(tx *bolt.Tx) error {

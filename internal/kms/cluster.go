@@ -131,13 +131,8 @@ func (c *Core) Holds(shares [][]byte) (numbers string, err error) {
 	return strings.Join(list, ","), nil
 }
 
-// sealBecause seals the key node. The keys are gone before the record is
-// made, which can take a while.
+// sealBecause seals the key node by itself.
 func (c *Core) sealBecause(why string) error {
-	c.sealLocked()
 	c.logf("the key node sealed itself: %s", why)
-	if _, err := c.log.Append(audit.Event{Actor: System.Name, Action: "sys.seal", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": why}}); err != nil {
-		return fmt.Errorf("%w: %v", ErrAudit, err)
-	}
-	return nil
+	return c.sealAnd(audit.Event{Actor: System.Name, Action: "sys.seal", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": why}})
 }

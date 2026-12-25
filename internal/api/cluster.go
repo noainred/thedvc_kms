@@ -22,10 +22,14 @@ type Cluster interface {
 	View(ctx context.Context) (v cluster.View, in bool)
 	Begin(ctx context.Context, a kms.Actor, reason, by string) error
 	Invite(a kms.Actor, standby bool, reason, by string) (code string, until time.Time, err error)
-	Join(ctx context.Context, a kms.Actor, leader, code string, discard bool) error
+	// Join with discard gives up what this key node holds. reason and by are
+	// for that.
+	Join(ctx context.Context, a kms.Actor, leader, code string, discard bool, reason, by string) error
 	// Promote makes this key node go on alone because the others are gone.
 	// numbers are those of the key shares that stand behind it.
 	Promote(ctx context.Context, a kms.Actor, reason, numbers string) error
+	// CanRemove says what speaks against it, before anybody approves it.
+	CanRemove(name string) error
 	Remove(a kms.Actor, name, reason, by string) error
 	HandOver(a kms.Actor, to string) (string, error)
 }
@@ -120,7 +124,21 @@ func (s *Server) clusterRoutes(add func(pattern, perm string, keyScoped bool, h 
 		if err := cluster.CheckAddress(in.Leader); err != nil {
 			return nil, fmt.Errorf("%w: %v", kms.ErrInvalid, err)
 		}
-		return struct{}{}, s.cluster.Join(r.Context(), c.actor, in.Leader, in.Code, in.Discard)
+		var reason, by string
+		if in.Discard {
+			var err error
+			if reason, err = account.Reasoned(in.Reason); err != nil {
+				return nil, err
+			}
+			// One that works by itself gives up keys that are in use. One
+			// that was taken out of a cluster has nobody who could approve.
+			if _, member := s.cluster.View(r.Context()); !member && s.core.Status().Initialized {
+				if reason, by, err = decided(c, in, "discard"); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return struct{}{}, s.cluster.Join(r.Context(), c.actor, in.Leader, in.Code, in.Discard, reason, by)
 	})
 	// The one thing a key node does for which no leader is there to record
 	// it. The holders of the key shares stand behind it, as they do when an
@@ -145,6 +163,9 @@ func (s *Server) clusterRoutes(add func(pattern, perm string, keyScoped bool, h 
 	local("POST /v1/cluster/remove", func(c caller, r *http.Request, in request) (any, error) {
 		if err := cluster.CheckName(in.Name); err != nil {
 			return nil, fmt.Errorf("%w: %v", kms.ErrInvalid, err)
+		}
+		if err := s.cluster.CanRemove(in.Name); err != nil {
+			return nil, err
 		}
 		reason, by, err := decided(c, in, in.Name)
 		if err != nil {

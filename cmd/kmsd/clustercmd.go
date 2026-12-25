@@ -130,6 +130,21 @@ func clusterCmd(a *admin, args []string, in *lines, out io.Writer) error {
 			if yes != "discard" {
 				return errors.New("nothing was done")
 			}
+			if req["reason"], err = in.line("Why is this needed? It is recorded: "); err != nil {
+				return err
+			}
+			var s status
+			if err := a.do("GET", "/v1/sys/status", nil, &s); err != nil {
+				return err
+			}
+			if !st.In && s.Initialized {
+				if s.Sealed {
+					return errors.New("this key node is sealed: what it holds is given up only with an approver's word, and for that it has to be open (\"kmsd unseal\"). If nobody can open it any more, stop it and erase its data directory")
+				}
+				if req["approval"], err = approve(st.Approver, in, "Give up the keys of this key node for good? Type yes: "); err != nil {
+					return err
+				}
+			}
 		}
 		req["leader"], req["discard"] = name, discard
 		if req["code"], err = in.secret("Code, from \"kmsd cluster invite\" there: "); err != nil {
@@ -252,6 +267,8 @@ func printCluster(out io.Writer, st api.ClusterStatus, all bool) error {
 		fmt.Fprintf(w, "cluster\t%s STOPPED FOLLOWING THE OTHERS: %s\n", v.Name, v.Halted)
 	case v.Removed:
 		fmt.Fprintf(w, "cluster\t%s was taken out; it does nothing (\"kmsd cluster join -discard\")\n", v.Name)
+	case v.Leader == "" && len(v.Refused) > 0:
+		fmt.Fprintf(w, "cluster\t%s can be reached and does not let %s in: it was taken out while it was off (\"kmsd cluster join -discard\")\n", strings.Join(v.Refused, ", "), v.Name)
 	case v.Leader == "":
 		fmt.Fprintf(w, "cluster\tNO KEY NODE LEADS: more than half of the %d that vote have to be there (\"kmsd cluster promote\" if they are gone for good)\n", voters)
 	case !v.Full:

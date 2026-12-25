@@ -14,7 +14,7 @@ func TestTextsAboutTheKeyNodes(t *testing.T) {
 	for what, want := range map[string]string{
 		account.ClusterLeader: "kms-kr-01이(가) 하던 일을 kms-kr-02이(가)", account.ClusterAway: "12-25 08:20", account.ClusterBehind: "12-25 08:20",
 		account.ClusterHalted: "스스로 멈췄습니다", account.ClusterBack: "12-25 08:20", account.ClusterJoined: "키 조각은 넘어가지 않습니다", account.ClusterRemoved: "디스크를 지워",
-		account.ClusterPromoted: "원본이 둘이 됩니다",
+		account.ClusterPromoted: "원본이 둘이 됩니다", account.ClusterBegun: "여러 키 노드의 첫 번째", account.ClusterInvited: "봉인하면 코드는 바로 못 쓰게",
 	} {
 		m := account.Mail{Kind: account.MailCluster, Account: "kms-kr-02", Result: what, At: at, Expires: at.Add(-time.Hour)}
 		if what == account.ClusterLeader {

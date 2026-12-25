@@ -298,7 +298,12 @@ func cleanDetail(in map[string]string) map[string]string {
 func (l *Log) Append(ev Event) (Entry, error) {
 	l.turn.Lock()
 	repl := l.repl
-	if repl != nil && !repl.Leads() {
+	// Before the entry is made: see Propose.
+	term := uint64(0)
+	if repl != nil {
+		term = repl.Term()
+	}
+	if repl != nil && term == 0 {
 		// The leader makes it. Nothing here is waited for.
 		l.turn.Unlock()
 		return repl.Forward(ev)
@@ -309,7 +314,7 @@ func (l *Log) Append(ev Event) (Entry, error) {
 		return Entry{}, err
 	}
 	if repl != nil {
-		if err := repl.Propose(line); err != nil {
+		if err := repl.Propose(term, line); err != nil {
 			return Entry{}, fmt.Errorf("audit: %w", err)
 		}
 		return e, nil

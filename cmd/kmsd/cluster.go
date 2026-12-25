@@ -27,6 +27,9 @@ type clusterCtl struct {
 	turn   chan *turning
 	events chan cluster.Event
 	conf   string
+
+	members atomic.Pointer[[]cluster.Member] // the last list that was decided
+	listed  chan struct{}                    // there is another one
 }
 
 // turning is what has to be done between being by itself and being one of
@@ -39,7 +42,7 @@ type turning struct {
 }
 
 func newClusterCtl(k *keyNode) *clusterCtl {
-	return &clusterCtl{k: k, turn: make(chan *turning), events: make(chan cluster.Event, 256), conf: confPrint(k.cfg)}
+	return &clusterCtl{k: k, turn: make(chan *turning), events: make(chan cluster.Event, 256), listed: make(chan struct{}, 1), conf: confPrint(k.cfg)}
 }
 
 // confPrint stands for the part of the configuration that has to be the
@@ -99,6 +102,13 @@ func (c *clusterCtl) run(ctx context.Context) error {
 		return err
 	}
 	cfg.Tell = c.event
+	cfg.Members = func(list []cluster.Member) {
+		c.members.Store(&list)
+		select {
+		case c.listed <- struct{}{}:
+		default:
+		}
+	}
 	// A record of the end is possible only as long as the others are there.
 	cfg.Last = func() { k.core.Seal(kms.System) }
 	node, err := cluster.Open(cfg)
@@ -145,27 +155,11 @@ func (c *clusterCtl) run(ctx context.Context) error {
 		}
 	}()
 	if k.torn != "" {
-		go c.recovered(quit)
+		k.audit.Later(audit.Recovered(k.torn))
+		k.torn = ""
 	}
 	node.Run(ctx)
-	k.store.SetReplicator(nil)
-	k.audit.SetReplicator(nil)
 	return nil
-}
-
-// recovered puts it on record that the last line of the audit log was not
-// complete when this key node started. It has to wait until one leads.
-func (c *clusterCtl) recovered(quit <-chan struct{}) {
-	for {
-		if _, err := c.k.audit.Append(audit.Recovered(c.k.torn)); err == nil {
-			return
-		}
-		select {
-		case <-time.After(5 * time.Second):
-		case <-quit:
-			return
-		}
-	}
 }
 
 // event keeps something for tell. It does not wait.
@@ -208,6 +202,11 @@ func (c *clusterCtl) tell(dir *account.Directory) (stop func()) {
 			var e cluster.Event
 			select {
 			case e = <-c.events:
+			case <-c.listed:
+				if dir != nil {
+					c.compare(dir, quit)
+				}
+				continue
 			case <-quit:
 				return
 			}
@@ -215,7 +214,10 @@ func (c *clusterCtl) tell(dir *account.Directory) (stop func()) {
 				continue // the cluster has logged it
 			}
 			for {
-				err := dir.ClusterEvent(kms.System, account.ClusterNotice{What: e.What, Node: e.Node, Before: before(e), Reason: why(e), At: e.At, Since: e.Since})
+				err := kms.ErrSealed
+				if !c.mute() {
+					err = dir.ClusterEvent(kms.System, account.ClusterNotice{What: e.What, Node: e.Node, Before: before(e), Reason: why(e), At: e.At, Since: e.Since})
+				}
 				if err == nil {
 					break
 				}
@@ -238,6 +240,36 @@ func (c *clusterCtl) tell(dir *account.Directory) (stop func()) {
 	return func() { close(quit); <-done }
 }
 
+// mute says that no mail could go out now: the password of the mail server
+// is behind the seal.
+func (c *clusterCtl) mute() bool {
+	return c.k.cfg.Mail != nil && c.k.cfg.Mail.Username != "" && c.k.core.Status().Sealed
+}
+
+// compare mails who came in and who is out, by comparing the key nodes
+// there are with those people were told of last. That is in the store, so
+// that whoever leads next goes on from there.
+func (c *clusterCtl) compare(dir *account.Directory, quit <-chan struct{}) {
+	for {
+		if !c.mute() {
+			list := map[string]string{}
+			for _, m := range *c.members.Load() {
+				list[m.Name] = m.Pin
+			}
+			err := dir.ClusterMembers(kms.System, c.k.cfg.Cluster.Name, list)
+			if err == nil {
+				return
+			}
+			log.Printf("cluster: mailing which key nodes there are: %v", err)
+		}
+		select {
+		case <-time.After(5 * time.Second):
+		case <-quit:
+			return
+		}
+	}
+}
+
 func before(e cluster.Event) string {
 	if e.What == cluster.EventLeader {
 		return e.Reason
@@ -245,9 +277,10 @@ func before(e cluster.Event) string {
 	return ""
 }
 
-// why is what was typed as the reason of a promotion.
+// why is what was typed as the reason of what somebody did.
 func why(e cluster.Event) string {
-	if e.What == account.ClusterPromoted {
+	switch e.What {
+	case account.ClusterPromoted, account.ClusterBegun, account.ClusterInvited:
 		return e.Reason
 	}
 	return ""
@@ -313,7 +346,11 @@ func (c *clusterCtl) recorded(a kms.Actor, action, target string, d map[string]s
 func (c *clusterCtl) Begin(ctx context.Context, a kms.Actor, reason, by string) error {
 	name := c.k.cfg.Cluster.Name
 	return c.between(ctx, func() error {
-		return c.recorded(a, "cluster.begin", name, detail(reason, by, "address", c.k.cfg.Cluster.Address), func() error { return cluster.Begin(c.config()) })
+		err := c.recorded(a, "cluster.begin", name, detail(reason, by, "address", c.k.cfg.Cluster.Address), func() error { return cluster.Begin(c.config()) })
+		if err == nil {
+			c.event(cluster.Event{What: account.ClusterBegun, Node: name, Reason: reason, At: time.Now().UTC()})
+		}
+		return err
 	})
 }
 
@@ -333,12 +370,15 @@ func (c *clusterCtl) Invite(a kms.Actor, standby bool, reason, by string) (code 
 		code = j.String()
 		return err
 	})
+	if err == nil {
+		c.event(cluster.Event{What: account.ClusterInvited, Node: c.k.cfg.Cluster.Name, Reason: reason, At: time.Now().UTC(), Since: until})
+	}
 	return code, until, err
 }
 
 // Join makes this key node one of a cluster that is there. What it has is
-// replaced by what that has.
-func (c *clusterCtl) Join(ctx context.Context, _ kms.Actor, leader, text string, discard bool) error {
+// replaced by what that has; reason and by are for that.
+func (c *clusterCtl) Join(ctx context.Context, a kms.Actor, leader, text string, discard bool, reason, by string) error {
 	code, err := identity.ParseJoinCode(text)
 	if err != nil {
 		return fmt.Errorf("%w: %v", kms.ErrInvalid, err)
@@ -351,13 +391,26 @@ func (c *clusterCtl) Join(ctx context.Context, _ kms.Actor, leader, text string,
 			return fmt.Errorf("%w: this key node leads others; hand the lead over first, and have this one taken out there", kms.ErrInvalid)
 		}
 	}
-	if c.k.core.Status().Initialized && !discard {
-		return fmt.Errorf("%w: this key node has keys of its own; they would be replaced by those of the cluster", kms.ErrInvalid)
+	if c.k.core.Status().Initialized {
+		if !discard {
+			return fmt.Errorf("%w: this key node has keys of its own; they would be replaced by those of the cluster", kms.ErrInvalid)
+		}
+		log.Printf("cluster: what this key node holds is to be given up for what the cluster at %s has; the reason given: %q", leader, reason)
+		if c.node.Load() == nil {
+			// Its own log is kept, and this is the last thing in it.
+			if err := c.k.core.Report(a, "cluster.discard", c.k.cfg.Cluster.Name, detail(reason, by, "for", leader), nil); err != nil {
+				return err
+			}
+		}
 	}
 	return c.between(ctx, func() error {
 		ctx, stop := context.WithTimeout(ctx, 15*time.Second)
 		defer stop()
-		_, err := cluster.Join(ctx, c.config(), leader, code, discard)
+		var gives *audit.Event
+		if discard {
+			gives = &audit.Event{Actor: a.Name, Source: a.Source, Action: "cluster.discard", Target: c.k.cfg.Cluster.Name, Outcome: audit.OutcomeOK, Detail: detail(reason, by)}
+		}
+		_, err := cluster.Join(ctx, c.config(), leader, code, gives)
 		if err == nil {
 			// Its keys go with the store they belong to.
 			c.k.core.Seal(kms.System)
@@ -373,11 +426,19 @@ func (c *clusterCtl) Join(ctx context.Context, _ kms.Actor, leader, text string,
 
 // Promote makes this key node go on alone. numbers are those of the key
 // shares whose holders want it.
-func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers string) error {
+func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers string) (err error) {
 	n := c.node.Load()
 	if n == nil {
 		return cluster.ErrNone
 	}
+	defer func() {
+		if err != nil {
+			// Whoever wants a second original is worth knowing about.
+			log.Printf("cluster: this key node was not promoted: %v; the reason given: %q", err, reason)
+			d := detail(reason, "", "shares", numbers, "error", err.Error())
+			c.k.audit.Later(audit.Event{Actor: a.Name, Source: a.Source, Action: "cluster.promote.refused", Target: c.k.cfg.Cluster.Name, Outcome: audit.OutcomeDenied, Detail: d})
+		}
+	}()
 	if err := n.Halted(); err != nil {
 		return fmt.Errorf("%w: what this key node holds is not certain: %v", kms.ErrInvalid, err)
 	}
@@ -390,8 +451,18 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 	}
 	// Two that both take themselves for the original would be worse than
 	// none.
-	if list := n.Alive(ctx); len(list) > 0 {
-		return fmt.Errorf("%w: %s can be reached. If enough of them are there one will lead by itself; if not, choose the one that has the most, stop the others and do it there", kms.ErrInvalid, strings.Join(list, ", "))
+	alone := func() error {
+		there, out := n.Alive(ctx)
+		if len(out) > 0 {
+			return fmt.Errorf("%w: %s can be reached and does not let this key node in: it was taken out of the cluster, and what it holds is old", kms.ErrInvalid, strings.Join(out, ", "))
+		}
+		if len(there) > 0 {
+			return fmt.Errorf("%w: %s can be reached. If enough of them are there one will lead by itself; if not, choose the one that has the most, stop the others and do it there", kms.ErrInvalid, strings.Join(there, ", "))
+		}
+		return nil
+	}
+	if err := alone(); err != nil {
+		return err
 	}
 	name := c.k.cfg.Cluster.Name
 	d := detail(reason, "", "shares", numbers)
@@ -403,12 +474,25 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 	}
 	d["instead_of"] = strings.Join(gone, ",")
 	return c.between(ctx, func() error {
+		// Once more: this may have waited.
+		if err := alone(); err != nil {
+			return err
+		}
 		err := cluster.Promote(c.config(), audit.Event{Actor: a.Name, Source: a.Source, Action: "cluster.promote", Target: name, Outcome: audit.OutcomeOK, Detail: d})
 		if err == nil {
 			c.event(cluster.Event{What: account.ClusterPromoted, Node: name, Reason: reason, At: time.Now().UTC()})
 		}
 		return err
 	})
+}
+
+// CanRemove says what speaks against it.
+func (c *clusterCtl) CanRemove(name string) error {
+	n := c.node.Load()
+	if n == nil {
+		return cluster.ErrNone
+	}
+	return n.CanRemove(name)
 }
 
 // Remove takes one out.

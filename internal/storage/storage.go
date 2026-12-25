@@ -176,6 +176,10 @@ func (s *Store) Update(fn func(*Tx) error) error {
 
 func (s *Store) fail() { s.once.Do(func() { close(s.doubt) }) }
 
+// Distrust says that the disk did not confirm the writing of another file
+// that belongs to the store. It is the same as if it had been the store.
+func (s *Store) Distrust() { s.fail() }
+
 // Doubt is closed when ErrInDoubt was returned: it is time to stop.
 func (s *Store) Doubt() <-chan struct{} { return s.doubt }
 

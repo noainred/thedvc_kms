@@ -64,7 +64,17 @@ type keyNode struct {
 	begun     atomic.Pointer[chan struct{}] // closed once local is not only an excuse
 	up        func()                        // people can come with their shares
 	ctl       *clusterCtl
-	torn      string // the last line of the audit log, if it was not complete
+	torn      string     // the last line of the audit log, if it was not complete
+	backing   sync.Mutex // held while a backup is made, however often the lead comes and goes
+}
+
+// during runs something until the function it returns is called, which waits
+// for its end.
+func during(run func(context.Context)) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); run(ctx) }()
+	return func() { cancel(); <-done }
 }
 
 // answers says who answers on the local admin socket from now on.
@@ -245,9 +255,7 @@ func (k *keyNode) work(ctx context.Context, anew string) error {
 		srv.SetMailTest(func(ctx context.Context, to string) error {
 			return mails.SendNow(ctx, mailer.Test(to, time.Now()))
 		})
-		mailCtx, stopMail := context.WithCancel(context.Background())
-		defer stopMail()
-		go mails.Run(mailCtx)
+		defer during(mails.Run)()
 		log.Printf("accounts: on, for %s; mail goes through %s", strings.Join(cfg.Accounts.Domains, ", "), cfg.Mail.Server)
 	} else {
 		log.Print("accounts: off (no \"accounts\" in the configuration)")
@@ -255,7 +263,7 @@ func (k *keyNode) work(ctx context.Context, anew string) error {
 
 	if cfg.Backup != nil {
 		bcfg := backup.Config{Store: store, Audit: auditLog, Core: core, Conf: cfg.raw, Version: version,
-			Dir: cfg.Backup.Dir, At: cfg.Backup.At, Keep: *cfg.Backup.Keep, Work: cfg.DataDir, Logf: log.Printf}
+			Dir: cfg.Backup.Dir, At: cfg.Backup.At, Keep: *cfg.Backup.Keep, Work: cfg.DataDir, Logf: log.Printf, Busy: &k.backing}
 		if dir != nil {
 			bcfg.Failed = dir.BackupFailed
 		}
@@ -265,7 +273,7 @@ func (k *keyNode) work(ctx context.Context, anew string) error {
 		}
 		srv.SetBackups(backups)
 		backupCtx, stopBackups := context.WithCancel(context.Background())
-		defer stopBackups()
+		defer stopBackups() // one that goes on is not waited for: its disk may have stopped answering
 		go backups.Run(backupCtx)
 		log.Printf("backups: every day at %s and after a change of the keys, to %s", cfg.Backup.At, cfg.Backup.Dir)
 		if backups.SameDisk() {

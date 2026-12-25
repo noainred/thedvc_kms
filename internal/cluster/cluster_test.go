@@ -113,6 +113,7 @@ type box struct {
 
 	mu     sync.Mutex
 	events []Event
+	told   []Member // the last list
 }
 
 func (b *box) config() Config {
@@ -129,8 +130,9 @@ func (b *box) config() Config {
 			<-ctx.Done()
 			return nil
 		},
-		Tell: func(e Event) { b.mu.Lock(); b.events = append(b.events, e); b.mu.Unlock() },
-		Logf: func(f string, a ...any) { b.t.Logf(b.name+": "+f, a...) },
+		Members: func(list []Member) { b.mu.Lock(); b.told = list; b.mu.Unlock() },
+		Tell:    func(e Event) { b.mu.Lock(); b.events = append(b.events, e); b.mu.Unlock() },
+		Logf:    func(f string, a ...any) { b.t.Logf(b.name+": "+f, a...) },
 		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			c, err := (&net.Dialer{}).DialContext(ctx, network, address)
 			if err != nil {
@@ -270,7 +272,11 @@ func (b *box) join(l *box, standby bool, discard ...bool) error {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
-	_, err = Join(ctx, b.config(), l.addr, code, len(discard) > 0)
+	var gives *audit.Event
+	if len(discard) > 0 {
+		gives = &audit.Event{Actor: "root", Action: "cluster.discard", Target: b.name, Outcome: audit.OutcomeOK}
+	}
+	_, err = Join(ctx, b.config(), l.addr, code, gives)
 	return err
 }
 
@@ -508,7 +514,19 @@ func TestSealedLeaderYields(t *testing.T) {
 	for _, b := range list {
 		b.sealed.Store(true)
 	}
-	a := leader(t, list...)
+	// Until it has looked it may take one of them for unsealed, and leave.
+	var a *box
+	until(t, "the leader knows that all are", func() bool {
+		a = leader(t, list...)
+		n := 0
+		for _, m := range a.node.View(context.Background()).Members {
+			if m.Status != nil && m.Status.Sealed {
+				n++
+			}
+		}
+		return n == 3
+	})
+	a = leader(t, list...)
 	time.Sleep(5 * quick.look)
 	if leader(t, list...) != a {
 		t.Error("a sealed leader left although all are sealed")
@@ -571,41 +589,29 @@ func TestJoinRefused(t *testing.T) {
 	must(t, err)
 	wrong := code
 	wrong.Secret[0] ^= 1
-	if _, err := Join(ctx, b.config(), a.addr, wrong, false); err == nil {
+	if _, err := Join(ctx, b.config(), a.addr, wrong, nil); err == nil {
 		t.Error("it came in with a wrong code")
 	}
 	other := code
 	other.Key[0] ^= 1
-	if _, err := Join(ctx, b.config(), a.addr, other, false); err == nil {
+	if _, err := Join(ctx, b.config(), a.addr, other, nil); err == nil {
 		t.Error("it joined a leader with another key")
 	}
 	taken := b.config()
 	taken.Name = a.name
-	if _, err := Join(ctx, taken, a.addr, code, false); err == nil {
+	if _, err := Join(ctx, taken, a.addr, code, nil); err == nil {
 		t.Error("a second one with the same name came in")
 	}
 	unreachable := b.config()
 	unreachable.Listen, unreachable.Address = "127.0.0.1:0", "127.0.0.1:1"
-	if _, err := Join(ctx, unreachable, a.addr, code, false); err == nil {
+	if _, err := Join(ctx, unreachable, a.addr, code, nil); err == nil {
 		t.Error("one that cannot be reached came in")
 	}
-	_, err = Join(ctx, b.config(), a.addr, code, false)
+	_, err = Join(ctx, b.config(), a.addr, code, nil)
 	must(t, err)
 	c := newBox(t, "kms-kr-03")
-	if _, err := Join(ctx, c.config(), a.addr, code, false); err == nil {
+	if _, err := Join(ctx, c.config(), a.addr, code, nil); err == nil {
 		t.Error("the code was good twice")
-	}
-	code, _, err = a.node.Invite(false)
-	must(t, err)
-	for i := range codeTries {
-		wrong := code
-		wrong.Secret[1] ^= byte(i + 1)
-		if _, err := Join(ctx, c.config(), a.addr, wrong, false); err == nil {
-			t.Error("it came in with a wrong code")
-		}
-	}
-	if _, err := Join(ctx, c.config(), a.addr, code, false); err == nil {
-		t.Error("the code was good after so many wrong ones")
 	}
 	// Without a code nobody even gets to ask.
 	own, err := LoadOwn(c.dir, c.name)
@@ -723,9 +729,8 @@ func TestLateEntryIsVoid(t *testing.T) {
 	seq, _ := a.audit.Head()
 	raw, _ := json.Marshal(map[string]any{"change": map[string]any{"Number": 9999}})
 	for _, e := range [][]byte{encode(kindChange, a.node.leads()-1, raw), encode(kindAudit, a.node.leads()-1, []byte("{}"))} {
-		answer, err := wait(a.node.raft.Apply(e, time.Second))
-		if err != nil || !errors.Is(answer, errVoid) {
-			t.Errorf("an entry of an earlier term: %v, %v", answer, err)
+		if err := outcome(a.node.raft.Apply(e, time.Second)); !errors.Is(err, errVoid) {
+			t.Errorf("an entry of an earlier term: %v", err)
 		}
 	}
 	must(t, a.put("k", "2"))
@@ -870,14 +875,14 @@ func TestPromote(t *testing.T) {
 	if err := Promote(newBox(t, "kms-kr-09").config(), ev); !errors.Is(err, ErrNone) {
 		t.Errorf("one that is in no cluster was promoted: %v", err)
 	}
-	if alive := s.node.Alive(context.Background()); len(alive) != 3 {
+	if alive, _ := s.node.Alive(context.Background()); len(alive) != 3 {
 		t.Errorf("it sees %v", alive)
 	}
 	for _, b := range list {
 		b.down()
 	}
 	until(t, "nobody leads", func() bool { _, ok := s.node.Leader(); return !ok })
-	if alive := s.node.Alive(context.Background()); len(alive) != 0 {
+	if alive, _ := s.node.Alive(context.Background()); len(alive) != 0 {
 		t.Errorf("it still sees %v", alive)
 	}
 	was, err := s.node.log.roll()
@@ -889,8 +894,7 @@ func TestPromote(t *testing.T) {
 	s.files()
 	log, err := openLog(filepath.Join(s.dir, fileLog))
 	must(t, err)
-	raw, _ := json.Marshal(ev)
-	must(t, log.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Put(keyPromote, raw) }))
+	must(t, log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, promotion{Event: ev}) }))
 	must(t, log.Close())
 	s.up()
 	leader(t, s)

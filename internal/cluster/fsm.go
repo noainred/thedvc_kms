@@ -70,6 +70,7 @@ type proposal struct {
 	data  []byte
 	place uint64
 	done  chan struct{}
+	void  chan struct{} // closed when it is known that it will not be made
 }
 
 // settled waits until the last change of this node is in its store. After
@@ -142,6 +143,12 @@ func (f *follower) take(e *raft.Log) error {
 			f.own, f.made = nil, p
 			f.mu.Unlock()
 			return nil
+		} else if p != nil {
+			// One change is made at a time, so this one is of another term,
+			// and the own one is void when it comes. It must not keep the
+			// store from this one until then: it would never come.
+			f.own = nil
+			close(p.void)
 		}
 		f.mu.Unlock()
 		sys, err := f.store.Follow(e.Index, body)
@@ -202,23 +209,29 @@ func (f *follower) change(apply func([]byte) raft.ApplyFuture, term uint64, body
 	if scrub {
 		kind = kindScrub
 	}
-	p := &proposal{data: encode(kind, term, body), done: make(chan struct{})}
+	p := &proposal{data: encode(kind, term, body), done: make(chan struct{}), void: make(chan struct{})}
 	f.mu.Lock()
 	f.own = p
 	f.mu.Unlock()
-	answer, err := wait(apply(p.data))
+	answer := make(chan error, 1)
+	go func() { answer <- outcome(apply(p.data)) }()
+	var err error
+	select {
+	case err = <-answer:
+	case <-p.void:
+		err = errVoid
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p.place != 0 {
 		// It is decided, whatever else is said, and the others make it.
 		return p.place, nil
 	}
-	f.own = nil
-	if err == nil {
-		err = answer
+	if f.own == p {
+		f.own = nil
 	}
 	if err == nil {
-		err = errVoid
+		err = fmt.Errorf("%w (it was not taken here)", storage.ErrUnsettled)
 	}
 	return 0, err
 }
@@ -239,19 +252,31 @@ func (f *follower) changed(kept bool) {
 	}
 }
 
-// wait returns what the entry did, or why it was not made.
-func wait(f raft.ApplyFuture) (answer, err error) {
-	switch err := f.Error(); {
+// outcome waits for an entry and returns nil once it is made, here and at
+// most of the others. Any error but ErrUnsettled says that it is not made
+// and will not be.
+func outcome(f raft.ApplyFuture) error {
+	if err := f.Error(); err != nil {
+		return undecided(err)
+	}
+	err, _ := f.Response().(error)
+	if err == nil || errors.Is(err, errVoid) {
+		return err
+	}
+	// Most of them have it, and this one could not take it.
+	return fmt.Errorf("%w (%v)", storage.ErrUnsettled, err)
+}
+
+// undecided says what an error of the library means for the entry. Only
+// where it is certain that the entry was given to nobody is it not made.
+func undecided(err error) error {
+	switch {
 	case err == nil:
-		if e, ok := f.Response().(error); ok {
-			return e, nil
-		}
-		return nil, nil
-	case errors.Is(err, raft.ErrLeadershipLost), errors.Is(err, raft.ErrRaftShutdown), errors.Is(err, raft.ErrAbortedByRestore):
-		// It was handed to the others, perhaps, and may still come through.
-		return nil, fmt.Errorf("%w (%v)", storage.ErrUnsettled, err)
+		return nil
+	case errors.Is(err, raft.ErrNotLeader), errors.Is(err, raft.ErrEnqueueTimeout), errors.Is(err, raft.ErrLeadershipTransferInProgress):
+		return fmt.Errorf("%w (%v)", ErrNotLeader, err)
 	default:
-		return nil, fmt.Errorf("%w (%v)", ErrNotLeader, err)
+		return fmt.Errorf("%w (%v)", storage.ErrUnsettled, err)
 	}
 }
 

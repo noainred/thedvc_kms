@@ -33,6 +33,18 @@ func clusterText(m account.Mail, contact, at, since string, add func(format stri
 	case account.ClusterBack:
 		subject = "키 노드가 다시 따라오고 있습니다"
 		add("%s이(가) 돌아와 밀린 것을 모두 받았습니다. 문제가 시작된 때: %s", m.Account, since)
+	case account.ClusterBegun:
+		subject = "키 노드를 여러 대로 늘리기 시작했습니다"
+		add("%s을(를) 여러 키 노드의 첫 번째로 정했습니다. 때: %s", m.Account, at)
+		add("이유: %s", m.Reason)
+		add("이제 이 노드에서 만든 참여 코드로 다른 키 노드가 들어올 수 있습니다. 들어오면 다시 알려 드립니다.")
+		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
+	case account.ClusterInvited:
+		subject = "키 노드 참여 코드가 만들어졌습니다"
+		add("%s에서 새 키 노드 한 대가 들어올 수 있는 코드를 만들었습니다. 때: %s", m.Account, at)
+		add("이유: %s", m.Reason)
+		add("코드는 %s까지 한 번만 쓸 수 있습니다. 코드를 쓴 서버는 모든 변경과 감사 기록을 받게 됩니다.", since)
+		add("모르는 일이라면 %s로 바로 알려 주세요. 그 키 노드를 봉인하면 코드는 바로 못 쓰게 됩니다.", contact)
 	case account.ClusterJoined:
 		subject = "키 노드가 추가됐습니다"
 		add("%s이(가) 이 KMS의 키 노드로 들어왔습니다. 이제 모든 변경과 감사 기록을 받습니다. 때: %s", m.Account, at)

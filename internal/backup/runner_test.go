@@ -229,14 +229,14 @@ func TestABackupThatIsNotOnRecordIsNotKept(t *testing.T) {
 func TestOneBackupAtATime(t *testing.T) {
 	r := newRig(t)
 	run, _ := r.runner(&told{})
-	run.busy.Lock()
+	run.cfg.Busy.Lock()
 	if _, err := run.Make(tester); !errors.Is(err, ErrBusy) {
 		t.Errorf("a second one: %v", err)
 	}
 	if err := run.Start(tester); !errors.Is(err, ErrBusy) || !run.Running() {
 		t.Errorf("a second one: %v", err)
 	}
-	run.busy.Unlock()
+	run.cfg.Busy.Unlock()
 	if err := run.Start(tester); err != nil {
 		t.Fatal(err)
 	}

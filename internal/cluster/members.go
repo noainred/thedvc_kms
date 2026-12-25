@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,15 +23,26 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/identity"
+	"github.com/noainred/thedvc_kms/internal/listen"
+	"github.com/noainred/thedvc_kms/internal/storage"
 	"github.com/noainred/thedvc_kms/internal/stream"
 )
 
 const (
-	codeTTL   = time.Hour // assumed value
-	codeTries = 5         // wrong ones, and the code is void
+	codeTTL   = time.Hour // assumed values
 	maxVoters = 5
 	near      = 200 // entries a member may be behind and still count as up to date
 	slow      = 10 * time.Second
+
+	// wrongTold is how many wrong codes are recorded. There is no limit to
+	// them: a code cannot be guessed, and with a limit anybody who reaches
+	// the port could keep key nodes from joining.
+	wrongTold = 5
+
+	// A member has this many records made at once, and then one each second.
+	// Whoever took it over must not be able to fill the disks of all.
+	recordsAtOnce = 200
+	maxRecord     = 16 << 10
 )
 
 // Status is what a member says when another one asks.
@@ -70,6 +82,10 @@ type View struct {
 	Removed bool   `json:"removed,omitempty"` // it is not a member any more
 	Full    bool   `json:"full"`              // it is what the leader says
 	Members []Seen `json:"members"`
+	// Refused names members that can be reached and do not let this one in,
+	// although it is one as far as it knows: it was taken out while it was
+	// off. Only looked at while nobody leads.
+	Refused []string `json:"refused,omitempty"`
 	// Invited is until when a code is good that lets a key node in.
 	Invited *time.Time `json:"invited,omitempty"`
 }
@@ -94,12 +110,26 @@ func (n *Node) status() Status {
 	return s
 }
 
-// awaits reports whether a key node that is not a member may come in now.
-func (n *Node) awaits() bool {
+// code returns the invitation that is good now. Sealing a key node ends it:
+// whoever does that wants nothing more to come of what was going on.
+func (n *Node) code() *invitation {
+	n.mu.Lock()
+	none := n.invited == nil
+	n.mu.Unlock()
+	if none {
+		return nil
+	}
+	l := n.cfg.Local()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.term != 0 && n.invited != nil && time.Now().Before(n.invited.until)
+	if in := n.invited; in != nil && (n.term == 0 || l.Sealed && l.Initialized || !time.Now().Before(in.until)) {
+		n.invited = nil
+	}
+	return n.invited
 }
+
+// awaits reports whether a key node that is not a member may come in now.
+func (n *Node) awaits() bool { return n.code() != nil }
 
 // Invite returns a code that lets one key node in, until the time that is
 // returned with it. An earlier one is void.
@@ -112,10 +142,15 @@ func (n *Node) Invite(standby bool) (identity.JoinCode, time.Time, error) {
 	if _, err := rand.Read(in.secret[:]); err != nil {
 		return identity.JoinCode{}, time.Time{}, err
 	}
+	l := n.cfg.Local()
+	sealed := l.Initialized && l.Sealed
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.term == 0 {
 		return identity.JoinCode{}, time.Time{}, ErrNotLeader
+	}
+	if sealed {
+		return identity.JoinCode{}, time.Time{}, invalid("this key node is sealed")
 	}
 	n.invited = in
 	c := identity.JoinCode{Secret: in.secret}
@@ -131,20 +166,29 @@ type joinRequest struct {
 
 // Join makes a key node a member of the cluster whose leader made the code.
 // Its own store and audit log are replaced by those of the cluster as soon
-// as it runs. With discard it may be in a cluster already, one it was taken
-// out of or one it leaves without a word. Until the leader has taken it in
-// nothing changes here. A leader refuses one that is a member still.
-func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode, discard bool) (Member, error) {
+// as it runs. gives, if not nil, is the record of giving up what is here: it
+// may then be in a cluster already, one it was taken out of or one it leaves
+// without a word. Until the leader has taken it in nothing changes here. A
+// leader refuses one that is a member still.
+func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode, gives *audit.Event) (Member, error) {
 	if err := errors.Join(cfg.defaults(), CheckAddress(leader)); err != nil {
 		return Member{}, err
 	}
-	if in, err := In(cfg.Dir); err != nil || in && !discard {
+	if in, err := In(cfg.Dir); err != nil || in && gives == nil {
 		return Member{}, errors.Join(err, invalid("this key node is in a cluster already"))
 	}
-	own, err := LoadOwn(cfg.Dir, cfg.Name)
+	// A key of its own each time: if somebody has a copy of what this key
+	// node was before, that is no member with it.
+	own, err := newOwn(cfg.Dir, cfg.Name)
 	if err != nil {
 		return Member{}, err
 	}
+	joined := false
+	defer func() {
+		if !joined {
+			discard(filepath.Join(cfg.Dir, fileOwn+".new"))
+		}
+	}()
 	pin := stream.PinText(code.Key)
 	// The leader looks whether it can reach this key node before it takes
 	// it in.
@@ -174,7 +218,18 @@ func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode
 	if _, ok := byPin(a.Members.Members, own.Pin); !ok || a.Own.Pin != own.Pin {
 		return Member{}, errors.New("cluster: the leader's answer does not name this key node")
 	}
-	return a.Own, create(cfg.Dir, discard, func(tx *bolt.Tx) error { return writeMeta(tx, keyMembers, a.Members) })
+	if err := create(cfg.Dir, gives != nil, func(tx *bolt.Tx) error {
+		err := errors.Join(tx.Bucket(bucketMeta).Put(keyOwn, []byte(own.Pin)), writeMeta(tx, keyMembers, a.Members))
+		if gives != nil {
+			// In the log of the cluster too, as soon as this one follows.
+			err = errors.Join(err, writeMeta(tx, keyNotes, []audit.Event{*gives}))
+		}
+		return err
+	}); err != nil {
+		return Member{}, err
+	}
+	joined = true
+	return a.Own, takeNew(cfg.Dir)
 }
 
 // greet shows the leader that this key node can be reached.
@@ -190,43 +245,44 @@ func greet(ctx context.Context, ln net.Listener, own Own, pin string) {
 		return nil
 	})
 	c.NextProtos = []string{protoAsk}
+	// Others may come too, and say nothing.
+	door := (&listen.Door{Total: conns, PerAddr: connsPer, Logf: func(string, ...any) {}}).Wrap(ln)
+	var all sync.WaitGroup
+	defer all.Wait()
 	for ctx.Err() == nil {
-		raw, err := ln.Accept()
+		raw, err := door.Accept()
 		if err != nil {
 			return
 		}
-		raw.SetDeadline(time.Now().Add(shake))
-		tls.Server(raw, c).HandshakeContext(ctx)
-		raw.Close()
+		all.Go(func() {
+			defer raw.Close()
+			raw.SetDeadline(time.Now().Add(shake))
+			tls.Server(raw, c).HandshakeContext(ctx)
+		})
 	}
 }
 
 // admit takes in the key node that came with a code.
-func (n *Node) admit(ctx context.Context, pin string, in joinRequest) (a any, err error) {
-	n.mu.Lock()
-	inv := n.invited
-	switch {
-	case n.term == 0:
-		n.mu.Unlock()
+func (n *Node) admit(ctx context.Context, pin, from string, in joinRequest) (a any, err error) {
+	inv := n.code()
+	if !n.IsLeader() {
 		return nil, ErrNotLeader
-	case inv == nil || !time.Now().Before(inv.until):
-		n.mu.Unlock()
+	}
+	if inv == nil {
 		return nil, invalid("there is no code that is good now")
 	}
 	secret, _ := hex.DecodeString(in.Secret)
 	if subtle.ConstantTimeCompare(secret, inv.secret[:]) != 1 {
+		n.mu.Lock()
 		inv.wrong++
-		void := inv.wrong >= codeTries
-		if void {
-			n.invited = nil
-		}
+		wrong := inv.wrong
 		n.mu.Unlock()
-		if void {
-			n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.invite.void", Target: n.cfg.Name, Outcome: audit.OutcomeDenied, Detail: map[string]string{"wrong_codes": strconv.Itoa(codeTries)}})
+		if wrong <= wrongTold {
+			n.cfg.Audit.Append(audit.Event{Actor: "system", Source: from, Action: "cluster.join.refused", Target: n.cfg.Name, Outcome: audit.OutcomeDenied,
+				Detail: map[string]string{"error": "wrong code", "time": strconv.Itoa(wrong)}})
 		}
 		return nil, invalid("the code is not the one that was made here")
 	}
-	n.mu.Unlock()
 	m := Member{Name: in.Member.Name, Address: in.Member.Address, Pin: pin, Standby: inv.standby}
 	if err := m.check(); err != nil {
 		return nil, invalid("%v", err)
@@ -246,10 +302,11 @@ func (n *Node) admit(ctx context.Context, pin string, in joinRequest) (a any, er
 		conn.Close()
 	}
 	// It is good once. Whoever else came with it in the meantime is late.
+	n.code()
 	n.mu.Lock()
 	if n.invited != inv {
 		n.mu.Unlock()
-		return nil, invalid("the code was used already")
+		return nil, invalid("the code was used already, or is not good any more")
 	}
 	n.invited = nil
 	n.mu.Unlock()
@@ -257,15 +314,16 @@ func (n *Node) admit(ctx context.Context, pin string, in joinRequest) (a any, er
 	if _, err := n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.join", Target: m.Name, Outcome: audit.OutcomeOK, Detail: detail}); err != nil {
 		return nil, err
 	}
-	if err := n.raft.AddNonvoter(raft.ServerID(m.Name), m.target(), 0, slow).Error(); err != nil {
-		n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.join.reverted", Target: m.Name, Outcome: audit.OutcomeError, Detail: map[string]string{"error": err.Error()}})
+	if err := undecided(n.raft.AddNonvoter(raft.ServerID(m.Name), m.target(), 0, slow).Error()); err != nil {
+		// If the lead was lost over it, the next leader may still take it in
+		// and will tell people. This one will not get to know that it did.
+		n.cfg.Audit.Append(audit.Event{Actor: "system", Action: storage.Undone("cluster.join", err), Target: m.Name, Outcome: audit.OutcomeError, Detail: map[string]string{"error": err.Error(), "key": m.Pin}})
 		return nil, fmt.Errorf("cluster: taking it in: %w", err)
 	}
 	if list, err = n.log.roll(); err != nil {
 		return nil, err
 	}
 	n.cfg.Logf("cluster: %s at %s came in", m.Name, m.Address)
-	n.cfg.Tell(Event{What: EventJoined, Node: m.Name, At: time.Now().UTC()})
 	return map[string]any{"members": list, "own": m}, nil
 }
 
@@ -276,8 +334,9 @@ func kind(m Member) string {
 	return "member"
 }
 
-// Remove takes a member out. Whatever it holds stays there.
-func (n *Node) Remove(name string) error {
+// CanRemove says what speaks against taking a member out, if anything
+// does.
+func (n *Node) CanRemove(name string) error {
 	if !n.IsLeader() {
 		return ErrNotLeader
 	}
@@ -311,14 +370,23 @@ func (n *Node) Remove(name string) error {
 			return invalid("of the %d members that would remain only %d can be reached; the cluster would stop", all, here)
 		}
 	}
-	if err := n.raft.RemoveServer(raft.ServerID(name), 0, slow).Error(); err != nil {
+	return nil
+}
+
+// Remove takes a member out. Whatever it holds stays there. If the lead is
+// lost over it, the error is ErrUnsettled and the next leader may still do
+// it.
+func (n *Node) Remove(name string) error {
+	if err := n.CanRemove(name); err != nil {
+		return err
+	}
+	if err := undecided(n.raft.RemoveServer(raft.ServerID(name), 0, slow).Error()); err != nil {
 		return fmt.Errorf("cluster: taking %s out: %w", name, err)
 	}
 	n.mu.Lock()
 	delete(n.view, name)
 	n.mu.Unlock()
 	n.cfg.Logf("cluster: %s was taken out", name)
-	n.cfg.Tell(Event{What: EventRemoved, Node: name, At: time.Now().UTC()})
 	return nil
 }
 
@@ -368,11 +436,16 @@ func (n *Node) look(ctx context.Context) {
 	t := time.NewTicker(n.pace.look)
 	defer t.Stop()
 	began := time.Now()
-	for {
+	for told := uint64(0); ; {
 		list, err := n.log.roll()
 		if err != nil {
 			n.cfg.Logf("%v", err)
 		}
+		if list.Index != told && n.raft.CommitIndex() >= list.Index {
+			told = list.Index
+			n.cfg.Members(list.Members)
+		}
+		n.code() // forgets one that is over
 		var all sync.WaitGroup
 		for _, m := range list.Members {
 			if m.Name == n.cfg.Name {
@@ -563,6 +636,11 @@ func (n *Node) View(ctx context.Context) View {
 		}
 		v.Members = append(v.Members, s)
 	}
+	if v.Leader == "" && in && n.Halted() == nil {
+		ctx, stop := context.WithTimeout(ctx, n.pace.look)
+		defer stop()
+		_, v.Refused = n.Alive(ctx)
+	}
 	return v
 }
 
@@ -595,8 +673,10 @@ func (n *Node) view1() View {
 	return v
 }
 
-// Alive returns the other members that answer.
-func (n *Node) Alive(ctx context.Context) (names []string) {
+// Alive returns the other members that can be reached: whoever holds the
+// key of one at its address is there, whatever else it says or does not
+// say. out are those of them that do not let this key node in.
+func (n *Node) Alive(ctx context.Context) (there, out []string) {
 	ctx, stop := context.WithTimeout(ctx, shake)
 	defer stop()
 	var mu sync.Mutex
@@ -607,31 +687,70 @@ func (n *Node) Alive(ctx context.Context) (names []string) {
 		}
 		all.Go(func() {
 			var s Status
-			if n.peers.ask(ctx, m, http.MethodGet, "/v1/status", nil, &s) == nil {
-				mu.Lock()
-				names = append(names, m.Name)
-				mu.Unlock()
+			err := n.peers.ask(ctx, m, http.MethodGet, "/v1/status", nil, &s)
+			if errors.Is(err, errUnsent) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			there = append(there, m.Name)
+			var alert *net.OpError
+			var no *refused
+			if errors.As(err, &alert) && alert.Op == "remote error" || errors.As(err, &no) && no.code == http.StatusForbidden {
+				out = append(out, m.Name)
 			}
 		})
 	}
 	all.Wait()
-	slices.Sort(names)
-	return names
+	slices.Sort(there)
+	slices.Sort(out)
+	return there, out
 }
 
+// theirs is what the leader records for a member that does not lead: what
+// was done there and nowhere else. The leader does everything else itself.
+var theirs = []string{"sys.unseal", "sys.unseal.share", "sys.unseal.reset", "sys.seal", "sys.share.show", "sys.quorum", "api.denied", "audit.recovered",
+	"cluster.log.other", "cluster.not-done", "cluster.member.told", "cluster.promote.refused", "cluster.discard"}
+
 // passes says whether the leader records what happened at another member:
-// what one that does not lead does, and what one that lost the lead has to
-// add about its last work. The record says where it was.
+// what that did, and what one that lost the lead has to add about its last
+// work. The record says where it was.
 func passes(m Member, ev *audit.Event) error {
-	ok := strings.HasSuffix(ev.Action, ".in-doubt") || strings.HasSuffix(ev.Action, ".reverted")
-	for _, p := range []string{"sys.unseal", "sys.seal", "cluster.", "audit.recovered", "api.denied"} {
-		ok = ok || ev.Action == p || strings.HasPrefix(ev.Action, strings.TrimSuffix(p, ".")+".")
-	}
-	if !ok {
+	if !slices.Contains(theirs, ev.Action) && !strings.HasSuffix(ev.Action, ".in-doubt") && !strings.HasSuffix(ev.Action, ".reverted") {
 		return invalid("%s asked for a record of %q, which only the leader does", m.Name, ev.Action)
 	}
 	ev.Source = strings.TrimSpace(m.Name + " " + ev.Source)
 	return nil
+}
+
+// quota is what is left to a member of the records it can have made.
+type quota struct {
+	left float64
+	at   time.Time
+	told bool
+}
+
+// spends takes one from what a member has left. first says that it is the
+// first one refused since there was enough again.
+func (n *Node) spends(m Member) (ok, first bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now()
+	q := n.quota[m.Pin]
+	if q == nil {
+		q = &quota{left: recordsAtOnce, at: now}
+		n.quota[m.Pin] = q
+	}
+	q.left = min(recordsAtOnce, q.left+now.Sub(q.at).Seconds())
+	q.at = now
+	if q.left < 1 {
+		first, q.told = !q.told, true
+		return false, first
+	}
+	if q.left--; q.left > recordsAtOnce/2 {
+		q.told = false
+	}
+	return true, false
 }
 
 type callerKey struct{}
@@ -672,7 +791,7 @@ func (n *Node) answer(quit <-chan struct{}) {
 		})
 	}
 	body := func(r *http.Request, v any) error {
-		dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxAsked))
+		dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxRecord))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(v); err != nil {
 			return invalid("the request cannot be read")
@@ -699,6 +818,13 @@ func (n *Node) answer(quit <-chan struct{}) {
 			n.cfg.Logf("cluster: %v", err)
 			return nil, err
 		}
+		if ok, first := n.spends(m); !ok {
+			if first {
+				n.cfg.Logf("cluster: %s asks for too many records; most of them are refused", m.Name)
+				n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.records.refused", Target: m.Name, Outcome: audit.OutcomeDenied, Detail: map[string]string{"error": "too many at once"}})
+			}
+			return nil, invalid("%s asked for too many records at once", m.Name)
+		}
 		return n.cfg.Audit.Append(ev)
 	})
 	add("POST /v1/join", true, func(r *http.Request, _ Member, pin string) (any, error) {
@@ -706,7 +832,8 @@ func (n *Node) answer(quit <-chan struct{}) {
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		return n.admit(r.Context(), pin, in)
+		from, _, _ := net.SplitHostPort(r.RemoteAddr)
+		return n.admit(r.Context(), pin, from, in)
 	})
 	s := &http.Server{Handler: mux, ReadHeaderTimeout: shake, ReadTimeout: slow, WriteTimeout: 3 * slow, IdleTimeout: slow, MaxHeaderBytes: 8 << 10,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, callerKey{}, c) }}

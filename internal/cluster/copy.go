@@ -137,8 +137,7 @@ func (s *sink) Close() error {
 			_, err = readCopy(filepath.Join(s.c.dir, fileCopy))
 		}
 		if err != nil {
-			os.Remove(filepath.Join(s.c.dir, fileCopy))
-			return err
+			return errors.Join(err, discard(filepath.Join(s.c.dir, fileCopy)))
 		}
 		s.m.Received = fileCopy
 	}
@@ -149,7 +148,7 @@ func (s *sink) Cancel() error {
 	if s.f == nil {
 		return nil
 	}
-	return errors.Join(s.f.Close(), os.Remove(s.f.Name()))
+	return errors.Join(s.f.Close(), discard(s.f.Name()))
 }
 
 type parts struct{ store, audit int64 }
@@ -223,14 +222,14 @@ func (f *follower) install() error {
 	if err := f.store.Replace(storePath); err != nil {
 		return err
 	}
-	m.Received = ""
-	if err := f.log.setSnap(*m); err != nil {
+	if err := f.log.installed(*m); err != nil {
 		return err
 	}
-	w, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		return fmt.Errorf("cluster: %w", err)
-	}
-	defer w.Close()
-	return errors.Join(zero(w), os.Remove(path))
+	return discard(path)
+}
+
+// leftovers clears away what a crash left in the middle of receiving or of
+// writing anew. What was received in full has taken its place by now.
+func leftovers(dir string) error {
+	return errors.Join(discard(filepath.Join(dir, fileCopy)), discard(filepath.Join(dir, fileStore)), discard(filepath.Join(dir, fileLog+".new")))
 }

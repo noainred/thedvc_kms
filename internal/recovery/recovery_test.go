@@ -956,3 +956,40 @@ func TestNoKeyIsStoredOpen(t *testing.T) {
 		})
 	})
 }
+
+// One that followed takes over while the recovery server is away. It has
+// taken what that one may not have, so it makes no keys until it is sure.
+func TestTakesOverWithoutIt(t *testing.T) {
+	s, n := newServer(t), newNode(t)
+	n.pair(s)
+	n.synced(s)
+	n.close()
+	s.stop()
+	st, err := storage.Open(filepath.Join(n.dir, "kms.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head uint64
+	if err := st.View(func(tx *storage.Tx) error { head, _ = tx.Journal(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"change": map[string]any{"n": head + 1, "at": time.Now(), "w": []storage.Write{{Bucket: storage.BucketAccounts, Key: "x", Value: []byte("1")}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Follow(77, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	n.anew = "another key node may have led in the meantime"
+	n.open()
+	n.unseal()
+	for range 3 {
+		if _, err := n.core.CreateKey(tester, "app-1", kms.TypeAES); err == nil {
+			t.Fatal("a key was made that is only here")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,8 +44,15 @@ func (g *group) Invite(_ kms.Actor, standby bool, reason, by string) (string, ti
 	return "CODE", time.Now(), nil
 }
 
-func (g *group) Join(_ context.Context, _ kms.Actor, leader, _ string, discard bool) error {
-	g.note("join "+leader, "", "")
+func (g *group) Join(_ context.Context, _ kms.Actor, leader, _ string, discard bool, reason, by string) error {
+	g.note("join "+leader, reason, by)
+	return nil
+}
+
+func (g *group) CanRemove(name string) error {
+	if name == "kms-kr-09" {
+		return fmt.Errorf("%w: there is no such member", cluster.ErrInvalid)
+	}
 	return nil
 }
 
@@ -126,7 +134,12 @@ func TestClusterRoutes(t *testing.T) {
 	if status, _ := call(t, n, "", "POST", "/v1/cluster/remove", with("x", "kms-kr-02", otp)); status != 403 {
 		t.Fatalf("an OTP was good twice: %d", status)
 	}
-	if status, out := call(t, n, "", "POST", "/v1/cluster/remove", with("교체", "kms-kr-02", n.NextOTP(jung))); status != 200 || g.did[len(g.did)-1] != "remove kms-kr-02" {
+	// What cannot be done does not use up an OTP.
+	next := n.NextOTP(jung)
+	if status, _ := call(t, n, "", "POST", "/v1/cluster/remove", with("교체", "kms-kr-09", next)); status != 400 {
+		t.Fatalf("one that is not there was taken out: %d", status)
+	}
+	if status, out := call(t, n, "", "POST", "/v1/cluster/remove", with("교체", "kms-kr-02", next)); status != 200 || g.did[len(g.did)-1] != "remove kms-kr-02" {
 		t.Fatalf("%d %v %+v", status, out, g)
 	}
 	if status, out := call(t, n, "", "POST", "/v1/cluster/hand-over", map[string]any{}); status != 200 || out["name"] != "kms-kr-02" {

@@ -127,7 +127,7 @@ func (o *one) bring(n *one, shares []string, flags ...string) *one {
 	}
 	in := []string{codeIn.FindStringSubmatch(text)[1]}
 	if len(flags) > 0 {
-		in = append([]string{"discard"}, in...)
+		in = append([]string{"discard", "고장 뒤 다시 참여"}, in...)
 	}
 	if text, err := n.run(in, append(append([]string{"join"}, flags...), o.addr)...); err != nil {
 		o.t.Fatalf("%s: %v\n%s", n.name, err, text)
@@ -281,7 +281,10 @@ func TestClusterCommands(t *testing.T) {
 	}
 	// One with keys of its own does not give them up unasked.
 	own := newOne(t, "kms-kr-04", nil)
-	own.must("POST", "/v1/sys/init", map[string]int{"shares": 5, "threshold": 3}, nil)
+	var its struct {
+		Shares []string `json:"shares"`
+	}
+	own.must("POST", "/v1/sys/init", map[string]int{"shares": 5, "threshold": 3}, &its)
 	text, err := a.run([]string{"노드 추가", "yes"}, "invite")
 	if err != nil {
 		t.Fatal(err)
@@ -296,8 +299,25 @@ func TestClusterCommands(t *testing.T) {
 	if _, err := own.run([]string{"yes", code}, "join", "-discard", a.addr); err == nil {
 		t.Error("its keys were given up on a yes")
 	}
-	if text, err := own.run([]string{"discard", code}, "join", "-discard", a.addr); err != nil {
+	if _, err := own.run([]string{"discard", "하나로 합침", "yes", code}, "join", "-discard", a.addr); err == nil || !strings.Contains(err.Error(), "sealed") {
+		t.Errorf("a sealed key node gave up its keys: %v", err)
+	}
+	own.unseal(its.Shares)
+	if _, err := own.run([]string{"discard", " ", "yes", code}, "join", "-discard", a.addr); err == nil {
+		t.Error("its keys were given up without a reason")
+	}
+	if text, err := own.run([]string{"discard", "하나로 합침", "yes", code}, "join", "-discard", a.addr); err != nil {
 		t.Fatalf("%v\n%s", err, text)
+	}
+	// It is the last thing in its own log, which is kept, and in the log of
+	// the cluster.
+	waitFor(t, "it is on record that it gave up its keys", func() bool { return strings.Contains(a.log(), `"cluster.discard"`) })
+	kept, err := filepath.Glob(filepath.Join(own.dir, "audit", "audit.log.*"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("its own log: %v %v", kept, err)
+	}
+	if raw, err := os.ReadFile(kept[0]); err != nil || !strings.Contains(string(raw), `"cluster.discard"`) || !strings.Contains(string(raw), "하나로 합침") {
+		t.Errorf("its own log does not say why: %v", err)
 	}
 	own.unsealsWith(shares)
 	// Taken out, it says so and does nothing.

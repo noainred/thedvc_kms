@@ -32,7 +32,9 @@ var (
 
 	keySnap    = []byte("snapshot") // see snapMeta
 	keyPromote = []byte("promote")  // see Promote
-	keyMembers = []byte("vouched")  // members others told of; see peers
+	keyMembers = []byte("joined")   // the members as the leader named them when this one joined
+	keyOwn     = []byte("own")      // the public key this member has to show
+	keyNotes   = []byte("notes")    // records nobody could make yet; see Node.Later
 	keyScrub   = []byte("scrub")    // the last entry that must not remain in the file
 )
 
@@ -48,7 +50,27 @@ type logFile struct {
 	mu sync.RWMutex
 	db *bolt.DB
 
-	last atomic.Pointer[roll] // the list of members; nil: it has to be looked up
+	// fail is told that the disk did not confirm what was written. The
+	// library goes on after that with what the file may not hold, and would
+	// count this member among those that have it.
+	fail   func(error)
+	failed atomic.Bool
+	commit func(*bolt.Tx) error // a test puts a failing disk in its place
+
+	known struct { // the list of members
+		sync.Mutex
+		turn uint64 // counts how often it was forgotten
+		list *roll  // nil: it has to be looked up
+	}
+}
+
+// forget has the list of members looked up again. It is called after the
+// file was changed.
+func (l *logFile) forget() {
+	l.known.Lock()
+	l.known.turn++
+	l.known.list = nil
+	l.known.Unlock()
 }
 
 // roll is a list of members and the entry it is from.
@@ -58,15 +80,26 @@ type roll struct {
 }
 
 // roll returns the last list of members in the file, decided or not: that
-// is the one the library goes by.
+// is the one the library goes by. The entries may begin before what was
+// received as a whole, whose list is then the newer one.
 func (l *logFile) roll() (roll, error) {
-	if r := l.last.Load(); r != nil {
-		return *r, nil
+	l.known.Lock()
+	last, turn := l.known.list, l.known.turn
+	l.known.Unlock()
+	if last != nil {
+		return *last, nil
 	}
 	var r roll
 	err := l.view(func(tx *bolt.Tx) error {
+		var m *snapMeta
+		if err := readMeta(tx, keySnap, &m); err != nil {
+			return err
+		}
+		if m != nil {
+			r = roll{m.MembersI, members(m.Members)}
+		}
 		c := tx.Bucket(bucketLogs).Cursor()
-		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+		for k, v := c.Last(); len(k) == 8 && binary.BigEndian.Uint64(k) > r.Index; k, v = c.Prev() {
 			if len(v) > entryHead && raft.LogType(v[8]) == raft.LogConfiguration {
 				ext := int(binary.BigEndian.Uint32(v[17:]))
 				if len(v) < entryHead+ext {
@@ -76,15 +109,14 @@ func (l *logFile) roll() (roll, error) {
 				return nil
 			}
 		}
-		var m *snapMeta
-		if err := readMeta(tx, keySnap, &m); err != nil || m == nil {
-			return err
-		}
-		r = roll{m.MembersI, members(m.Members)}
 		return nil
 	})
 	if err == nil {
-		l.last.Store(&r)
+		l.known.Lock()
+		if l.known.turn == turn {
+			l.known.list = &r
+		}
+		l.known.Unlock()
 	}
 	return r, err
 }
@@ -105,7 +137,7 @@ func openLog(path string) (*logFile, error) {
 		db.Close()
 		return nil, fmt.Errorf("cluster: preparing %s: %w", path, err)
 	}
-	return &logFile{path: path, db: db}, nil
+	return &logFile{path: path, db: db, commit: (*bolt.Tx).Commit}, nil
 }
 
 func (l *logFile) Close() error {
@@ -123,7 +155,25 @@ func (l *logFile) view(fn func(*bolt.Tx) error) error {
 func (l *logFile) update(fn func(*bolt.Tx) error) error {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.db.Update(fn)
+	if l.failed.Load() {
+		return fmt.Errorf("cluster: the replicated log: %w", storage.ErrInDoubt)
+	}
+	tx, err := l.db.Begin(true)
+	if err != nil {
+		return fmt.Errorf("cluster: %w", err)
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := l.commit(tx); err != nil {
+		err = fmt.Errorf("cluster: the replicated log: %w (%v)", storage.ErrInDoubt, err)
+		if !l.failed.Swap(true) && l.fail != nil {
+			l.fail(err)
+		}
+		return err
+	}
+	return nil
 }
 
 func place(n uint64) []byte { return binary.BigEndian.AppendUint64(nil, n) }
@@ -177,7 +227,7 @@ func (l *logFile) StoreLog(e *raft.Log) error { return l.StoreLogs([]*raft.Log{e
 func (l *logFile) StoreLogs(list []*raft.Log) error {
 	defer func() {
 		if slices.ContainsFunc(list, func(e *raft.Log) bool { return e.Type == raft.LogConfiguration }) {
-			l.last.Store(nil)
+			l.forget()
 		}
 	}()
 	return l.update(func(tx *bolt.Tx) error {
@@ -198,21 +248,22 @@ func (l *logFile) StoreLogs(list []*raft.Log) error {
 }
 
 func (l *logFile) DeleteRange(from, to uint64) error {
-	defer l.last.Store(nil)
-	return l.update(func(tx *bolt.Tx) error {
-		logs := tx.Bucket(bucketLogs)
-		var old [][]byte
-		c := logs.Cursor()
-		for k, _ := c.Seek(place(from)); len(k) == 8 && binary.BigEndian.Uint64(k) <= to; k, _ = c.Next() {
-			old = append(old, append([]byte(nil), k...))
+	defer l.forget()
+	return l.update(func(tx *bolt.Tx) error { return drop(tx.Bucket(bucketLogs), from, to) })
+}
+
+func drop(logs *bolt.Bucket, from, to uint64) error {
+	var old [][]byte
+	c := logs.Cursor()
+	for k, _ := c.Seek(place(from)); len(k) == 8 && binary.BigEndian.Uint64(k) <= to; k, _ = c.Next() {
+		old = append(old, append([]byte(nil), k...))
+	}
+	for _, k := range old {
+		if err := logs.Delete(k); err != nil {
+			return err
 		}
-		for _, k := range old {
-			if err := logs.Delete(k); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // The library tells a value that is not there by this text.
@@ -271,7 +322,7 @@ func (l *logFile) snap() (m *snapMeta, err error) {
 
 // setSnap never goes back: the entries before what is stored may be gone.
 func (l *logFile) setSnap(m snapMeta) error {
-	defer l.last.Store(nil)
+	defer l.forget()
 	return l.update(func(tx *bolt.Tx) error {
 		var was *snapMeta
 		if err := readMeta(tx, keySnap, &was); err != nil {
@@ -279,6 +330,26 @@ func (l *logFile) setSnap(m snapMeta) error {
 		}
 		if was != nil && was.Index > m.Index {
 			return nil
+		}
+		return writeMeta(tx, keySnap, m)
+	})
+}
+
+// installed says that what was received has taken its place. Whatever was
+// deleted before it was sent may still be in the entries of before, and
+// nobody will say so again: they go, and the file is to be written anew.
+func (l *logFile) installed(m snapMeta) error {
+	defer l.forget()
+	m.Received = ""
+	return l.update(func(tx *bolt.Tx) error {
+		if err := drop(tx.Bucket(bucketLogs), 0, m.Index); err != nil {
+			return err
+		}
+		meta := tx.Bucket(bucketMeta)
+		if due := place(m.Index); string(meta.Get(keyScrub)) < string(due) {
+			if err := meta.Put(keyScrub, due); err != nil {
+				return err
+			}
 		}
 		return writeMeta(tx, keySnap, m)
 	})
@@ -340,7 +411,11 @@ func (l *logFile) scrub() error {
 	if err := syncDir(filepath.Dir(l.path)); err != nil {
 		// Which of the two files is there after a power failure is open, and
 		// with the old one this member would forget what it voted for.
-		return fmt.Errorf("%w (%v)", storage.ErrInDoubt, err)
+		err = fmt.Errorf("%w (%v)", storage.ErrInDoubt, err)
+		if !l.failed.Swap(true) && l.fail != nil {
+			l.fail(err)
+		}
+		return err
 	}
 	return zero(old)
 }
@@ -352,6 +427,25 @@ func syncDir(path string) error {
 	}
 	defer d.Close()
 	if err := d.Sync(); err != nil {
+		return fmt.Errorf("cluster: %w", err)
+	}
+	return nil
+}
+
+// discard writes zeros over a file and removes it, if it is there.
+func discard(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cluster: %w", err)
+	}
+	defer f.Close()
+	if err := zero(f); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
 	return nil
