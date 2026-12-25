@@ -15,6 +15,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/audit"
+	"github.com/noainred/thedvc_kms/internal/cluster"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/nodes"
 	"github.com/noainred/thedvc_kms/internal/recovery"
@@ -25,6 +26,10 @@ import (
 // ErrInPlace is returned for a key node that is there and holds keys. A
 // restore never replaces one.
 var ErrInPlace = errors.New("backup: there is a key node with keys here already; a restore does not replace it")
+
+// errInCluster is returned for a key node that is one of several. The others
+// have everything, and a store put back by hand would not be theirs.
+var errInCluster = errors.New("backup: this key node is in a cluster; if it is damaged, take it out there and let it join again. A backup is for when all of them are gone")
 
 // Restore is a restore to be done.
 type Restore struct {
@@ -193,6 +198,11 @@ func (r Restore) Do() (out Restored, err error) {
 // store, or one that was never initialized, such as a key node that was
 // just installed has.
 func vacant(path string) error {
+	if in, err := cluster.In(filepath.Dir(path)); err != nil {
+		return err
+	} else if in {
+		return errInCluster
+	}
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {

@@ -17,6 +17,7 @@
 //	kmsd ca ...        the certificate of the node CA
 //	kmsd node ...      enroll, list and shut out the other nodes
 //	kmsd recovery ...  the recovery server every change goes to at once
+//	kmsd cluster ...   several key nodes that work as one
 //	kmsd backup        make a backup now
 //	kmsd restore FILE  put a key node back from a backup, without the key node
 //	kmsd version       print the version of this program
@@ -95,6 +96,10 @@ func main() {
 				return err
 			}
 			printStatus(st)
+			var c api.ClusterStatus
+			if err := a.do("GET", "/v1/cluster", nil, &c); err == nil && c.In {
+				fmt.Println("\nOnly this key node is sealed. The others of the cluster go on, and one of them\nleads. To stop everything, seal each of them.")
+			}
 			return nil
 		})
 	case "keys":
@@ -133,6 +138,8 @@ func main() {
 		err = withAdmin(args, cmdNode)
 	case "recovery":
 		err = withAdmin(args, cmdRecovery)
+	case "cluster":
+		err = withAdmin(args, cmdCluster)
 	case "backup":
 		err = withAdmin(args, cmdBackup)
 	case "restore":
@@ -175,6 +182,8 @@ func usage() {
   ca ...        the certificate of the node CA           (request, install, status)
   node ...      the other nodes and their certificates  (enroll, list, revoke)
   recovery ...  the server every change goes to at once (set, off, status)
+  cluster ...   several key nodes that work as one     (begin, invite, join,
+                                                        status, hand-over, remove)
   backup        make a backup now
   restore FILE  put a key node back from a backup, or from what the recovery
                 server gives out                       (-check only tries it)
@@ -319,6 +328,16 @@ func cmdStatus(a *admin, _ []string) error {
 		return err
 	}
 	printStatus(st)
+	var several api.ClusterStatus
+	if err := a.do("GET", "/v1/cluster", nil, &several); err != nil {
+		return err
+	}
+	if err := printCluster(os.Stdout, several, false); err != nil {
+		return err
+	}
+	if several.In && several.View.Leader != several.View.Name {
+		return nil // the rest is for the one that leads to say
+	}
 	if st.Initialized {
 		if err := printRootKey(a); err != nil {
 			return err

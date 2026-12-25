@@ -309,6 +309,11 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		if subject, ok = standbyText(m, contact, at, m.Expires.In(loc).Format("01-02 15:04"), add); !ok {
 			return "", "", fmt.Errorf("mail: there is no text for a mail about the recovery server and %q", m.Result)
 		}
+	case account.MailCluster:
+		var ok bool
+		if subject, ok = clusterText(m, contact, at, m.Expires.In(loc).Format("01-02 15:04"), add); !ok {
+			return "", "", fmt.Errorf("mail: there is no text for a mail about the key nodes and %q", m.Result)
+		}
 	case account.MailBackup:
 		subject = "키 노드의 백업에 실패했습니다"
 		add("키 노드가 백업을 만들지 못했습니다. 확인한 때: %s", at)

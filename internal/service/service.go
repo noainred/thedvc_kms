@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/daemon"
@@ -28,7 +29,9 @@ type TLS struct {
 
 // KeyAPI is the key node and a certificate for it.
 type KeyAPI struct {
-	Address string `json:"address"`
+	Address string `json:"address,omitempty"`
+	// Addresses are in its place where several key nodes work as one.
+	Addresses []string `json:"addresses,omitempty"`
 	// Identity is the file this node keeps the certificate in that the key
 	// node issued to it. "enroll" makes it and the service renews it.
 	Identity string `json:"identity,omitempty"`
@@ -42,6 +45,9 @@ type KeyAPI struct {
 // Check refuses settings that name no certificate, or two. name is what
 // they are called in the file.
 func (k KeyAPI) Check(name string) error {
+	if (k.Address == "") == (len(k.Addresses) == 0) {
+		return fmt.Errorf("configuration: %s has either address, or addresses where several key nodes work as one", name)
+	}
 	if k.Identity == "" {
 		return daemon.Required(map[string]string{name + ".identity (or ca, cert and key)": k.Cert + k.Key + k.CA, name + ".ca": k.CA, name + ".cert": k.Cert, name + ".key": k.Key})
 	}
@@ -49,6 +55,18 @@ func (k KeyAPI) Check(name string) error {
 		return fmt.Errorf("configuration: %s has either identity, for a certificate the key node issues, or ca, cert and key, for the company's own; not both", name)
 	}
 	return daemon.Local(name+".identity", k.Identity)
+}
+
+// Where says where the key node is, for the log.
+func (k KeyAPI) Where() string {
+	return strings.Join(k.all(), ", ")
+}
+
+func (k KeyAPI) all() []string {
+	if k.Address != "" {
+		return []string{k.Address}
+	}
+	return k.Addresses
 }
 
 // Private refuses a private key that others on the server can read. The
@@ -62,7 +80,7 @@ func (k KeyAPI) Private(name string) error {
 
 // Client makes the client that asks the key node.
 func (k KeyAPI) Client() (*keyclient.Client, error) {
-	return keyclient.New(keyclient.Config{Address: k.Address, Identity: k.Identity, CAFile: k.CA, CertFile: k.Cert, KeyFile: k.Key})
+	return keyclient.New(keyclient.Config{Address: k.Address, Addresses: k.Addresses, Identity: k.Identity, CAFile: k.CA, CertFile: k.Cert, KeyFile: k.Key})
 }
 
 // Pages is one server of pages.

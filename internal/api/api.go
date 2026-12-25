@@ -30,6 +30,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/cluster"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/listen"
 	"github.com/noainred/thedvc_kms/internal/nodes"
@@ -139,6 +140,7 @@ type Server struct {
 	mailLogin  MailLogin
 	backups    Backups
 	recovery   Recovery
+	cluster    Cluster
 	nodes      *nodes.Directory // nil when the company's CA certifies the callers
 	clients    map[string]*Client
 	firewalls  []string // the clients that are a node's firewall, in the order listed
@@ -373,6 +375,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 	s.shareRoutes(add)
 	s.nodeRoutes(add)
 	s.recoveryRoutes(add)
+	s.clusterRoutes(add)
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
 		return statusOut{s.core.Status(), s.hardening, s.version}, nil
@@ -658,6 +661,12 @@ func classify(err error) (int, string) {
 	switch {
 	case errors.Is(err, kms.ErrAudit), errors.Is(err, account.ErrAudit):
 		return http.StatusInternalServerError, "the audit log cannot be written; nothing was done"
+	case errors.Is(err, storage.ErrUnsettled):
+		return http.StatusInternalServerError, "this key node lost the lead in the middle of the change; whether it was kept shows at the key node that leads now"
+	case errors.Is(err, cluster.ErrNotLeader):
+		return http.StatusServiceUnavailable, "another key node leads now; nothing was done here"
+	case errors.Is(err, cluster.ErrInvalid):
+		return http.StatusBadRequest, trim(err)
 	case errors.Is(err, storage.ErrInDoubt):
 		return http.StatusInternalServerError, "the disk did not confirm the change; whether it was kept shows when the key node has started again"
 	case errors.Is(err, kms.ErrSealed):

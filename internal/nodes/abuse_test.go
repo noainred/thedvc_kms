@@ -124,7 +124,7 @@ func TestAStolenNodeCAAndANewNode(t *testing.T) {
 		said <- n
 	}()
 	path := filepath.Join(t.TempDir(), "node.pem")
-	if _, _, err := (identity.Enrolment{Address: ln.Addr().String(), Code: code.String(), Path: path, Now: r.now}).Do(t.Context()); err == nil || !strings.Contains(err.Error(), "replaced since") {
+	if _, _, err := (identity.Enrolment{Addresses: []string{ln.Addr().String()}, Code: code.String(), Path: path, Now: r.now}).Do(t.Context()); err == nil || !strings.Contains(err.Error(), "replaced since") {
 		t.Fatalf("a new node took the node CA of before: %v", err)
 	}
 	if n := <-said; n != 0 {
@@ -134,7 +134,7 @@ func TestAStolenNodeCAAndANewNode(t *testing.T) {
 	_, csr := csrFor(t)
 	_, err = r.d.enroll(kms.Actor{}, early.Secret[:], csr)
 	want(t, err, ErrCode)
-	if _, _, err := (identity.Enrolment{Address: r.addr, Code: code.String(), Path: path, Now: r.now}).Do(t.Context()); err != nil {
+	if _, _, err := (identity.Enrolment{Addresses: []string{r.addr}, Code: code.String(), Path: path, Now: r.now}).Do(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }

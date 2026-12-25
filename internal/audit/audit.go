@@ -98,6 +98,11 @@ var ErrCorrupt = errors.New("audit: log is corrupt")
 
 // Log is an open audit log.
 type Log struct {
+	// turn is held by whoever makes an entry, from the moment it is known
+	// what it follows until it is there. mu is for the fields and the file.
+	turn sync.Mutex
+	repl Replicator // when this is one of several; see replica.go
+
 	mu     sync.Mutex
 	f      *os.File
 	size   int64
@@ -162,39 +167,52 @@ func scan(r io.Reader, fn func(*Entry) error) (good int64, fragment []byte, err 
 // write leaves behind. Open moves such a fragment to a file next to the log
 // and records that it did.
 func Open(path string) (*Log, error) {
+	l, torn, err := OpenShared(path)
+	if err != nil || torn == "" {
+		return l, err
+	}
+	if _, err := l.Append(Recovered(torn)); err != nil {
+		l.f.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+// Recovered is the record of an incomplete last line that was moved.
+func Recovered(torn string) Event {
+	return Event{Actor: "system", Action: "audit.recovered", Outcome: OutcomeOK, Detail: map[string]string{"incomplete_line_saved_as": torn}}
+}
+
+// OpenShared is Open for a log that is one of several. An entry cannot be
+// made here then, so it returns where an incomplete last line was moved to.
+// The whole line comes again from the others.
+func OpenShared(path string) (l *Log, torn string, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("audit: opening %s: %w", path, err)
+		return nil, "", fmt.Errorf("audit: opening %s: %w", path, err)
 	}
-	l := &Log{f: f, now: time.Now}
+	l = &Log{f: f, now: time.Now}
 	good, fragment, err := scan(f, func(e *Entry) error {
 		_, cerr := l.chain.check(e)
 		return cerr
 	})
 	if err != nil {
 		f.Close()
-		return nil, fmt.Errorf("audit: reading %s: %w", path, err)
+		return nil, "", fmt.Errorf("audit: reading %s: %w", path, err)
 	}
 	l.size = good
 	if len(fragment) > 0 {
-		torn := fmt.Sprintf("%s.torn-%d", path, time.Now().UnixNano())
+		torn = fmt.Sprintf("%s.torn-%d", path, time.Now().UnixNano())
 		if err := os.WriteFile(torn, fragment, 0o600); err != nil {
 			f.Close()
-			return nil, fmt.Errorf("audit: saving the incomplete last line: %w", err)
+			return nil, "", fmt.Errorf("audit: saving the incomplete last line: %w", err)
 		}
 		if err := f.Truncate(good); err != nil {
 			f.Close()
-			return nil, fmt.Errorf("audit: removing the incomplete last line: %w", err)
-		}
-		if _, err := l.Append(Event{
-			Actor: "system", Action: "audit.recovered", Outcome: OutcomeOK,
-			Detail: map[string]string{"incomplete_line_saved_as": torn},
-		}); err != nil {
-			f.Close()
-			return nil, err
+			return nil, "", fmt.Errorf("audit: removing the incomplete last line: %w", err)
 		}
 	}
-	return l, nil
+	return l, torn, nil
 }
 
 // Close closes the log file.
@@ -275,11 +293,40 @@ func cleanDetail(in map[string]string) map[string]string {
 	return out
 }
 
-// Append writes one entry and returns it once it is on disk.
+// Append writes one entry and returns it once it is on disk: on this one,
+// and if the log is one of several, on those of most of them.
 func (l *Log) Append(ev Event) (Entry, error) {
+	l.turn.Lock()
+	repl := l.repl
+	if repl != nil && !repl.Leads() {
+		// The leader makes it. Nothing here is waited for.
+		l.turn.Unlock()
+		return repl.Forward(ev)
+	}
+	defer l.turn.Unlock()
+	e, line, next, err := l.compose(ev)
+	if err != nil {
+		return Entry{}, err
+	}
+	if repl != nil {
+		if err := repl.Propose(line); err != nil {
+			return Entry{}, fmt.Errorf("audit: %w", err)
+		}
+		return e, nil
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	e := Entry{
+	if err := l.write(append(line, '\n'), next); err != nil {
+		return Entry{}, err
+	}
+	return e, nil
+}
+
+// compose makes the entry that follows the last one. The caller holds turn.
+func (l *Log) compose(ev Event) (e Entry, line []byte, next chain, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e = Entry{
 		Seq:     l.chain.seq + 1,
 		Time:    l.now().UTC().Format(time.RFC3339Nano),
 		Actor:   clean(ev.Actor),
@@ -292,43 +339,47 @@ func (l *Log) Append(ev Event) (Entry, error) {
 	}
 	d, err := e.digest()
 	if err != nil {
-		return Entry{}, fmt.Errorf("audit: %w", err)
+		return e, nil, next, fmt.Errorf("audit: %w", err)
 	}
 	e.Hash = hex.EncodeToString(d)
 	if l.signer != nil {
 		ver, sig := l.signer(d)
 		e.KeyVer, e.Sig = ver, base64.StdEncoding.EncodeToString(sig)
 	}
-	line, err := json.Marshal(&e)
-	if err != nil {
-		return Entry{}, fmt.Errorf("audit: %w", err)
+	if line, err = json.Marshal(&e); err != nil {
+		return e, nil, next, fmt.Errorf("audit: %w", err)
 	}
 	// An entry that does not read back as it was written would shut the
 	// log for good. It is not written.
 	var back Entry
 	if err := json.Unmarshal(line, &back); err != nil {
-		return Entry{}, fmt.Errorf("audit: the entry does not read back: %w", err)
+		return e, nil, next, fmt.Errorf("audit: the entry does not read back: %w", err)
 	}
-	next := l.chain
+	next = l.chain
 	if _, err := next.check(&back); err != nil {
-		return Entry{}, fmt.Errorf("audit: the entry does not read back: %w", err)
+		return e, nil, next, fmt.Errorf("audit: the entry does not read back: %w", err)
 	}
-	line = append(line, '\n')
+	return e, line, next, nil
+}
+
+// write puts a line that was checked at the end of the file. The caller
+// holds mu.
+func (l *Log) write(line []byte, next chain) error {
 	if _, err := l.f.Write(line); err != nil {
 		// Do not leave half a line behind for the next entry to run into.
 		l.f.Truncate(l.size)
-		return Entry{}, fmt.Errorf("audit: writing: %w", err)
+		return fmt.Errorf("audit: writing: %w", err)
 	}
 	if err := l.f.Sync(); err != nil {
 		l.f.Truncate(l.size)
-		return Entry{}, fmt.Errorf("audit: writing: %w", err)
+		return fmt.Errorf("audit: writing: %w", err)
 	}
 	l.size += int64(len(line))
 	l.chain = next
 	if l.notify != nil {
 		l.notify()
 	}
-	return e, nil
+	return nil
 }
 
 // Snapshot is the log as it was at one moment. It can be read while the

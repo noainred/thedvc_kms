@@ -108,6 +108,7 @@ type node struct {
 	skew time.Duration
 	fail error  // of whole copies
 	of   string // the stream they say they are of, if not the right one
+	anew string // why the stream does not go on
 }
 
 func newNode(t *testing.T) *node {
@@ -143,7 +144,7 @@ func (n *node) open() {
 		n.t.Fatal(err)
 	}
 	bcfg := backup.Config{Store: n.store, Audit: n.log, Core: n.core, Conf: []byte("{}"), Version: "1", Now: n.now}
-	n.link, err = recovery.New(recovery.Config{Store: n.store, Audit: n.log, Core: n.core, Version: "1", Work: n.dir, Logf: n.t.Logf, Now: n.now,
+	n.link, err = recovery.New(recovery.Config{Store: n.store, Audit: n.log, Core: n.core, Version: "1", Work: n.dir, Logf: n.t.Logf, Now: n.now, Anew: n.anew,
 		Whole: func(path string) (recovery.Whole, error) {
 			n.mu.Lock()
 			fail, of := n.fail, n.of
@@ -726,6 +727,40 @@ func TestTwoOfThem(t *testing.T) {
 		if _, err := other.core.CreateKey(tester, "app-1", kms.TypeAES); err == nil {
 			t.Error("both make keys")
 		}
+	}
+}
+
+// In a cluster another key node goes on where one ended. What that one had
+// not sent yet is not there: a new stream begins, once, and says why.
+func TestAnotherKeyNodeGoesOn(t *testing.T) {
+	s, n := newServer(t), newNode(t)
+	n.pair(s)
+	n.synced(s)
+	n.put("one", "1")
+	n.synced(s)
+	first := n.status().Stream
+	n.close()
+	n.anew = "another key node may have led in the meantime"
+	n.open()
+	// Something happened meanwhile that is in no journal here.
+	n.unseal()
+	n.put("two", "2")
+	n.synced(s)
+	second := n.status().Stream
+	if second == first || second == "" {
+		t.Fatalf("the stream went on: %q, %q", first, second)
+	}
+	n.put("three", "3")
+	n.synced(s)
+	if got := n.status().Stream; got != second {
+		t.Fatalf("one more new stream: %q, %q", second, got)
+	}
+	if strings.Contains(n.notices(), "behind") || strings.Contains(n.notices(), "foreign") || strings.Contains(n.notices(), "less") {
+		t.Errorf("people were told of something that is as it should be: %s", n.notices())
+	}
+	back, _ := restored(t, s, n.shares, time.Time{})
+	if a, b := n.contents(), back.contents(); a != b {
+		t.Errorf("what is restored is not the same:\n%s\n%s", a, b)
 	}
 }
 

@@ -5,6 +5,7 @@
 package kmstest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -50,6 +51,8 @@ type Node struct {
 	Addr, CAFile string
 	// Dir holds the data files: kms.db and audit.log.
 	Dir string
+	// Shares are the key shares, any 3 of which unseal it.
+	Shares [][]byte
 
 	Core      *kms.Core
 	Directory *account.Directory
@@ -96,12 +99,11 @@ func start(t *testing.T, issuing bool, clients []api.Client) *Node {
 	if n.Core, err = kms.New(kms.Config{Store: store, Audit: log, Region: "kr"}); err != nil {
 		t.Fatal(err)
 	}
-	shares, err := n.Core.Init(Admin, 5, 3)
-	if err != nil {
+	if n.Shares, err = n.Core.Init(Admin, 5, 3); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range shares[:3] {
-		if _, err := n.Core.Unseal(Admin, s); err != nil {
+	for _, s := range n.Shares[:3] {
+		if _, err := n.Core.Unseal(Admin, bytes.Clone(s)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -434,3 +436,12 @@ func (n *Node) Confirm(c storage.Confirmer) {
 
 // SetRecovery gives the key node a way to a recovery server.
 func (n *Node) SetRecovery(r api.Recovery) { n.srv.SetRecovery(r) }
+
+// SetCluster gives the key node others it works with.
+func (n *Node) SetCluster(c api.Cluster) { n.srv.SetCluster(c) }
+
+// FollowerHandler is what its local admin socket answers while another one
+// leads.
+func (n *Node) FollowerHandler(leader func() string) http.Handler {
+	return n.srv.FollowerHandler(leader)
+}

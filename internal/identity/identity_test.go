@@ -113,6 +113,21 @@ func TestCodes(t *testing.T) {
 	if _, err := ParseCode(p.String()); err == nil {
 		t.Error("the code of a recovery server is taken for an enrolment code")
 	}
+	j := JoinCode{c.Secret, c.CAs}
+	if got, err := ParseJoinCode(j.String()); err != nil || got != j {
+		t.Errorf("the code for a key node: %v", err)
+	}
+	for _, other := range []string{p.String(), s} {
+		if _, err := ParseJoinCode(other); err == nil {
+			t.Error("a code for something else is taken for one that lets a key node in")
+		}
+	}
+	if _, err := ParsePairCode(j.String()); err == nil {
+		t.Error("a code that lets a key node in is taken for that of a recovery server")
+	}
+	if s := fmt.Sprintf("%#v", j); strings.Contains(s, "Secret") || len(s) > 40 {
+		t.Errorf("printed as %s", s)
+	}
 	if s := fmt.Sprintf("%#v", p); strings.Contains(s, "Secret") || len(s) > 40 {
 		t.Errorf("printed as %s", s)
 	}
@@ -487,6 +502,13 @@ func TestEnrolment(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ln.Close()
+		// Another key node, which does not lead.
+		none, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := none.Addr().String()
+		none.Close()
 		done := make(chan bool)
 		go func() {
 			defer close(done)
@@ -502,7 +524,7 @@ func TestEnrolment(t *testing.T) {
 				json.NewEncoder(conn).Encode(s.answer(in))
 			}
 		}()
-		_, _, err = Enrolment{Address: ln.Addr().String(), Code: code.String(), Path: path}.Do(t.Context())
+		_, _, err = Enrolment{Addresses: []string{closed, ln.Addr().String()}, Code: code.String(), Path: path}.Do(t.Context())
 		ln.Close()
 		<-done
 		return err
@@ -575,7 +597,7 @@ func TestEnrolment(t *testing.T) {
 		t.Fatalf("left behind: %v", left)
 	}
 	for _, addr := range []string{"", "kms", ":8200", "kms:"} {
-		if _, _, err := (Enrolment{Address: addr, Code: c.String(), Path: path}).Do(t.Context()); err == nil {
+		if _, _, err := (Enrolment{Addresses: []string{addr}, Code: c.String(), Path: path}).Do(t.Context()); err == nil {
 			t.Errorf("address %q was taken", addr)
 		}
 	}

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/cluster"
 )
 
 const defaultConfigPath = "/etc/dvc-kms/kmsd.json"
@@ -58,7 +60,23 @@ type Config struct {
 	// Backup makes a backup every day and after every change of the keys.
 	Backup *BackupConfig `json:"backup,omitempty"`
 
+	// Cluster lets this key node be one of several that hold the same, of
+	// which another one takes over when the one that works is gone.
+	Cluster *ClusterConfig `json:"cluster,omitempty"`
+
 	raw []byte // the file, which goes into the backups
+}
+
+// ClusterConfig is the "cluster" part of the configuration. Whether the key
+// node is in a cluster, and with whom, is not a setting: see "kmsd
+// cluster".
+type ClusterConfig struct {
+	// Name is this key node's name among the others, such as "kms-kr-01".
+	Name string `json:"name"`
+	// Address is where the others reach it, such as "10.10.40.11:8201".
+	Address string `json:"address"`
+	// Listen is where it listens for them, if that is something else.
+	Listen string `json:"listen,omitempty"`
 }
 
 // BackupConfig is the "backup" part of the configuration.
@@ -151,6 +169,16 @@ func loadConfig(path string) (*Config, error) {
 		}
 		if *b.Keep < 0 {
 			return nil, errors.New("configuration: backup.keep cannot be negative")
+		}
+	}
+	if c := cfg.Cluster; c != nil {
+		if err := errors.Join(cluster.CheckName(c.Name), cluster.CheckAddress(c.Address)); err != nil {
+			return nil, fmt.Errorf("configuration: %w", err)
+		}
+		if c.Listen != "" {
+			if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+				return nil, fmt.Errorf("configuration: cluster.listen: %w", err)
+			}
 		}
 	}
 	files := 0

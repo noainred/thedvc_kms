@@ -308,7 +308,7 @@ func (r *rig) enroll(name string) *peer {
 	}
 	dir := r.t.TempDir()
 	path := filepath.Join(dir, "node.pem")
-	got, _, err := identity.Enrolment{Address: r.addr, Code: code.String(), Path: path, Now: r.now}.Do(r.t.Context())
+	got, _, err := identity.Enrolment{Addresses: []string{r.addr}, Code: code.String(), Path: path, Now: r.now}.Do(r.t.Context())
 	if err != nil || got != name {
 		r.t.Fatalf("enrolled as %q: %v", got, err)
 	}
@@ -414,7 +414,7 @@ func TestCodes(t *testing.T) {
 	r := ready(t)
 	r.serve()
 	join := func(text string) error {
-		_, _, err := identity.Enrolment{Address: r.addr, Code: text, Path: filepath.Join(t.TempDir(), "node.pem"), Now: r.now}.Do(t.Context())
+		_, _, err := identity.Enrolment{Addresses: []string{r.addr}, Code: text, Path: filepath.Join(t.TempDir(), "node.pem"), Now: r.now}.Do(t.Context())
 		return err
 	}
 	closed := func(what, text string) {

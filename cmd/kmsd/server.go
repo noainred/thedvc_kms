@@ -13,6 +13,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/cluster"
 	"github.com/noainred/thedvc_kms/internal/daemon"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/listen"
@@ -48,14 +51,54 @@ func runServer(args []string) error {
 // openStore is storage.Open; a test puts a failing disk in its place.
 var openStore = storage.Open
 
+// keyNode is a key node that runs: what it has whether it works or follows
+// another one.
+type keyNode struct {
+	cfg       *Config
+	hardening api.Hardening
+	store     *storage.Store
+	audit     *audit.Log
+	core      *kms.Core
+	ctx       context.Context // done when the program is to stop
+	local     atomic.Pointer[http.Handler]
+	begun     atomic.Pointer[chan struct{}] // closed once local is not only an excuse
+	up        func()                        // people can come with their shares
+	ctl       *clusterCtl
+	torn      string // the last line of the audit log, if it was not complete
+}
+
+// answers says who answers on the local admin socket from now on.
+func (k *keyNode) answers(h http.Handler) {
+	k.local.Store(&h)
+	if c := k.begun.Swap(nil); c != nil {
+		close(*c)
+	}
+}
+
+// excuses answers on that socket while the key node becomes something else.
+func (k *keyNode) excuses() {
+	h := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":"the key node is starting"}`, http.StatusServiceUnavailable)
+	}))
+	c := make(chan struct{})
+	k.begun.Store(&c)
+	k.local.Store(&h)
+}
+
 // serve runs the key node until ctx is done. If ready is not nil it is
 // closed once the listeners are up.
 func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
-	hardening := harden()
-	if !hardening.MemoryLocked {
+	k := &keyNode{cfg: cfg, hardening: harden(), ctx: ctx}
+	k.up = sync.OnceFunc(func() {
+		daemon.Notify("READY=1")
+		if ready != nil {
+			close(ready)
+		}
+	})
+	if !k.hardening.MemoryLocked {
 		log.Print("warning: memory is not locked; keys could reach swap. Give the service CAP_IPC_LOCK or raise its memlock limit")
 	}
-	if !hardening.CoreDumpsOff {
+	if !k.hardening.CoreDumpsOff {
 		log.Print("warning: core dumps are not disabled for this process")
 	}
 	for _, dir := range []string{cfg.DataDir, cfg.AuditDir} {
@@ -63,27 +106,118 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 			return err
 		}
 	}
-	store, err := openStore(filepath.Join(cfg.DataDir, "kms.db"))
+	member, err := cluster.In(cfg.DataDir)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
-	auditLog, err := audit.Open(filepath.Join(cfg.AuditDir, "audit.log"))
+	if member && cfg.Cluster == nil {
+		// By itself it would become a second original.
+		return errors.New("this key node is in a cluster, and its configuration has no \"cluster\" part; it does not run by itself")
+	}
+	if k.store, err = openStore(filepath.Join(cfg.DataDir, "kms.db")); err != nil {
+		return err
+	}
+	defer k.store.Close()
+	path := filepath.Join(cfg.AuditDir, "audit.log")
+	if member {
+		if k.audit, k.torn, err = audit.OpenShared(path); k.torn != "" {
+			log.Printf("the last line of the audit log was not complete; it is kept as %s and comes again from the others", k.torn)
+		}
+	} else {
+		k.audit, err = audit.Open(path)
+	}
 	if err != nil {
 		return err
 	}
-	defer auditLog.Close()
-	core, err := kms.New(kms.Config{Store: store, Audit: auditLog, Region: cfg.Region, Logf: log.Printf})
-	if err != nil {
+	defer k.audit.Close()
+	if k.core, err = kms.New(kms.Config{Store: k.store, Audit: k.audit, Region: cfg.Region, Logf: log.Printf}); err != nil {
 		return err
 	}
 	// Whatever way this function ends, the keys leave memory first.
-	defer core.Seal(kms.System)
-	srv, err := api.New(core, cfg.Clients, hardening)
+	defer k.core.Seal(kms.System)
+	if cfg.Cluster != nil {
+		k.ctl = newClusterCtl(k)
+	}
+
+	adminLn, err := localsock.Listen(cfg.AdminSocket)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(cfg.AdminSocket)
+	k.excuses()
+	adminSrv := newHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*k.local.Load()).ServeHTTP(w, r) }))
+	errc := make(chan error, 1)
+	go func() { errc <- adminSrv.Serve(adminLn) }()
+	defer shutdown([]*http.Server{adminSrv})
+	log.Printf("local admin socket: %s", cfg.AdminSocket)
+
+	for {
+		if member, err = cluster.In(cfg.DataDir); err != nil {
+			return err
+		}
+		run, end := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		if member {
+			go func() { done <- k.ctl.run(run) }()
+		} else {
+			go func() { done <- k.work(run, "") }()
+		}
+		var turn <-chan *turning
+		if k.ctl != nil {
+			turn = k.ctl.turn
+		}
+		select {
+		case err := <-done:
+			end()
+			return err
+		case <-k.store.Doubt():
+			// Started again, the key node goes by what is on the disk. Until
+			// then nobody can tell, and nothing may build on a guess. It
+			// comes up sealed.
+			k.audit.Append(audit.Event{Actor: kms.System.Name, Action: "sys.store.in-doubt", Outcome: audit.OutcomeError,
+				Detail: map[string]string{"error": storage.ErrInDoubt.Error()}})
+			end()
+			<-done
+			return storage.ErrInDoubt
+		case err := <-errc:
+			end()
+			<-done
+			return fmt.Errorf("a listener stopped: %w", err)
+		case t := <-turn:
+			// It becomes one of several.
+			end()
+			<-done
+			k.excuses()
+			t.begun = *k.begun.Load()
+			t.err = t.do()
+			close(t.done)
+		}
+	}
+}
+
+// newServer returns what answers requests, without the parts that only a
+// key node that works has.
+func (k *keyNode) newServer() (*api.Server, error) {
+	srv, err := api.New(k.core, k.cfg.Clients, k.hardening)
+	if err != nil {
+		return nil, err
+	}
 	srv.SetVersion(version)
+	if k.ctl != nil {
+		srv.SetCluster(k.ctl)
+	}
+	return srv, nil
+}
+
+// work does what a key node is for until ctx is done: it is the only one,
+// or it leads. anew, if not empty, is why nothing goes on that another one
+// has begun.
+func (k *keyNode) work(ctx context.Context, anew string) error {
+	cfg, store, auditLog, core := k.cfg, k.store, k.audit, k.core
+	srv, err := k.newServer()
+	if err != nil {
+		return err
+	}
 
 	// The account directory, and the mailer its codes go out through.
 	var dir *account.Directory
@@ -163,7 +297,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	tellStandby, stopTelling := standbyTeller(dir)
 	defer stopTelling()
 	whole := backup.Config{Store: store, Audit: auditLog, Core: core, Conf: cfg.raw, Version: version, Now: time.Now}
-	away, err := recovery.New(recovery.Config{Store: store, Audit: auditLog, Core: core, Version: version, Mark: string(cfg.raw), Work: cfg.DataDir, Tell: tellStandby, Logf: log.Printf,
+	away, err := recovery.New(recovery.Config{Anew: anew, Store: store, Audit: auditLog, Core: core, Version: version, Mark: string(cfg.raw), Work: cfg.DataDir, Tell: tellStandby, Logf: log.Printf,
 		Whole: func(path string) (recovery.Whole, error) {
 			m, err := backup.Whole(path, whole)
 			return recovery.Whole{Made: m.Created, Set: m.Set, Seq: m.AuditSeq, Stream: m.Stream}, err
@@ -175,20 +309,26 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	awayCtx, stopAway := context.WithCancel(context.Background())
 	awayDone := make(chan struct{})
 	go func() { defer close(awayDone); away.Run(awayCtx) }()
-	// Sealed before that ends, so that the recovery server hears of it too.
-	defer func() { core.Seal(kms.System); stopAway(); <-awayDone }()
+	defer func() {
+		if k.ctx.Err() != nil {
+			// Sealed before that ends, so that the recovery server hears of
+			// it too.
+			core.Seal(kms.System)
+		}
+		stopAway()
+		<-awayDone
+		store.SetConfirmer(nil)
+		store.SetNotify(nil)
+		auditLog.SetNotify(nil)
+	}()
 
-	adminLn, err := localsock.Listen(cfg.AdminSocket)
-	if err != nil {
-		return err
+	if k.ctl != nil {
+		stop := k.ctl.tell(dir)
+		defer stop()
 	}
-	defer os.Remove(cfg.AdminSocket)
-	adminSrv := newHTTPServer(srv.LocalHandler())
-	servers := []*http.Server{adminSrv}
-	errc := make(chan error, 2)
-	go func() { errc <- adminSrv.Serve(adminLn) }()
-	log.Printf("local admin socket: %s", cfg.AdminSocket)
 
+	var servers []*http.Server
+	errc := make(chan error, 1)
 	if cfg.Listen != "" {
 		how := "certificates of the company's CA"
 		var tlsCfg *tls.Config
@@ -227,10 +367,8 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		log.Printf("the key node is sealed: %d of %d key shares are needed (\"kmsd unseal\")", st.Threshold, st.Shares)
 	}
 	// Sealed is up: people can come with their shares.
-	daemon.Notify("READY=1")
-	if ready != nil {
-		close(ready)
-	}
+	k.answers(srv.LocalHandler())
+	k.up()
 
 	purge := time.NewTicker(time.Hour)
 	defer purge.Stop()
@@ -258,14 +396,6 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		select {
 		case <-look:
 			up = ring.Tick(up)
-		case <-store.Doubt():
-			// Started again, the key node goes by what is on the disk. Until
-			// then nobody can tell, and nothing may build on a guess. It
-			// comes up sealed.
-			auditLog.Append(audit.Event{Actor: kms.System.Name, Action: "sys.store.in-doubt", Outcome: audit.OutcomeError,
-				Detail: map[string]string{"error": storage.ErrInDoubt.Error()}})
-			shutdown(servers)
-			return storage.ErrInDoubt
 		case <-scrub.C:
 			if err := store.Scrub(); err != nil {
 				log.Printf("what was removed is still in the store's file, encrypted: %v", err)
@@ -286,8 +416,10 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 			shutdown(servers)
 			return fmt.Errorf("a listener stopped: %w", err)
 		case <-ctx.Done():
-			log.Print("stopping")
-			daemon.Notify("STOPPING=1")
+			if k.ctx.Err() != nil {
+				log.Print("stopping")
+				daemon.Notify("STOPPING=1")
+			}
 			shutdown(servers)
 			return nil
 		}

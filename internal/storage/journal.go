@@ -74,16 +74,22 @@ func journaled(bucket, key string) bool {
 
 // note remembers what a change writes. What is written twice counts once.
 func (t *Tx) note(w Write) {
-	if t.seen == nil || !journaled(w.Bucket, w.Key) {
+	list := &t.writes
+	switch {
+	case t.seen == nil:
+		return
+	case t.shared && w.Bucket == BucketRecovery:
+		list = &t.side
+	case !journaled(w.Bucket, w.Key):
 		return
 	}
 	at := w.Bucket + "\x00" + w.Key
 	if i, ok := t.seen[at]; ok {
-		t.writes[i] = w
+		(*list)[i] = w
 		return
 	}
-	t.seen[at] = len(t.writes)
-	t.writes = append(t.writes, w)
+	t.seen[at] = len(*list)
+	*list = append(*list, w)
 }
 
 // mine notes that a transaction is one of this program. The library counts
@@ -112,7 +118,7 @@ func since(tx *bolt.Tx, was int) error {
 // was encrypted with it. It fails if that cannot be had now. Without a
 // journal it does nothing.
 func (t *Tx) Confirm() error {
-	if t.seen == nil || t.confirm {
+	if _, on := t.Journal(); !on || t.confirm {
 		return nil
 	}
 	if t.confirmer == nil {
@@ -160,23 +166,27 @@ func (s *Store) SetNotify(f func()) {
 	s.mu.Unlock()
 }
 
-// journal puts what the change wrote into the outbox.
-func (s *Store) journal(t *Tx) (bool, error) {
+// journal gives the change its number and puts what it wrote into the
+// outbox, if a journal is kept. It returns nil if nothing was written.
+func (s *Store) journal(t *Tx) (*Change, error) {
 	if len(t.writes) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	out := t.tx.Bucket([]byte(bucketOutbox))
-	if n := headOf(out) + 1; t.broken {
-		return true, errors.Join(drop(out, n), set(out, outboxHead, n))
+	c := &Change{Number: headOf(out) + 1, At: time.Now().UTC(), Writes: t.writes}
+	if _, on := t.Journal(); !on {
+		return c, set(out, outboxHead, c.Number)
 	}
-	c := Change{Number: headOf(out) + 1, At: time.Now().UTC(), Writes: t.writes}
+	if t.broken {
+		return c, errors.Join(drop(out, c.Number), set(out, outboxHead, c.Number))
+	}
 	raw, err := json.Marshal(c)
 	if err != nil {
-		return false, fmt.Errorf("storage: %w", err)
+		return nil, fmt.Errorf("storage: %w", err)
 	}
 	if t.confirm {
 		if err := t.confirmer.Take(t, Entry{c.Number, raw}); err != nil {
-			return false, err
+			return nil, err
 		}
 		t.taken = true
 	}
@@ -187,9 +197,9 @@ func (s *Store) journal(t *Tx) (bool, error) {
 	size := count(out, outboxSize) + uint64(len(raw))
 	if c.Number-first >= maxWaiting || size > maxWaitingBytes {
 		// The gap that this leaves is what Waiting reports.
-		return true, errors.Join(drop(out, c.Number), set(out, outboxHead, c.Number))
+		return c, errors.Join(drop(out, c.Number), set(out, outboxHead, c.Number))
 	}
-	return true, errors.Join(out.Put(number(c.Number), raw), set(out, outboxSize, size), set(out, outboxHead, c.Number))
+	return c, errors.Join(out.Put(number(c.Number), raw), set(out, outboxSize, size), set(out, outboxHead, c.Number))
 }
 
 func headOf(out *bolt.Bucket) uint64 { return count(out, outboxHead) }
@@ -214,7 +224,9 @@ func (t *Tx) KeepJournal(on bool) (uint64, error) {
 		return 0, err
 	}
 	if !on {
-		t.seen, t.writes = nil, nil
+		if !t.shared {
+			t.seen, t.writes = nil, nil
+		}
 		return head, out.Delete([]byte(outboxOn))
 	}
 	if t.seen == nil {

@@ -49,7 +49,7 @@ func Enroll(ctx context.Context, k KeyAPI, setting string, in *os.File, out io.W
 	}
 	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
-	name, until, err := identity.Enrolment{Address: k.Address, Code: code, Path: k.Identity}.Do(ctx)
+	name, until, err := identity.Enrolment{Addresses: k.all(), Code: code, Path: k.Identity}.Do(ctx)
 	if err != nil {
 		return err
 	}

@@ -41,6 +41,8 @@ type Store struct {
 	// About the journal; see journal.go.
 	confirm Confirmer
 	notify  func()
+
+	repl Replicator // when this is one of several; see replica.go
 }
 
 // ErrInDoubt is returned when a change was written and the disk then
@@ -108,36 +110,57 @@ func (s *Store) Update(fn func(*Tx) error) error {
 	if s.InDoubt() {
 		return ErrInDoubt
 	}
+	if s.repl != nil {
+		if err := s.repl.Ready(); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.Begin(true)
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
 	defer tx.Rollback() // does nothing after a commit
 	id := tx.ID()
-	t := &Tx{tx: tx, confirmer: s.confirm}
+	t := &Tx{tx: tx, confirmer: s.confirm, shared: s.repl != nil}
 	kept := false
 	defer func() {
 		if t.taken {
 			s.confirm.Settled(kept)
 		}
+		if t.given {
+			s.repl.Settled(kept)
+		}
 	}()
-	if _, on := t.Journal(); on {
+	if _, on := t.Journal(); on || t.shared {
 		t.seen = map[string]int{}
 	}
 	if err := fn(t); err != nil {
 		return err
 	}
-	entered, err := s.journal(t)
+	change, err := s.journal(t)
 	if err == nil {
 		err = mine(tx)
 	}
+	if err == nil && t.shared {
+		err = t.propose(s.repl, change)
+	}
 	if err != nil {
+		if t.given {
+			s.fail()
+			return fmt.Errorf("%w (%v)", ErrInDoubt, err)
+		}
 		return err
 	}
 	if err := s.commit(tx); err != nil {
 		// Whoever reads now sees either the state of before, and then the
 		// change never took place, or the new one.
 		seen := id
+		if t.given {
+			// Most of the others have it. This store has to catch up from
+			// what is written down of it, and that is done at a start.
+			s.fail()
+			return fmt.Errorf("%w (%v)", ErrInDoubt, err)
+		}
 		if verr := s.db.View(func(tx *bolt.Tx) error { seen = tx.ID(); return nil }); verr == nil && seen < id {
 			return fmt.Errorf("storage: the change could not be written: %w", err)
 		}
@@ -145,7 +168,7 @@ func (s *Store) Update(fn func(*Tx) error) error {
 		return fmt.Errorf("%w (%v)", ErrInDoubt, err)
 	}
 	kept = true
-	if entered && s.notify != nil {
+	if change != nil && s.notify != nil {
 		s.notify()
 	}
 	return nil
@@ -169,7 +192,7 @@ func (s *Store) InDoubt() bool {
 // Undone names the second audit record of a change whose first one was
 // written before the store failed to keep it.
 func Undone(action string, err error) string {
-	if errors.Is(err, ErrInDoubt) {
+	if errors.Is(err, ErrInDoubt) || errors.Is(err, ErrUnsettled) {
 		return action + ".in-doubt"
 	}
 	return action + ".reverted"
@@ -195,6 +218,12 @@ type Tx struct {
 	confirm   bool
 	taken     bool
 	confirmer Confirmer
+
+	// For the other stores, if this is one of several.
+	shared bool
+	side   []Write
+	scrubs bool
+	given  bool
 }
 
 var errNoBucket = errors.New("storage: unknown bucket")

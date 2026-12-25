@@ -104,7 +104,7 @@ func (n *Node) EnrollAt(name, path string) {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
-	if _, _, err := (identity.Enrolment{Address: n.Addr, Code: code.String(), Path: path}).Do(ctx); err != nil {
+	if _, _, err := (identity.Enrolment{Addresses: []string{n.Addr}, Code: code.String(), Path: path}).Do(ctx); err != nil {
 		n.t.Fatal(err)
 	}
 }

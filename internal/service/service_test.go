@@ -15,6 +15,26 @@ import (
 	"github.com/noainred/thedvc_kms/internal/kmstest"
 )
 
+func TestWhereTheKeyNodesAre(t *testing.T) {
+	ok := KeyAPI{Identity: "/var/lib/dvc-gate/node.pem"}
+	for name, c := range map[string]struct {
+		one  string
+		more []string
+		ok   bool
+	}{
+		"one":     {"10.0.0.1:8200", nil, true},
+		"several": {"", []string{"10.0.0.1:8200", "10.0.0.2:8200"}, true},
+		"none":    {"", nil, false},
+		"both":    {"10.0.0.1:8200", []string{"10.0.0.2:8200"}, false},
+	} {
+		k := ok
+		k.Address, k.Addresses = c.one, c.more
+		if err := k.Check("key_api"); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // The pages come up, tell the service manager and the installer so, and
 // stop when they are told to.
 func TestServe(t *testing.T) {

@@ -105,7 +105,7 @@ type Config struct {
 // firewallKeys is the key node, with the certificate of the firewall
 // service.
 func (c *Config) firewallKeys() service.KeyAPI {
-	k := service.KeyAPI{Address: c.KeyAPI.Address, Identity: c.Firewall.Identity, Cert: c.Firewall.Cert, Key: c.Firewall.Key}
+	k := service.KeyAPI{Address: c.KeyAPI.Address, Addresses: c.KeyAPI.Addresses, Identity: c.Firewall.Identity, Cert: c.Firewall.Cert, Key: c.Firewall.Key}
 	if k.Identity == "" {
 		k.CA = c.KeyAPI.CA
 	}
@@ -132,7 +132,7 @@ func loadConfig(path string) (*Config, error) {
 	cfg.port = uint16(n)
 	if err := daemon.Required(map[string]string{
 		"console.tls.cert": cfg.Console.TLS.Cert, "console.tls.key": cfg.Console.TLS.Key,
-		"key_api.address": cfg.KeyAPI.Address, "portal_url": cfg.PortalURL, "mail_domain": cfg.MailDomain,
+		"portal_url": cfg.PortalURL, "mail_domain": cfg.MailDomain,
 	}); err != nil {
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
 	if err := door.Kept(ctx); err != nil {
 		return fmt.Errorf("the console is not served on port %d: %w; start the firewall service again after a change of console.listen (systemctl restart dvc-gate-firewall)", cfg.port, err)
 	}
-	log.Printf("gate: key API %s; portal %s", cfg.KeyAPI.Address, cfg.PortalURL)
+	log.Printf("gate: key API %s; portal %s", cfg.KeyAPI.Where(), cfg.PortalURL)
 	log.Print("gate: device access is not part of this version; only the management console is served")
 	return service.Pages{Name: "gate: management console", Version: version, Listen: cfg.Console.Listen, Handler: handler, TLS: tlsCfg, Status: cfg.StatusSocket,
 		Admit: door.Admit,

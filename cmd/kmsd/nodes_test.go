@@ -149,7 +149,7 @@ func TestNodesEndToEnd(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "node.pem")
 	enroll := func(c string) error {
-		_, _, err := identity.Enrolment{Address: addr, Code: c, Path: path}.Do(t.Context())
+		_, _, err := identity.Enrolment{Addresses: []string{addr}, Code: c, Path: path}.Do(t.Context())
 		return err
 	}
 	first := code()

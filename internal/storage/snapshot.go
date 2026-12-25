@@ -51,8 +51,10 @@ func (s *Store) Snapshot(at func() error) (*Snapshot, error) {
 		return nil, err
 	}
 	kept = true
-	return &Snapshot{tx, sync.OnceFunc(s.mu.RUnlock)}, nil
+	return newSnapshot(tx, s.mu.RUnlock), nil
 }
+
+func newSnapshot(tx *bolt.Tx, let func()) *Snapshot { return &Snapshot{tx, sync.OnceFunc(let)} }
 
 // Tx reads from the snapshot.
 func (s *Snapshot) Tx() *Tx { return &Tx{tx: s.tx} }

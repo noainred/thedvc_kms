@@ -75,8 +75,7 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if err := daemon.Required(map[string]string{
 		"tls.cert": cfg.TLS.Cert, "tls.key": cfg.TLS.Key,
-		"key_api.address": cfg.KeyAPI.Address,
-		"login_url":       cfg.LoginURL, "contact": cfg.Contact, "mail_domain": cfg.MailDomain,
+		"login_url": cfg.LoginURL, "contact": cfg.Contact, "mail_domain": cfg.MailDomain,
 	}); err != nil {
 		return nil, err
 	}
@@ -114,7 +113,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
 		return err
 	}
 	go keys.Upkeep(ctx, func(f string, a ...any) { log.Printf("portal: "+f, a...) })
-	log.Printf("portal: key API %s; login screen %s", cfg.KeyAPI.Address, cfg.LoginURL)
+	log.Printf("portal: key API %s; login screen %s", cfg.KeyAPI.Where(), cfg.LoginURL)
 	return service.Pages{Name: "portal", Version: version, Listen: cfg.Listen, Handler: handler, TLS: tlsCfg, Status: cfg.StatusSocket,
 		Ready: func(addr string) {
 			if ready != nil {

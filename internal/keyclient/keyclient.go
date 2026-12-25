@@ -1,7 +1,7 @@
 // Package keyclient is how a portal or a gate node asks the key node
 // about accounts. It speaks the key API over TLS 1.3 with a client
-// certificate, to one address, checking the key node's certificate
-// against the node CA. It keeps nothing of what passes through it.
+// certificate, checking the key node's certificate against the node CA. It
+// keeps nothing of what passes through it.
 package keyclient
 
 import (
@@ -28,6 +28,9 @@ type Config struct {
 	// Address is the key API, as host:port. The host must be a name or
 	// address in the key node's certificate.
 	Address string
+	// Addresses are used in place of Address where several key nodes work
+	// as one. Only the one that leads can be reached; see doors.
+	Addresses []string
 	// CAFile holds the CA that signed the key node's certificate.
 	CAFile string
 	// CertFile and KeyFile are this node's own certificate, the one the
@@ -41,7 +44,7 @@ type Config struct {
 	Timeout time.Duration
 }
 
-// Client asks one key node.
+// Client asks the key node.
 type Client struct {
 	base  string
 	http  *http.Client
@@ -92,12 +95,16 @@ const maxAnswer = 1 << 20
 // New checks the configuration and loads the certificates. It does not
 // connect: a key node that is down now may be up at the first request.
 func New(cfg Config) (*Client, error) {
-	host, port, err := net.SplitHostPort(cfg.Address)
-	if err != nil || host == "" || port == "" {
-		return nil, fmt.Errorf("keyclient: the key API address must be host:port, not %q", cfg.Address)
+	addresses := cfg.Addresses
+	if cfg.Address != "" || len(addresses) == 0 {
+		if len(addresses) != 0 {
+			return nil, errors.New("keyclient: there is one address of the key API, or there are several; not both")
+		}
+		addresses = []string{cfg.Address}
 	}
+	var err error
 	var id *identity.Identity
-	var tlsCfg *tls.Config
+	var tlsFor func(host string) *tls.Config
 	if cfg.Identity != "" {
 		if cfg.CAFile+cfg.CertFile+cfg.KeyFile != "" {
 			return nil, errors.New("keyclient: a node goes by one certificate, the key node's or the company's")
@@ -105,9 +112,19 @@ func New(cfg Config) (*Client, error) {
 		if id, err = identity.Open(cfg.Identity); err != nil {
 			return nil, fmt.Errorf("keyclient: this node's certificate: %w", err)
 		}
-		tlsCfg = id.TLS(host)
-	} else if tlsCfg, err = fromFiles(cfg); err != nil {
+		tlsFor = id.TLS
+	} else if tlsFor, err = fromFiles(cfg); err != nil {
 		return nil, err
+	}
+	to := &doors{}
+	for _, a := range addresses {
+		host, port, err := net.SplitHostPort(a)
+		if err != nil || host == "" || port == "" {
+			return nil, fmt.Errorf("keyclient: the key API address must be host:port, not %q", a)
+		}
+		t := tlsFor(host)
+		t.NextProtos = []string{"h2", "http/1.1"}
+		to.list = append(to.list, door{net.JoinHostPort(host, port), t})
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -116,14 +133,16 @@ func New(cfg Config) (*Client, error) {
 	tr := &http.Transport{
 		// No proxy: the key API is reached directly or not at all.
 		Proxy:                 nil,
-		TLSClientConfig:       tlsCfg,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
+		DialTLSContext:        to.dial,
 		ResponseHeaderTimeout: timeout,
 		MaxConnsPerHost:       atOnce,
 		MaxIdleConnsPerHost:   atOnce / 2,
 		IdleConnTimeout:       60 * time.Second,
 		ForceAttemptHTTP2:     true,
+		// A key node whose server is gone says nothing at all. Without a
+		// question now and then, requests would go on into that connection
+		// while another key node leads.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 3 * time.Second, PingTimeout: 2 * time.Second},
 	}
 	conns := &conns{}
 	conns.now.Store(tr)
@@ -133,7 +152,7 @@ func New(cfg Config) (*Client, error) {
 	return &Client{
 		id:    id,
 		turns: newTurns(),
-		base:  "https://" + net.JoinHostPort(host, port),
+		base:  "https://" + to.list[0].addr,
 		http: &http.Client{
 			Transport: conns,
 			Timeout:   timeout,
@@ -143,7 +162,7 @@ func New(cfg Config) (*Client, error) {
 	}, nil
 }
 
-func fromFiles(cfg Config) (*tls.Config, error) {
+func fromFiles(cfg Config) (func(host string) *tls.Config, error) {
 	pem, err := os.ReadFile(cfg.CAFile)
 	if err != nil {
 		return nil, fmt.Errorf("keyclient: reading the node CA: %w", err)
@@ -156,7 +175,9 @@ func fromFiles(cfg Config) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyclient: loading this node's certificate: %w", err)
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{cert}}, nil
+	return func(host string) *tls.Config {
+		return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{cert}}
+	}, nil
 }
 
 // conns are the connections to the key node. When this node changes its

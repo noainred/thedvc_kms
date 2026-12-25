@@ -114,6 +114,30 @@ func ParsePairCode(s string) (PairCode, error) {
 	return PairCode{secret, key}, nil
 }
 
+// JoinCode is the code that brings a new key node into a cluster: a secret
+// good once, and the key of the leader that made it.
+type JoinCode struct {
+	Secret [16]byte
+	Key    [32]byte // SHA-256 of the public key of the leader
+}
+
+const joinVersion = 0x82
+
+// String is the code as it is shown and typed.
+func (c JoinCode) String() string { return codeString(joinVersion, c.Secret, c.Key) }
+
+// GoString keeps the secret out of what is printed with %#v.
+func (c JoinCode) GoString() string { return "identity.JoinCode(hidden)" }
+
+// ParseJoinCode reads one.
+func ParseJoinCode(s string) (JoinCode, error) {
+	secret, key, err := parseCode(s, joinVersion)
+	if err != nil {
+		return JoinCode{}, errors.New("this is not a code from \"kmsd cluster invite\", or a part of it is missing")
+	}
+	return JoinCode{secret, key}, nil
+}
+
 func codeString(version byte, secret [16]byte, print [32]byte) string {
 	b := append([]byte{version}, secret[:]...)
 	b = append(b, print[:]...)
@@ -443,16 +467,18 @@ func verifyServer(cs tls.ConnectionState, host string, anchor *x509.Certificate,
 // Enrolment is how a node gets its first certificate, or one in place of a
 // revoked one.
 type Enrolment struct {
-	Address string // of the key API, host:port
-	Code    string // as it was shown at the key node
-	Path    string // of the file that is written
-	Now     func() time.Time
+	// Addresses of the key API, host:port. Where several key nodes work as
+	// one, the one that leads is asked.
+	Addresses []string
+	Code      string // as it was shown at the key node
+	Path      string // of the file that is written
+	Now       func() time.Time
 }
 
 // Do asks for the certificate and writes the file. It returns the name the
 // node was enrolled under and when the certificate ends.
 func (e Enrolment) Do(ctx context.Context) (name string, until time.Time, err error) {
-	address, path, now := e.Address, e.Path, e.Now
+	path, now := e.Path, e.Now
 	if now == nil {
 		now = time.Now
 	}
@@ -461,9 +487,13 @@ func (e Enrolment) Do(ctx context.Context) (name string, until time.Time, err er
 	if err != nil {
 		return "", none, err
 	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil || host == "" {
-		return "", none, fmt.Errorf("the key API address must be host:port, not %q", address)
+	if len(e.Addresses) == 0 {
+		return "", none, errors.New("no address of the key API is given")
+	}
+	for _, address := range e.Addresses {
+		if host, _, err := net.SplitHostPort(address); err != nil || host == "" {
+			return "", none, fmt.Errorf("the key API address must be host:port, not %q", address)
+		}
 	}
 	// Whether the file can be written is known before the code is used up,
 	// and the service that may be running here does not write it meanwhile.
@@ -479,29 +509,42 @@ func (e Enrolment) Do(ctx context.Context) (name string, until time.Time, err er
 	if err != nil {
 		return "", none, err
 	}
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{
-		MinVersion: tls.VersionTLS13, ServerName: host, NextProtos: []string{EnrolProto},
-		// There is no CA to go by yet, but the code says which ones it has
-		// to be: the key node's certificate, that of the node CA and that of
-		// the CA above it, and nothing else.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			c := cs.PeerCertificates
-			if len(c) != 3 || PrintCAs(c[1].Raw, c[2].Raw) != code.CAs {
-				return errors.New("the code is not from this key node, or its node CA was replaced since; make another code")
-			}
-			if cs.NegotiatedProtocol != EnrolProto {
-				return errors.New("the key node does not take enrolments now")
-			}
-			_, err := verifyServer(cs, host, c[2], now())
-			return err
-		},
-	}}
+	settings := func(host string) *tls.Config {
+		return &tls.Config{
+			MinVersion: tls.VersionTLS13, ServerName: host, NextProtos: []string{EnrolProto},
+			// There is no CA to go by yet, but the code says which ones it has
+			// to be: the key node's certificate, that of the node CA and that of
+			// the CA above it, and nothing else.
+			InsecureSkipVerify: true,
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				c := cs.PeerCertificates
+				if len(c) != 3 || PrintCAs(c[1].Raw, c[2].Raw) != code.CAs {
+					return errors.New("the code is not from this key node, or its node CA was replaced since; make another code")
+				}
+				if cs.NegotiatedProtocol != EnrolProto {
+					return errors.New("the key node does not take enrolments now")
+				}
+				_, err := verifyServer(cs, host, c[2], now())
+				return err
+			},
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	conn, err := dialer.DialContext(ctx, "tcp", address)
-	if err != nil {
-		return "", none, fmt.Errorf("the key node at %s cannot be asked: %w (it takes an enrolment only while a code is good, for an hour after \"kmsd node enroll\")", address, err)
+	var conn net.Conn
+	var errs []error
+	for _, address := range e.Addresses {
+		host, _, _ := net.SplitHostPort(address)
+		// Nothing of the code goes out before the key node has shown that
+		// it is the one the code is from.
+		conn, err = (&tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: settings(host)}).DialContext(ctx, "tcp", address)
+		if err == nil {
+			break
+		}
+		errs = append(errs, fmt.Errorf("the key node at %s cannot be asked: %w", address, err))
+	}
+	if conn == nil {
+		return "", none, fmt.Errorf("%w (it takes an enrolment only while a code is good, for an hour after \"kmsd node enroll\")", errors.Join(errs...))
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(15 * time.Second))

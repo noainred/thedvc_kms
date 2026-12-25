@@ -127,6 +127,7 @@ type Core struct {
 	pending map[byte][]byte    // shares entered so far, by x coordinate
 
 	handover *handover // new key shares on their way to their holders
+	follows  bool      // another key node leads
 }
 
 type sealConfig struct {
@@ -328,9 +329,17 @@ func (c *Core) Unseal(a Actor, share []byte) (Status, error) {
 		c.sealLocked()
 		return c.statusLocked(), err
 	}
-	// A key node initialized by an earlier version may lack a key this
-	// version needs. It is made now and recorded; without it the key
-	// node does not stay unsealed.
+	return c.statusLocked(), c.missingKeys()
+}
+
+// missingKeys makes the keys this version needs and the one that
+// initialized the key node did not. They are recorded; without them the
+// key node does not stay unsealed. One that follows another has nothing to
+// make: the leader does. The caller holds the write lock.
+func (c *Core) missingKeys() error {
+	if c.follows {
+		return nil
+	}
 	for _, k := range c.systemKeys() {
 		if _, ok := c.ring.Keys[k.name]; ok {
 			continue
@@ -339,10 +348,10 @@ func (c *Core) Unseal(a Actor, share []byte) (Status, error) {
 			func(r *keyring) error { return r.add(k.name, k.typ, c.now().UTC()) })
 		if err != nil {
 			c.sealLocked()
-			return c.statusLocked(), err
+			return err
 		}
 	}
-	return c.statusLocked(), nil
+	return nil
 }
 
 // ResetUnseal forgets the shares entered so far.

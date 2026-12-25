@@ -124,6 +124,24 @@ func TestARestoreReplacesNoKeyNode(t *testing.T) {
 	}
 }
 
+// One of several gets what it lacks from the others.
+func TestAMemberOfAClusterIsNotRestored(t *testing.T) {
+	r := newRig(t)
+	b := r.backup()
+	do, dir := r.restore(b)
+	if err := os.WriteFile(filepath.Join(dir, "cluster.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	do.Shares = func(Header) ([][]byte, error) { asked = true; return nil, errors.New("asked") }
+	if _, err := do.Do(); !errors.Is(err, errInCluster) || asked {
+		t.Fatalf("%v (asked for shares: %v)", err, asked)
+	}
+	if got := names(t, dir); len(got) != 1 {
+		t.Errorf("something was put there: %v", got)
+	}
+}
+
 // A key node that was just installed and started has an empty store and
 // maybe a few records of its own.
 func TestRestoreOverAFreshInstall(t *testing.T) {

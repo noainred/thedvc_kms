@@ -24,7 +24,10 @@ const storeKeyScrub = "scrub"
 // Scrub notes, in the same transaction, that what it takes out must not
 // remain in the file. The note stays until Store.Scrub has seen to it.
 // Deleting a secret or a person's record notes it by itself.
-func (t *Tx) Scrub() error { return t.Put(BucketSys, storeKeyScrub, []byte{1}) }
+func (t *Tx) Scrub() error {
+	t.scrubs = true
+	return t.Put(BucketSys, storeKeyScrub, []byte{1})
+}
 
 // ScrubDue reports whether something waits for Scrub.
 func (s *Store) ScrubDue() bool {
@@ -96,6 +99,15 @@ func (s *Store) Scrub() error {
 	}
 	if err := next.View(check); err != nil {
 		return undo(err)
+	}
+	return s.swap(path, next)
+}
+
+// swap puts another file in the place of the store's and writes zeros over
+// the old one. The caller holds mu for writing.
+func (s *Store) swap(path string, next *bolt.DB) error {
+	undo := func(err error) error {
+		return fmt.Errorf("storage: putting another file in the place of the store: %w", errors.Join(err, next.Close(), os.Remove(path)))
 	}
 	old, err := os.OpenFile(s.path, os.O_WRONLY, 0)
 	if err != nil {

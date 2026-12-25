@@ -123,6 +123,10 @@ type Config struct {
 	// Mark changes when something that is in a whole copy and in no change
 	// does: the configuration file.
 	Mark string
+	// Anew, if not empty, is why a stream that went on before does not go
+	// on now: another key node of the cluster sent it, and what waited to
+	// be sent was there.
+	Anew string
 	Work string // a directory on the key node for the whole copy being made
 	// Whole makes one at path.
 	Whole func(path string) (Whole, error)
@@ -153,6 +157,7 @@ type Link struct {
 	line chan struct{} // held by whoever uses what follows
 	now  *going
 
+	anew  bool            // what is stored of the stream is from now on. For Run only
 	own   tls.Certificate // of this key node, there; empty while it is sealed. For Run only
 	ownOf string          // what it was made of
 
@@ -738,6 +743,12 @@ func (l *Link) step(ctx context.Context) (more bool, err error) {
 		l.shown.On, l.shown.Address, l.shown.Name, l.shown.Set = true, k.Address, k.Name, k.Set
 	}
 	l.mu.Unlock()
+	if l.cfg.Anew != "" && !l.anew {
+		if err := l.void(b, l.cfg.Anew); err != nil {
+			return false, err
+		}
+		l.anew = true
+	}
 	set := l.cfg.Core.KeySet()
 	if k == nil || set == "" {
 		l.finish(ctx)

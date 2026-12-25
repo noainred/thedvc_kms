@@ -39,6 +39,7 @@ const (
 	MailRekey         = "rekey"            // to the approvers, security administrators, auditors, and at the end the holders of the shares: the root key is being changed, or was; Result says which
 	MailNode          = "node"             // to the approvers, security administrators and auditors, or for upkeep to the operators and security administrators: something happened to a node or the node CA; Account names the node, Result says what
 	MailStandby       = "standby"          // to the approvers, security administrators and auditors, or for upkeep to the operators and security administrators: something happened to the way to the recovery server, which Account names; Result says what
+	MailCluster       = "cluster"          // to the same: something happened to one of the key nodes that work as one, which Account names; Result says what
 	MailBackup        = "backup"           // to the operators and security administrators: the key node could not make a backup
 )
 
