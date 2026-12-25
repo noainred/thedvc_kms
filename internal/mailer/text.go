@@ -133,9 +133,26 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		add("%s 계정이 %s에 활성화됐습니다. 비밀번호와 OTP가 등록됐고, 신청한 PC에서 로그인할 수 있습니다.", short(m.Account), at)
 		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
 	case account.MailLocked:
-		subject = "로그인 실패로 계정이 잠겼습니다"
-		add("%s 계정이 로그인에 %d번 실패해 %s까지 잠겼습니다.", short(m.Account), account.LoginFailures, m.Expires.In(loc).Format("01-02 15:04"))
-		add("관리 콘솔의 감사 로그에서 어디서 시도했는지 확인해 주세요.")
+		until := m.Expires.In(loc).Format("01-02 15:04")
+		switch m.Shut {
+		case account.ShutAddress:
+			subject = "비밀번호가 여러 번 틀렸습니다"
+			add("한 PC에서 %s 계정의 비밀번호를 %d번 틀려, 그 PC에서는 %s까지 이 계정으로 로그인할 수 없습니다. 다른 PC에서는 그대로 로그인할 수 있습니다.", short(m.Account), account.LoginFailures, until)
+		case account.ShutStrange:
+			subject = "비밀번호가 여러 번 틀렸습니다"
+			add("%s 계정이 쓰인 적 없는 여러 PC에서 비밀번호를 %d번 틀려, 그런 PC에서는 %s까지 이 계정으로 로그인할 수 없습니다. 승인된 접속 IP와 최근에 로그인한 PC에서는 그대로 로그인할 수 있습니다.", short(m.Account), account.StrangeFailures, until)
+		case account.ShutSource:
+			subject = "한 PC에서 로그인 시도가 이어지고 있습니다"
+			add("한 PC에서 %s 안에 로그인을 %d번 시작하고 끝내지 못해, 그 PC에서는 %s까지 로그인할 수 없습니다. 여러 계정의 비밀번호를 맞춰 보는 시도일 수 있습니다.", span(account.LockFor), account.SourceLogins, until)
+		default:
+			subject = "로그인 실패로 계정이 잠겼습니다"
+			add("%s 계정이 비밀번호를 맞힌 뒤의 인증에서 %d번 틀려 %s까지 잠겼습니다.", short(m.Account), account.LoginFailures, until)
+		}
+		if m.Account != "" && m.To == m.Account {
+			add("본인이 한 일이 아니라면 비밀번호를 맞춰 보는 사람이 있다는 뜻입니다. %s로 바로 알려 주세요. 어디서 시도했는지는 포털의 내 보안 설정에서 볼 수 있습니다.", contact)
+		} else {
+			add("어디서 시도했는지는 감사 로그에서 확인해 주세요.")
+		}
 	case account.MailChangeReceipt:
 		subject = "요청이 접수됐습니다" + ref
 		add("%s 요청을 접수했습니다.", changeText(m))

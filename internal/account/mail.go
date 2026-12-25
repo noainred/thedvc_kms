@@ -18,7 +18,7 @@ const (
 	MailExpired         = "expired"          // to the applicant and the approvers
 	MailActivationCode  = "activation-code"  // a first administrator's code, or a new code
 	MailActivated       = "activated"        // to the account and to who approved it
-	MailLocked          = "locked"           // to the security administrators
+	MailLocked          = "locked"           // to the security administrators, and to the owner of the account; Shut says what
 
 	// Changes to an account that exists: its IP, its roles, its approval
 	// right, its MFA. The board names them; they are worded in the mailer.
@@ -58,6 +58,7 @@ type Mail struct {
 	Need   int    // approvals a change needs
 	Result string // how a request ended: ReqApproved, ReqRejected, ReqExpired
 	Failed string // kind of the mail that could not be delivered
+	Shut   string // what wrong passwords shut; empty for a whole account
 }
 
 // String leaves the code out, so that a mail printed by mistake does not

@@ -17,9 +17,11 @@ import (
 // many wrong tries.
 func (a *account) lockedAt(now time.Time) bool { return now.Before(a.LockedUntil) }
 
-// countFailure counts one wrong password, OTP or code against an
-// account. The fifth shuts the account for fifteen minutes and tells the
-// security administrators.
+// countFailure counts a wrong try of somebody who has the account's
+// password or its session already: a wrong OTP or code, or a wrong
+// password given to change it. The fifth shuts the account everywhere
+// for fifteen minutes and tells the security administrators. Wrong
+// passwords at the login are counted by wrongPassword.
 func countFailure(tx *storage.Tx, email string, try AuthEvent, out *outcome) error {
 	acct, err := get[account](tx, storage.BucketAccounts, email)
 	if err != nil {
@@ -32,13 +34,7 @@ func countFailure(tx *storage.Tx, email string, try AuthEvent, out *outcome) err
 	if acct.Failures >= LoginFailures {
 		acct.Failures, acct.LockedUntil = 0, now.Add(LockFor)
 		out.detail["locked_until"] = acct.LockedUntil.Format(time.RFC3339)
-		err := each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {
-			if o.usable() && hasRole(RoleSecurity)(o) {
-				out.mails = append(out.mails, Mail{Kind: MailLocked, To: o.Email, Account: email, At: now, Expires: acct.LockedUntil})
-			}
-			return nil
-		})
-		if err != nil {
+		if err := tellSecurity(tx, Mail{Kind: MailLocked, Account: email, At: now, Expires: acct.LockedUntil}, out, ""); err != nil {
 			return err
 		}
 	}
@@ -436,7 +432,7 @@ func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
 	defer d.mu.Unlock()
 	const action = "account.unlock"
 	email = strings.ToLower(strings.TrimSpace(email))
-	who, step, err := d.reauth(a, approver, otp, action, email, func(acct *account) bool { return acct.Approver })
+	who, step, err := d.reauth(a, approver, otp, action, email, func(acct *account) bool { return acct.Approver && acct.Email != email })
 	if err != nil {
 		return err
 	}
@@ -452,7 +448,16 @@ func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
 		} else if err != nil {
 			return outcome{}, err
 		}
+		now := d.now().UTC()
+		wasShut, err := forgetGuesses(tx, email, now)
+		if err != nil {
+			return outcome{}, err
+		}
 		switch {
+		case acct.State != StateLocked && (wasShut || acct.lockedAt(now)):
+			out.detail["locked_for"] = "wrong tries"
+			acct.Failures, acct.LockedUntil = 0, time.Time{}
+			return out, put(tx, storage.BucketAccounts, email, acct)
 		case acct.State != StateLocked:
 			out.result = fmt.Errorf("%w: %s is not locked", ErrState, email)
 			return out, nil
@@ -487,6 +492,9 @@ func sourceOf(s string) string {
 // address or not, and takes the same steps to get there: what it returns
 // and how long it takes say nothing about the account. Through the
 // console door an account logs in only from the IP it was approved with.
+//
+// What it does say is ErrTooMany, to an address that began many logins
+// and finished none; that says something about the address only.
 func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -500,10 +508,26 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 	// one. People type passwords into the wrong box.
 	target := "(not a mail address)"
 	var acct *account
+	now := d.now().UTC()
+	shut := false
+	err := d.store.View(func(tx *storage.Tx) error {
+		t, err := tallyOf(tx, auxGuessSource+network(src), now)
+		shut = err == nil && t.shut(now)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if shut {
+		return "", d.refuse(a, action, "", "too many logins begun from the address", ErrTooMany)
+	}
 	if addr, _, err := normEmail(email); err == nil {
 		email, target = addr, addr
 		err := d.store.View(func(tx *storage.Tx) (err error) {
-			acct, err = get[account](tx, storage.BucketAccounts, email)
+			if acct, err = get[account](tx, storage.BucketAccounts, email); err != nil {
+				return err
+			}
+			shut, err = acct.shutTo(tx, src, now)
 			return err
 		})
 		if err == ErrNotFound {
@@ -512,7 +536,6 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 			return "", err
 		}
 	}
-	now := d.now().UTC()
 	why := ""
 	switch {
 	case acct == nil:
@@ -521,6 +544,8 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		why = "the account is " + acct.State
 	case acct.lockedAt(now):
 		why = "locked after wrong tries"
+	case shut:
+		why = "the address is shut after wrong passwords"
 	case src == "":
 		why = "no source address"
 	case door == DoorConsole && src != acct.IP:
@@ -566,12 +591,15 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		case !right:
 			out.denied = true
 			out.detail["reason"] = "wrong password"
-			if err := countFailure(tx, email, AuthEvent{At: now, What: "account.login", How: "password", From: src}, &out); err != nil {
+			if err := wrongPassword(tx, email, src, now, &out); err != nil {
 				return outcome{}, err
 			}
 		default:
 			t.Email = email
 			out.mails = []Mail{{Kind: MailLoginCode, To: email, Account: email, Code: code, TTL: LoginCodeTTL, At: now}}
+		}
+		if err := begun(tx, src, now, &out); err != nil {
+			return outcome{}, err
 		}
 		return out, put(tx, storage.BucketAcctAux, auxTicket+keyOf(tk), t)
 	})
@@ -748,6 +776,9 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 			out.detail["recovery_left"] = strconv.Itoa(len(left))
 		}
 		acct.LastLogin = now
+		if err := finished(tx, acct, t.Source, now); err != nil {
+			return outcome{}, err
+		}
 		token, err := d.newSession(tx, acct, t.Door, t.Source, now, &out)
 		if err != nil {
 			return outcome{}, err

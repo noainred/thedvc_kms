@@ -273,6 +273,7 @@ type account struct {
 	ActivationID string    `json:"activation_id,omitempty"`
 	Failures     int       `json:"failures,omitempty"`
 	LockedUntil  time.Time `json:"locked_until,omitempty"`
+	Seats        []seat    `json:"seats,omitempty"` // addresses it logged in from lately
 
 	PasswordSet  time.Time   `json:"password_set,omitempty"`  // when the password in use was chosen
 	OTPSet       time.Time   `json:"otp_set,omitempty"`       // when the OTP in use was registered
@@ -320,6 +321,7 @@ type AccountInfo struct {
 	Created     time.Time
 	LastLogin   time.Time
 	LockedUntil time.Time
+	Shut        []Shut // addresses it takes no password from for a while
 }
 
 func (a *account) info() AccountInfo {
@@ -731,8 +733,14 @@ func (d *Directory) Approvers() ([]Contact, error) {
 func (d *Directory) Accounts() ([]AccountInfo, error) {
 	var out []AccountInfo
 	err := d.store.View(func(tx *storage.Tx) error {
+		shut, err := shuts(tx, d.now().UTC())
+		if err != nil {
+			return err
+		}
 		return each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
-			out = append(out, a.info())
+			info := a.info()
+			info.Shut = shut[a.Email]
+			out = append(out, info)
 			return nil
 		})
 	})

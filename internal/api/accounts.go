@@ -52,6 +52,7 @@ type accountOut struct {
 	MFA           bool       `json:"mfa"`
 	LastLogin     *time.Time `json:"last_login,omitempty"`
 	LockedUntil   *time.Time `json:"locked_until,omitempty"`
+	Shut          []shutOut  `json:"shut,omitempty"`
 }
 
 type approvalOut struct {
@@ -96,8 +97,12 @@ func when(t time.Time) *time.Time {
 }
 
 func acctOut(a account.AccountInfo) accountOut {
-	return accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver, State: a.State,
+	out := accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver, State: a.State,
 		LockReason: a.LockReason, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil)}
+	for _, s := range a.Shut {
+		out.Shut = append(out.Shut, shutOut{s.From, s.Until})
+	}
+	return out
 }
 
 func reqOut(r account.RequestInfo) requestOut {
@@ -157,6 +162,23 @@ func (c caller) as(source string) kms.Actor {
 		a.From = ip.Unmap().WithZone("").String()
 	}
 	return a
+}
+
+// visitor marks a caller's requests with the address of a person who is
+// not logged in: an applicant, or somebody activating an account. The
+// address goes into the audit log and is counted, so a page server has
+// to give it. The local admin socket has none to give.
+func (c caller) visitor(source string) (kms.Actor, error) {
+	a := c.as(source)
+	if a.From == "" && !c.local {
+		return a, fmt.Errorf("%w: the address the person connects from is missing", account.ErrInvalid)
+	}
+	return a, nil
+}
+
+type shutOut struct {
+	From  string    `json:"from"` // empty: every address the account is not at home at
+	Until time.Time `json:"until"`
 }
 
 type deliveryOut struct {
@@ -328,11 +350,16 @@ func (s *Server) accountRoutes(add route) {
 			IP     string `json:"ip"`
 			Role   string `json:"role"`
 			Reason string `json:"reason"`
+			Source string `json:"source"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		h, err := d.Signup(c.actor, account.Application{Name: in.Name, Email: in.Email, Dept: in.Dept, Phone: in.Phone, IP: in.IP, Role: in.Role, Reason: in.Reason})
+		who, err := c.visitor(in.Source)
+		if err != nil {
+			return nil, err
+		}
+		h, err := d.Signup(who, account.Application{Name: in.Name, Email: in.Email, Dept: in.Dept, Phone: in.Phone, IP: in.IP, Role: in.Role, Reason: in.Reason})
 		return struct {
 			Handle string `json:"handle"`
 		}{h}, err
@@ -340,21 +367,31 @@ func (s *Server) accountRoutes(add route) {
 	add("POST /v1/accounts/signup/resend", PermAccountsApply, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
 			Handle string `json:"handle"`
+			Source string `json:"source"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return done, d.ResendSignupCode(c.actor, in.Handle)
+		who, err := c.visitor(in.Source)
+		if err != nil {
+			return nil, err
+		}
+		return done, d.ResendSignupCode(who, in.Handle)
 	}))
 	add("POST /v1/accounts/signup/verify", PermAccountsApply, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
 			Handle string `json:"handle"`
 			Code   string `json:"code"`
+			Source string `json:"source"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		rc, err := d.VerifyEmail(c.actor, in.Handle, in.Code)
+		who, err := c.visitor(in.Source)
+		if err != nil {
+			return nil, err
+		}
+		rc, err := d.VerifyEmail(who, in.Handle, in.Code)
 		if err != nil {
 			return nil, err
 		}
@@ -368,12 +405,17 @@ func (s *Server) accountRoutes(add route) {
 	}))
 	add("POST /v1/accounts/activation/start", PermAccountsApply, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
-			Code string `json:"code"`
+			Code   string `json:"code"`
+			Source string `json:"source"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		act, err := d.ActivationStart(c.actor, in.Code)
+		who, err := c.visitor(in.Source)
+		if err != nil {
+			return nil, err
+		}
+		act, err := d.ActivationStart(who, in.Code)
 		if err != nil {
 			return nil, err
 		}
@@ -389,11 +431,16 @@ func (s *Server) accountRoutes(add route) {
 			Code     string `json:"code"`
 			Password string `json:"password"`
 			OTP      string `json:"otp"`
+			Source   string `json:"source"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		codes, err := d.ActivationFinish(c.actor, in.Code, in.Password, in.OTP)
+		who, err := c.visitor(in.Source)
+		if err != nil {
+			return nil, err
+		}
+		codes, err := d.ActivationFinish(who, in.Code, in.Password, in.OTP)
 		if err != nil {
 			return nil, err
 		}

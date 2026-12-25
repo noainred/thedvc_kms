@@ -229,7 +229,7 @@ func (s *Server) loginPost(w http.ResponseWriter, r *http.Request) {
 		s.down(w, err)
 		return
 	case keyclient.TooMany(err):
-		s.loginPage(w, http.StatusTooManyRequests, "요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.", "")
+		s.loginPage(w, http.StatusTooManyRequests, "이 PC에서 끝내지 못한 로그인이 너무 많습니다. 15분 뒤에 다시 시도해 주세요.", "")
 		return
 	case err != nil:
 		s.cfg.Web.Logf("login: %v", err)

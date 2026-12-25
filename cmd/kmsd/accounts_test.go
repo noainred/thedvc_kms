@@ -189,13 +189,13 @@ func TestAccountsEndToEnd(t *testing.T) {
 		Email  string `json:"email"`
 		OTPURI string `json:"otp_uri"`
 	}
-	if c := call("/v1/accounts/activation/start", map[string]string{"code": code[1]}, &start); c != 200 || start.Email != who {
+	if c := call("/v1/accounts/activation/start", map[string]string{"source": "10.20.1.30", "code": code[1]}, &start); c != 200 || start.Email != who {
 		t.Fatalf("activation start: %d %+v", c, start)
 	}
 	var fin struct {
 		RecoveryCodes []string `json:"recovery_codes"`
 	}
-	if c := call("/v1/accounts/activation/finish", map[string]string{"code": code[1], "password": password, "otp": otpNow(t, start.OTPURI, time.Now())}, &fin); c != 200 || len(fin.RecoveryCodes) != 6 {
+	if c := call("/v1/accounts/activation/finish", map[string]string{"source": "10.20.1.30", "code": code[1], "password": password, "otp": otpNow(t, start.OTPURI, time.Now())}, &fin); c != 200 || len(fin.RecoveryCodes) != 6 {
 		t.Fatalf("activation finish: %d", c)
 	}
 	mailTo(who, "계정이 활성화됐습니다")

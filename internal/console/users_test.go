@@ -174,6 +174,22 @@ func TestLockUnlockAndReset(t *testing.T) {
 		t.Fatalf("kim filed something: %+v", l)
 	}
 
+	// Wrong passwords from somewhere shut that place, not the account.
+	// The screen says which, and an approver opens it.
+	for i := 0; i < account.LoginFailures; i++ {
+		if _, err := r.node.Directory.LoginStart(kmstest.Admin, account.DoorPortal, oh, "Wrong-password-1!", "198.51.100.7"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p = r.get("/users" + accountOf(oh))
+	keep(t, "users-shut", p)
+	has(t, "after wrong passwords", p, "PC 일부 차단", "막힌 곳", "198.51.100.7", "/users/unlock?account=oh.san")
+	p = r.get("/users/unlock" + accountOf(oh))
+	has(t, "the unlock page", p, "막힌 곳", "198.51.100.7", "본인이 틀린 것이 맞는지")
+	p = r.post("/users/unlock", url.Values{"account": {oh}, "otp": {r.node.NextOTP(kim)}})
+	has(t, "after the unlock", p, "oh.san 계정의 잠금을 풀었습니다")
+	lacks(t, "after the unlock", p, "막힌 곳", "198.51.100.7")
+
 	// A reset: two approvers, and the account starts anew.
 	r.login(park, parkPC)
 	p = r.post("/users/mfa-reset", url.Values{"account": {han}, "reason": {"OTP 기기 분실"}, "otp": {r.node.NextOTP(park)}})

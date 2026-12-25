@@ -19,7 +19,7 @@
 {{range .Users}}<tr><th scope="row"><a class="mono" href="/users?account={{.Email}}#detail">{{.Local}}</a></th><td>{{.Roles}}</td><td>{{if .Approver}}<span class="chip g">있음</span>{{else}}없음{{end}}</td><td>{{.MFA}}</td><td>{{.Recovery}}</td><td><span class="mono">{{.LastLogin}}</span></td><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td class="act"><span class="acts">{{if .Locked}}{{if .CanOpen}}<a class="abtn" href="/users/unlock?account={{.Email}}">잠금 해제</a>{{end}}{{else if $.Manages}}{{if .Waiting}}<form method="post" action="/users/resend"><input type="hidden" name="account" value="{{.Email}}"><button class="abtn" type="submit">활성화 코드 재발송</button></form>{{else}}<a class="abtn" href="/users/roles?account={{.Email}}">역할 변경</a>{{end}}{{end}}</span></td></tr>
 {{else}}<tr><td class="none" colspan="8">계정이 없습니다.</td></tr>
 {{end}}</tbody></table></div>
-<p class="note">계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다. 계정을 누르면 아래에 그 사람의 연락처와 할 수 있는 조치가 열립니다. 계정과 권한은 게이트 노드가 아닌 키 노드 쪽에 저장해, 게이트 노드가 장악돼도 계정과 권한을 바꿀 수 없게 합니다. 계정 잠금은 막는 방향의 조치라 보안 관리자가 바로 실행하고, 잠그면 허용 IP 목록에서도 빠집니다. 잠금 해제는 여는 방향의 조치라 결재자 1명이 OTP로 본인 확인을 하고 승인해야 합니다.</p>
+<p class="note">계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다. 계정을 누르면 아래에 그 사람의 연락처와 할 수 있는 조치가 열립니다. 계정과 권한은 게이트 노드가 아닌 키 노드 쪽에 저장해, 게이트 노드가 장악돼도 계정과 권한을 바꿀 수 없게 합니다. 계정 잠금은 막는 방향의 조치라 보안 관리자가 바로 실행하고, 잠그면 허용 IP 목록에서도 빠집니다. 잠금 해제는 여는 방향의 조치라 결재자 1명이 OTP로 본인 확인을 하고 승인해야 합니다. 비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다.</p>
 </section>
 {{with .Detail}}<section class="sec"><h2 id="detail">사용자 상세 · {{.Local}}</h2>
 <div class="grid3">
@@ -30,7 +30,8 @@
 <div class="line"><span class="k">접속 IP</span><span class="v mono">{{.IP}}</span></div>
 <div class="line"><span class="k">역할</span><span class="v">{{.Roles}}</span></div>
 <div class="line"><span class="k">상태</span><span class="v">{{.State}}</span></div>
-</div>
+{{range .Shut}}<div class="line"><span class="k">막힌 곳</span><span class="v">{{.}}</span></div>
+{{end}}</div>
 <div class="panel"><div class="h">결재를 기다리는 요청</div>
 {{range $.Open}}<div class="line"><span class="mono">{{.ID}}</span><span class="v">{{.Kind}} · {{.Progress}}</span></div>
 {{else}}<div class="s">없음</div>
@@ -46,7 +47,7 @@
 <div class="panel p6"><div class="s">로그인</div><div class="b">OTP + 이메일 인증번호</div><div class="s">둘 다 맞아야 로그인</div></div>
 <div class="panel p6"><div class="s">재인증</div><div class="b">민감한 작업마다</div><div class="s">결재, 계정 · 권한 변경 요청, OTP와 복구 코드 변경</div></div>
 <div class="panel p6"><div class="s">코드 재사용</div><div class="b">차단</div><div class="s">한 번 쓴 코드는 거부</div></div>
-<div class="panel p6"><div class="s">실패 잠금</div><div class="b">5회 실패 시 15분</div><div class="s">보안 관리자에게 알림</div></div>
+<div class="panel p6"><div class="s">실패 잠금</div><div class="b">5회 실패 시 15분</div><div class="s">비밀번호는 틀린 그 PC만, OTP는 계정 전체 · 보안 관리자와 본인에게 알림</div></div>
 <div class="panel p6"><div class="s">MFA 초기화</div><div class="b">결재자 2명 승인</div><div class="s">OTP 기기를 잃었을 때 · 복구 코드는 이메일 인증번호만 대신함</div></div>
 </div>
 </section>

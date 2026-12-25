@@ -245,23 +245,40 @@ func (d *Directory) Signup(a kms.Actor, app Application) (string, error) {
 	}
 	now := d.now().UTC()
 	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
-		var recent []time.Time
-		if old, err := get[[]time.Time](tx, storage.BucketAcctAux, auxRate+email); err == nil {
+		out := outcome{action: "account.signup", target: email, detail: map[string]string{"role": app.Role}}
+		// So many for one mail address, and so many from one PC: each
+		// sends a mail to an address nobody has proved to be theirs.
+		type count struct {
+			key    string
+			limit  int
+			recent []time.Time
+		}
+		counts := []count{{key: auxRate + email, limit: SignupsPerDay}}
+		if a.From != "" {
+			counts = append(counts, count{key: auxRate + "pc/" + network(a.From), limit: SignupsPerPC})
+		}
+		for i := range counts {
+			c := &counts[i]
+			old, err := get[[]time.Time](tx, storage.BucketAcctAux, c.key)
+			if err == ErrNotFound {
+				continue
+			} else if err != nil {
+				return outcome{}, err
+			}
 			for _, t := range *old {
 				if now.Sub(t) < 24*time.Hour {
-					recent = append(recent, t)
+					c.recent = append(c.recent, t)
 				}
 			}
-		} else if err != ErrNotFound {
-			return outcome{}, err
+			if len(c.recent) >= c.limit {
+				out.result = ErrTooMany
+				return out, nil
+			}
 		}
-		out := outcome{action: "account.signup", target: email, detail: map[string]string{"role": app.Role}}
-		if len(recent) >= SignupsPerDay {
-			out.result = ErrTooMany
-			return out, nil
-		}
-		if err := put(tx, storage.BucketAcctAux, auxRate+email, append(recent, now)); err != nil {
-			return outcome{}, err
+		for _, c := range counts {
+			if err := put(tx, storage.BucketAcctAux, c.key, append(c.recent, now)); err != nil {
+				return outcome{}, err
+			}
 		}
 		req := request{Email: email, Name: name, Dept: dept, Phone: phone, IP: ip, Role: app.Role, Reason: reason,
 			State: reqUnverified, Code: cipher, CodeExpires: now.Add(MailCodeTTL), CodeSends: 1, Created: now}
@@ -738,6 +755,16 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 			}
 			n["rates"]++
 			del = append(del, [2]string{storage.BucketAcctAux, key})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		err = each(tx, storage.BucketAcctAux, auxGuess, func(key string, t *tally) error {
+			if t.stale(now) {
+				n["guesses"]++
+				del = append(del, [2]string{storage.BucketAcctAux, key})
+			}
 			return nil
 		})
 		if err != nil {

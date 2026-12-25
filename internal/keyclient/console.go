@@ -126,6 +126,14 @@ func (c *Client) Requests(ctx context.Context, p Person) (list []Request, unveri
 	return out.Requests, out.Unverified, err
 }
 
+// Shut is an address an account takes no password from for a while,
+// after wrong ones. From is empty for every address the account has not
+// been used at.
+type Shut struct {
+	From  string    `json:"from"`
+	Until time.Time `json:"until"`
+}
+
 // Account is an account as the users screen shows it.
 type Account struct {
 	Email         string     `json:"email"`
@@ -138,6 +146,7 @@ type Account struct {
 	State         string     `json:"state"` // activating, activated, active, locked
 	LockReason    string     `json:"lock_reason"`
 	LockedUntil   *time.Time `json:"locked_until"`
+	Shut          []Shut     `json:"shut"`
 	LastLogin     *time.Time `json:"last_login"`
 	RecoveryCodes int        `json:"recovery_codes"` // how many are left
 	MFA           bool       `json:"mfa"`            // whether an OTP is registered

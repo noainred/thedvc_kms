@@ -18,15 +18,17 @@ type refuser struct{}
 
 var errRefused = &keyclient.Error{Status: http.StatusForbidden, Reason: "mismatch", Message: "that did not match"}
 
-func (refuser) Signup(context.Context, keyclient.Application) (string, error) { return "", errRefused }
-func (refuser) SignupResend(context.Context, string) error                    { return errRefused }
-func (refuser) SignupVerify(context.Context, string, string) (keyclient.Receipt, error) {
+func (refuser) Signup(context.Context, keyclient.Application, string) (string, error) {
+	return "", errRefused
+}
+func (refuser) SignupResend(context.Context, string, string) error { return errRefused }
+func (refuser) SignupVerify(context.Context, string, string, string) (keyclient.Receipt, error) {
 	return keyclient.Receipt{}, errRefused
 }
-func (refuser) ActivationStart(context.Context, string) (keyclient.Activation, error) {
+func (refuser) ActivationStart(context.Context, string, string) (keyclient.Activation, error) {
 	return keyclient.Activation{}, errRefused
 }
-func (refuser) ActivationFinish(context.Context, string, string, string) ([]string, error) {
+func (refuser) ActivationFinish(context.Context, string, string, string, string) ([]string, error) {
 	return nil, errors.New("no answer")
 }
 func (refuser) LoginStart(context.Context, string, string, string) (string, error) { return "tk", nil }

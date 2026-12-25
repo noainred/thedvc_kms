@@ -167,6 +167,7 @@ func TestAccountRoutes(t *testing.T) {
 		t.Fatalf("setup state: %d %+v", code, setup)
 	}
 
+	const home = "203.0.113.9"
 	uris := map[string]string{}
 	otp := func(email string) string {
 		clock = clock.Add(30 * time.Second)
@@ -178,17 +179,17 @@ func TestAccountRoutes(t *testing.T) {
 			Email  string `json:"email"`
 			OTPURI string `json:"otp_uri"`
 		}
-		if c := call(t, portal, "POST", u+"/v1/accounts/activation/start", m{"code": code}, &start); c != 200 || start.Email != email {
+		if c := call(t, portal, "POST", u+"/v1/accounts/activation/start", m{"source": home, "code": code}, &start); c != 200 || start.Email != email {
 			t.Fatalf("activation start of %s: %d %+v", email, c, start)
 		}
 		uris[email] = start.OTPURI
 		var fin struct {
 			RecoveryCodes []string `json:"recovery_codes"`
 		}
-		if c := call(t, portal, "POST", u+"/v1/accounts/activation/finish", m{"code": code, "password": "short", "otp": "000000"}, nil); c != 400 {
+		if c := call(t, portal, "POST", u+"/v1/accounts/activation/finish", m{"source": home, "code": code, "password": "short", "otp": "000000"}, nil); c != 400 {
 			t.Fatalf("weak password: %d", c)
 		}
-		if c := call(t, portal, "POST", u+"/v1/accounts/activation/finish", m{"code": code, "password": pw, "otp": otp(email)}, &fin); c != 200 || len(fin.RecoveryCodes) != account.RecoveryCodes {
+		if c := call(t, portal, "POST", u+"/v1/accounts/activation/finish", m{"source": home, "code": code, "password": pw, "otp": otp(email)}, &fin); c != 200 || len(fin.RecoveryCodes) != account.RecoveryCodes {
 			t.Fatalf("activation of %s: %d", email, c)
 		}
 		return fin.RecoveryCodes
@@ -234,13 +235,25 @@ func TestAccountRoutes(t *testing.T) {
 	}
 
 	// An application through the portal.
-	app := m{"name": "한○○", "email": han, "dept": "스토리지운영팀", "phone": "02-555-0131", "ip": "10.20.2.31", "role": "operator", "reason": "DR 센터 노드 운영"}
+	app := m{"source": home, "name": "한○○", "email": han, "dept": "스토리지운영팀", "phone": "02-555-0131", "ip": "10.20.2.31", "role": "operator", "reason": "DR 센터 노드 운영"}
 	if code := call(t, gate, "POST", u+"/v1/accounts/signup", app, nil); code != 403 {
 		t.Fatalf("an application through a gate node: %d", code)
 	}
-	bad := m{"name": "한○○", "email": "han@elsewhere.example", "dept": "x", "phone": "02-555-0131", "ip": "10.20.2.31", "role": "operator", "reason": "x"}
+	bad := m{"source": home, "name": "한○○", "email": "han@elsewhere.example", "dept": "x", "phone": "02-555-0131", "ip": "10.20.2.31", "role": "operator", "reason": "x"}
 	if code := call(t, portal, "POST", u+"/v1/accounts/signup", bad, &errOut); code != 400 || !strings.Contains(errOut.Error, "company mail") {
 		t.Fatalf("an application from another domain: %d %q", code, errOut.Error)
+	}
+	for _, missing := range []any{nil, "", "somewhere"} {
+		bare := m{}
+		for k, v := range app {
+			bare[k] = v
+		}
+		if delete(bare, "source"); missing != nil {
+			bare["source"] = missing
+		}
+		if code := call(t, portal, "POST", u+"/v1/accounts/signup", bare, &errOut); code != 400 || !strings.Contains(errOut.Error, "address") {
+			t.Fatalf("an application from %v: %d %q", missing, code, errOut.Error)
+		}
 	}
 	var signup struct {
 		Handle string `json:"handle"`
@@ -248,7 +261,7 @@ func TestAccountRoutes(t *testing.T) {
 	if code := call(t, portal, "POST", u+"/v1/accounts/signup", app, &signup); code != 200 || signup.Handle == "" {
 		t.Fatalf("signup: %d", code)
 	}
-	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"handle": signup.Handle, "code": "00000x"}, nil); code != 403 {
+	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"source": home, "handle": signup.Handle, "code": "00000x"}, nil); code != 403 {
 		t.Fatalf("a wrong mail code: %d", code)
 	}
 	var receipt struct {
@@ -256,7 +269,7 @@ func TestAccountRoutes(t *testing.T) {
 		Need      int          `json:"need"`
 		Approvers []contactOut `json:"approvers"`
 	}
-	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"handle": signup.Handle, "code": box.take(t, account.MailSignupCode, han).Code}, &receipt); code != 200 ||
+	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"source": home, "handle": signup.Handle, "code": box.take(t, account.MailSignupCode, han).Code}, &receipt); code != 200 ||
 		receipt.ID != "R-0001" || receipt.Need != 2 || len(receipt.Approvers) != 3 || receipt.Approvers[0].Phone == "" {
 		t.Fatalf("receipt: %d %+v", code, receipt)
 	}
@@ -309,14 +322,14 @@ func TestAccountRoutes(t *testing.T) {
 
 	// A decision is made for whoever holds the session, and a node cannot
 	// name the person any other way.
-	app2 := m{"name": "윤○○", "email": "yoon.audit@corp.example", "dept": "정보보호팀", "phone": "02-555-0141", "ip": "10.20.3.7", "role": "auditor", "reason": "분기 감사"}
+	app2 := m{"source": home, "name": "윤○○", "email": "yoon.audit@corp.example", "dept": "정보보호팀", "phone": "02-555-0141", "ip": "10.20.3.7", "role": "auditor", "reason": "분기 감사"}
 	var h2 struct {
 		Handle string `json:"handle"`
 	}
 	if code := call(t, portal, "POST", u+"/v1/accounts/signup", app2, &h2); code != 200 {
 		t.Fatalf("second application: %d", code)
 	}
-	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"handle": h2.Handle, "code": box.take(t, account.MailSignupCode, "yoon.audit@corp.example").Code}, nil); code != 200 {
+	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"source": home, "handle": h2.Handle, "code": box.take(t, account.MailSignupCode, "yoon.audit@corp.example").Code}, nil); code != 200 {
 		t.Fatalf("second application: %d", code)
 	}
 	approve2 := u + "/v1/accounts/requests/R-0002/approve"
@@ -478,7 +491,6 @@ func TestAccountRoutes(t *testing.T) {
 	if code := unlock(gate, "jung.ciso@corp.example", otp("jung.ciso@corp.example")); code != 200 {
 		t.Fatalf("unlock: %d", code)
 	}
-	const home = "203.0.113.9"
 	tk = login(portal, home)
 	var hs struct {
 		Session string `json:"session"`

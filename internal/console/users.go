@@ -19,6 +19,7 @@ type userRow struct {
 	MFA, Recovery, LastLogin, State, StateKind string
 	Approver, Usable, Locked, Waiting, CanOpen bool
 	Me                                         bool
+	Shut                                       []string // what wrong passwords and OTPs shut for a while
 }
 
 type usersView struct {
@@ -46,11 +47,36 @@ func (c *Console) userRow(a keyclient.Account, me who) userRow {
 		row.CanOpen = me.Approver && !row.Me
 	default:
 		row.Usable = true
-		if a.LockedUntil != nil && c.cfg.Now().Before(*a.LockedUntil) {
-			row.State, row.StateKind = "로그인 실패 · "+c.clock(*a.LockedUntil)+"까지", "a"
+		if row.Shut = c.shut(a); len(row.Shut) > 0 {
+			row.CanOpen = me.Approver && !row.Me
+			row.State, row.StateKind = "비밀번호 실패 · PC 일부 차단", "a"
+			if c.lockedNow(a) {
+				row.State = "로그인 실패 · " + c.clock(*a.LockedUntil) + "까지"
+			}
 		}
 	}
 	return row
+}
+
+func (c *Console) lockedNow(a keyclient.Account) bool {
+	return a.LockedUntil != nil && c.cfg.Now().Before(*a.LockedUntil)
+}
+
+// shut lists what wrong tries shut on an account for a while: the whole
+// account, or addresses it takes no password from.
+func (c *Console) shut(a keyclient.Account) []string {
+	var out []string
+	if c.lockedNow(a) {
+		out = append(out, "계정 전체 · "+c.clock(*a.LockedUntil)+"까지")
+	}
+	for _, s := range a.Shut {
+		from := s.From
+		if from == "" {
+			from = "처음 보는 모든 PC"
+		}
+		out = append(out, from+" · "+c.clock(s.Until)+"까지")
+	}
+	return out
 }
 
 func (c *Console) users(w http.ResponseWriter, r *http.Request, me who) {
@@ -157,7 +183,7 @@ func (c *Console) subject(w http.ResponseWriter, r *http.Request, me who, name, 
 			text = "본인 계정의 잠금은 다른 결재자가 풉니다."
 		case !s.Opens && !me.Has("security"):
 			text = "이 조치는 보안 관리자만 할 수 있습니다."
-		case name == "unlock" && a.State != "locked":
+		case name == "unlock" && a.State != "locked" && len(c.shut(a)) == 0:
 			text = wording.Local(a.Email) + " 계정은 잠겨 있지 않습니다."
 		case name == "lock" && a.State == "locked":
 			text = wording.Local(a.Email) + " 계정은 이미 잠겨 있습니다."
@@ -191,7 +217,12 @@ func (c *Console) actPage(w http.ResponseWriter, status int, me who, name string
 		}
 		v.Rows = append(v.Rows, kv{"지금 결재 권한", now, false}, kv{"요청할 변경", "결재 권한 " + then, false})
 	case "unlock":
-		v.Rows = append(v.Rows, kv{"잠근 사유", a.LockReason, false})
+		if a.State == "locked" {
+			v.Rows = append(v.Rows, kv{"잠근 사유", a.LockReason, false})
+			break
+		}
+		v.Lead = "비밀번호나 OTP를 여러 번 틀려 막힌 것을 기다리지 않고 풉니다. 본인이 틀린 것이 맞는지 먼저 확인하세요."
+		v.Rows = append(v.Rows, kv{"막힌 곳", strings.Join(c.shut(a), ", "), false})
 	}
 	who := "요청하는 사람"
 	if s.Opens {

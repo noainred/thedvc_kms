@@ -223,11 +223,15 @@ type Application struct {
 
 // Signup hands in an application. The key node mails a code to the
 // address; the handle names the application for the steps that follow.
-func (c *Client) Signup(ctx context.Context, app Application) (handle string, err error) {
+// source, here and below, is the address the person connects from.
+func (c *Client) Signup(ctx context.Context, app Application, source string) (handle string, err error) {
 	var out struct {
 		Handle string `json:"handle"`
 	}
-	if err := c.post(ctx, "/v1/accounts/signup", app, &out); err != nil {
+	if err := c.post(ctx, "/v1/accounts/signup", struct {
+		Application
+		Source string `json:"source"`
+	}{app, source}, &out); err != nil {
 		return "", err
 	}
 	if out.Handle == "" {
@@ -237,8 +241,8 @@ func (c *Client) Signup(ctx context.Context, app Application) (handle string, er
 }
 
 // SignupResend asks for the mail code once more.
-func (c *Client) SignupResend(ctx context.Context, handle string) error {
-	return c.post(ctx, "/v1/accounts/signup/resend", map[string]string{"handle": handle}, nil)
+func (c *Client) SignupResend(ctx context.Context, handle, source string) error {
+	return c.post(ctx, "/v1/accounts/signup/resend", map[string]string{"handle": handle, "source": source}, nil)
 }
 
 // Contact is one person who can approve.
@@ -260,9 +264,9 @@ type Receipt struct {
 
 // SignupVerify hands in the mail code. With the right code the
 // application is filed and waits for its approvals.
-func (c *Client) SignupVerify(ctx context.Context, handle, code string) (Receipt, error) {
+func (c *Client) SignupVerify(ctx context.Context, handle, code, source string) (Receipt, error) {
 	var out Receipt
-	err := c.post(ctx, "/v1/accounts/signup/verify", map[string]string{"handle": handle, "code": code}, &out)
+	err := c.post(ctx, "/v1/accounts/signup/verify", map[string]string{"handle": handle, "code": code, "source": source}, &out)
 	return out, err
 }
 
@@ -276,9 +280,9 @@ type Activation struct {
 
 // ActivationStart hands in the activation code of the approval mail.
 // Each call makes a new seed; only the last one can finish.
-func (c *Client) ActivationStart(ctx context.Context, code string) (Activation, error) {
+func (c *Client) ActivationStart(ctx context.Context, code, source string) (Activation, error) {
 	var out Activation
-	if err := c.post(ctx, "/v1/accounts/activation/start", map[string]string{"code": code}, &out); err != nil {
+	if err := c.post(ctx, "/v1/accounts/activation/start", map[string]string{"code": code, "source": source}, &out); err != nil {
 		return Activation{}, err
 	}
 	if out.OTPURI == "" {
@@ -289,11 +293,11 @@ func (c *Client) ActivationStart(ctx context.Context, code string) (Activation, 
 
 // ActivationFinish sets the password and the OTP. It returns the
 // recovery codes, which exist in the clear only in this answer.
-func (c *Client) ActivationFinish(ctx context.Context, code, password, otp string) ([]string, error) {
+func (c *Client) ActivationFinish(ctx context.Context, code, password, otp, source string) ([]string, error) {
 	var out struct {
 		RecoveryCodes []string `json:"recovery_codes"`
 	}
-	in := map[string]string{"code": code, "password": password, "otp": otp}
+	in := map[string]string{"code": code, "password": password, "otp": otp, "source": source}
 	if err := c.post(ctx, "/v1/accounts/activation/finish", in, &out); err != nil {
 		return nil, err
 	}

@@ -51,14 +51,14 @@ func (s *spy) count() int {
 	return s.asked
 }
 
-func (s *spy) Signup(ctx context.Context, app keyclient.Application) (string, error) {
+func (s *spy) Signup(ctx context.Context, app keyclient.Application, source string) (string, error) {
 	s.note()
-	return s.Keys.Signup(ctx, app)
+	return s.Keys.Signup(ctx, app, source)
 }
 
-func (s *spy) ActivationStart(ctx context.Context, code string) (keyclient.Activation, error) {
+func (s *spy) ActivationStart(ctx context.Context, code, source string) (keyclient.Activation, error) {
 	s.note()
-	act, err := s.Keys.ActivationStart(ctx, code)
+	act, err := s.Keys.ActivationStart(ctx, code, source)
 	s.mu.Lock()
 	s.uri = act.OTPURI
 	s.mu.Unlock()

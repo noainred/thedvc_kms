@@ -41,11 +41,11 @@ var templateFS embed.FS
 // Keys is what the portal asks of the key node.
 type Keys interface {
 	signin.Keys
-	Signup(ctx context.Context, app keyclient.Application) (string, error)
-	SignupResend(ctx context.Context, handle string) error
-	SignupVerify(ctx context.Context, handle, code string) (keyclient.Receipt, error)
-	ActivationStart(ctx context.Context, code string) (keyclient.Activation, error)
-	ActivationFinish(ctx context.Context, code, password, otp string) ([]string, error)
+	Signup(ctx context.Context, app keyclient.Application, source string) (string, error)
+	SignupResend(ctx context.Context, handle, source string) error
+	SignupVerify(ctx context.Context, handle, code, source string) (keyclient.Receipt, error)
+	ActivationStart(ctx context.Context, code, source string) (keyclient.Activation, error)
+	ActivationFinish(ctx context.Context, code, password, otp, source string) ([]string, error)
 	Self(ctx context.Context, p keyclient.Person) (keyclient.Self, error)
 	OTPStart(ctx context.Context, p keyclient.Person, otp string) (keyclient.Activation, error)
 	OTPFinish(ctx context.Context, p keyclient.Person, otp string) error
@@ -286,6 +286,14 @@ func (p *Portal) say(r *http.Request, err error, mismatch string) (text, field s
 	return "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요. 계속되면 " + p.cfg.Contact + "로 문의해 주세요.", "", http.StatusServiceUnavailable
 }
 
+// from is the address a request came from, as the connection has it.
+func from(r *http.Request) string {
+	if a, ok := web.Source(r); ok {
+		return a.String()
+	}
+	return ""
+}
+
 // ---- applying for an account
 
 type roleOption struct{ Value, Label string }
@@ -325,7 +333,7 @@ func (p *Portal) signupPost(w http.ResponseWriter, r *http.Request) {
 	}
 	app := keyclient.Application{Name: f.Get("name"), Email: f.Get("email"), Dept: f.Get("dept"), Phone: f.Get("phone"),
 		IP: f.Get("ip"), Role: f.Get("role"), Reason: f.Get("reason")}
-	handle, err := p.cfg.Keys.Signup(r.Context(), app)
+	handle, err := p.cfg.Keys.Signup(r.Context(), app, from(r))
 	if err != nil {
 		text, bad, status := p.say(r, err, "신청을 받을 수 없습니다. 입력한 내용을 다시 확인해 주세요.")
 		p.signupPage(w, status, app, text, bad)
@@ -378,7 +386,7 @@ func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 	const mismatch = "인증번호가 맞지 않거나 시간이 지났습니다. 5번 틀리면 폐기되고, 그때는 처음부터 다시 신청해야 합니다."
 	switch f.Get("action") {
 	case "resend":
-		if err := p.cfg.Keys.SignupResend(r.Context(), st.Handle); err != nil {
+		if err := p.cfg.Keys.SignupResend(r.Context(), st.Handle, from(r)); err != nil {
 			text, _, status := p.say(r, err, "인증번호를 다시 보낼 수 없습니다. 처음부터 다시 신청해 주세요.")
 			if keyclient.TooMany(err) {
 				text = "인증번호를 더 보낼 수 없습니다. 받은 메일을 확인하거나 처음부터 다시 신청해 주세요."
@@ -388,7 +396,7 @@ func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 		}
 		p.codePage(w, http.StatusOK, "", "인증번호를 다시 보냈습니다. 가장 최근 메일의 번호를 입력해 주세요.")
 	case "verify":
-		rc, err := p.cfg.Keys.SignupVerify(r.Context(), st.Handle, f.Get("code"))
+		rc, err := p.cfg.Keys.SignupVerify(r.Context(), st.Handle, f.Get("code"), from(r))
 		if err != nil {
 			text, _, status := p.say(r, err, mismatch)
 			p.codePage(w, status, text, "")
@@ -483,7 +491,7 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 	switch f.Get("action") {
 	case "check":
 		code := f.Get("code")
-		act, err := p.cfg.Keys.ActivationStart(r.Context(), code)
+		act, err := p.cfg.Keys.ActivationStart(r.Context(), code, from(r))
 		if err != nil {
 			text, _, status := p.say(r, err, "코드가 맞지 않거나, 이미 썼거나, 24시간이 지났습니다. 5번 틀리면 폐기됩니다. 다시 확인해도 안 되면 보안 관리자에게 새 코드를 요청하세요.")
 			clearFlow(w, cookieActivate)
@@ -507,7 +515,7 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 			p.activatePage(w, http.StatusUnprocessableEntity, &st, "새 비밀번호와 확인이 같지 않습니다. 두 칸에 같은 비밀번호를 입력해 주세요.", "password")
 			return
 		}
-		codes, err := p.cfg.Keys.ActivationFinish(r.Context(), st.Code, pw, f.Get("otp"))
+		codes, err := p.cfg.Keys.ActivationFinish(r.Context(), st.Code, pw, f.Get("otp"), from(r))
 		if err != nil {
 			var ke *keyclient.Error
 			if errors.As(err, &ke) && ke.Status == http.StatusConflict {

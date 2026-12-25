@@ -598,6 +598,9 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 			subj.PasswordSet, subj.OTPSet, subj.RecoverySet = time.Time{}, time.Time{}, time.Time{}
 			subj.PendingBy, subj.PendingUntil = "", time.Time{}
 			subj.Failures, subj.LockedUntil = 0, time.Time{}
+			if _, err := forgetGuesses(tx, subj.Email, now); err != nil {
+				return err
+			}
 			subj.State, subj.ResetBy = StateActivating, by
 			if err := putActivation(tx, subj, is); err != nil {
 				return err
