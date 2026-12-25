@@ -108,7 +108,8 @@ func restore(args []string, in *lines, w io.Writer) error {
 		return err
 	}
 	// The root key is in this process for a moment, as in a key node.
-	if h := harden(); !h.MemoryLocked || !h.CoreDumpsOff {
+	h := harden()
+	if !h.MemoryLocked || !h.CoreDumpsOff {
 		fmt.Fprintln(os.Stderr, "careful: this process could not lock its memory or turn off core dumps; use a machine nobody else is on")
 	}
 	f, err := os.Open(fs.Arg(0))
@@ -118,7 +119,7 @@ func restore(args []string, in *lines, w io.Writer) error {
 	defer f.Close()
 	// The files are made by the account they belong to. As root, a restore
 	// would write into directories another account can change under it.
-	if err := become.Owner(cfg.DataDir); err != nil {
+	if err := become.Owner(cfg.DataDir, h.MemoryLocked); err != nil {
 		return err
 	}
 	res, err := backup.Restore{From: f, Name: filepath.Base(fs.Arg(0)), DataDir: cfg.DataDir, AuditDir: cfg.AuditDir, Region: cfg.Region, Check: *check,

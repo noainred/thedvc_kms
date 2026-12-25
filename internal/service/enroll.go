@@ -26,7 +26,7 @@ func Enroll(ctx context.Context, k KeyAPI, setting string, in *os.File, out io.W
 	if k.Identity == "" {
 		return fmt.Errorf("the configuration names no %s: this node goes by a certificate of the company's CA", setting)
 	}
-	if err := become.Owner(filepath.Dir(k.Identity)); err != nil {
+	if err := become.Owner(filepath.Dir(k.Identity), false); err != nil {
 		return err
 	}
 	const question = "Enrolment code, from \"kmsd node enroll\" at the key node: "
