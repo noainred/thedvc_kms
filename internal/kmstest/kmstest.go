@@ -57,6 +57,7 @@ type Node struct {
 	Nodes     *nodes.Directory // nil unless the key node certifies its callers
 
 	srv    *api.Server
+	signed int // certificates for the node CA
 	mu     sync.Mutex
 	clock  time.Time
 	caCert *x509.Certificate

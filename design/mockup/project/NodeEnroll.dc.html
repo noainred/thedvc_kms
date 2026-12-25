@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>노드 등록 · 서버에서 쓰는 명령</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 930px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">서버의 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">키 노드에서 코드 만들기</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">새 게이트 노드나 포털 서버를 들일 때, 그리고 막힌 노드를 다시 들일 때 합니다. 결재자 한 명이 함께 있어야 합니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto"># kmsd node enroll gate-kr-02
+Why is this needed? It is mailed and recorded: 서버 교체
+Make a code that enrolls one server as gate-kr-02? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+AEYTEM-ZUGU3D-GOJQGE-ZDGNBV-…
+
+On the server that is to be gate-kr-02, run the enroll command of its
+program (dvc-gate enroll, dvc-gate enroll -firewall or dvc-portal enroll)
+and type this code. It works once, until 10:40. It is not shown again.</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">코드에는 키 노드의 CA를 확인하는 값이 들어 있습니다. 그래서 새 서버는 코드만 있으면 진짜 키 노드인지 스스로 확인하고, 인증서 파일을 옮길 일이 없습니다. 코드가 만들어질 때와 등록이 끝났을 때 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다.</p>
+</main>
+<section aria-label="다른 상태" style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">서버의 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">새 서버에서 코드 입력</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">개인 키는 이 서버에서 만들어지고 밖으로 나가지 않습니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto"># dvc-gate enroll
+Enrolment code, from "kmsd node enroll" at
+the key node:
+
+This server is gate-kr-02 now. The service
+takes the certificate up within seconds.
+It is good until 2026-12-25 09:41 and is
+renewed by the service, over and over.</pre>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">키 노드에서 막기</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">탈취가 의심되면 승인 없이 바로 막습니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto"># kmsd node revoke gate-kr-02
+Why? It is mailed and recorded: 서버 교체
+gate-kr-02 is shut out. It takes a new code
+to enroll it again.</pre>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 992px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안의 "재발급 승인"을 키 노드 서버의 명령으로 만들었습니다. 최초 관리자들이 활성화를 마치기 전, 처음 설치할 때는 승인할 사람이 없으므로 OTP를 묻지 않습니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":930}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -173,6 +173,46 @@ func (c *Client) Firewalls(ctx context.Context, p Person) ([]Firewall, error) {
 	return out.Nodes, err
 }
 
+// NodeCert is a node as the key node's own CA knows it.
+type NodeCert struct {
+	Name   string    `json:"name"`
+	State  string    `json:"state"`
+	Serial string    `json:"serial"`
+	From   time.Time `json:"from"`
+	Until  time.Time `json:"until"`
+	Code   time.Time `json:"code"` // until when an enrolment code is good
+	At     time.Time `json:"at"`   // of the revocation
+	By     string    `json:"by"`
+	Reason string    `json:"reason"`
+	Listed bool      `json:"listed"`
+}
+
+// NodeCA is the certificate of that CA and of the root above it.
+type NodeCA struct {
+	Subject    string    `json:"subject"`
+	Until      time.Time `json:"until"`
+	KeyVersion int       `json:"key_version"`
+	Root       string    `json:"root"`
+	RootPrint  string    `json:"root_print"`
+	RootUntil  time.Time `json:"root_until"`
+}
+
+// NodeCerts is what there is to see of the nodes' certificates. On is
+// false when the company's own CA certifies the nodes.
+type NodeCerts struct {
+	On    bool       `json:"on"`
+	Until time.Time  `json:"until"` // of the key node's own
+	CA    *NodeCA    `json:"ca"`
+	Nodes []NodeCert `json:"nodes"`
+}
+
+// NodeCerts lists the nodes and their certificates.
+func (c *Client) NodeCerts(ctx context.Context, p Person) (NodeCerts, error) {
+	var out NodeCerts
+	err := c.post(ctx, "/v1/accounts/nodes", p, &out)
+	return out, err
+}
+
 // Approvers lists who holds the approval right and can use it.
 func (c *Client) Approvers(ctx context.Context, p Person) ([]Contact, error) {
 	var out struct {

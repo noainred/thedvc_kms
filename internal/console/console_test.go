@@ -83,12 +83,24 @@ func (r *rig) at(pc string) {
 // console that asks it, and a browser with a cookie jar.
 func newRig(t *testing.T, more ...api.Client) *rig {
 	t.Helper()
+	return newRigOf(t, kmstest.Start, more...)
+}
+
+// newRigOf is newRig for a key node that start makes.
+func newRigOf(t *testing.T, start func(*testing.T, ...api.Client) *kmstest.Node, more ...api.Client) *rig {
+	t.Helper()
 	r := &rig{t: t, clock: time.Now(), pc: jungPC}
-	r.node = kmstest.Start(t, append(more, api.Client{Name: "gate-kr-01", Door: account.DoorConsole,
+	r.node = start(t, append(more, api.Client{Name: "gate-kr-01", Door: account.DoorConsole,
 		Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsSelf, api.PermAccountsDecide, api.PermAccountsManage}})...)
 	r.node.Approvers()
-	cert, key := r.node.ClientCert("gate-kr-01")
-	kc, err := keyclient.New(keyclient.Config{Address: r.node.Addr, CAFile: r.node.CAFile, CertFile: cert, KeyFile: key})
+	ask := keyclient.Config{Address: r.node.Addr}
+	if r.node.Nodes != nil {
+		ask.Identity = r.node.Enroll("gate-kr-01")
+	} else {
+		ask.CAFile = r.node.CAFile
+		ask.CertFile, ask.KeyFile = r.node.ClientCert("gate-kr-01")
+	}
+	kc, err := keyclient.New(ask)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,8 +329,8 @@ func TestFromLoginToApproval(t *testing.T) {
 	for _, a := range areas {
 		has(t, "areas", p, a.Label)
 	}
-	if n := strings.Count(p.text, `aria-disabled="true"`); n != 10 {
-		t.Errorf("%d menus are shown as not built, not 10", n)
+	if n := strings.Count(p.text, `aria-disabled="true"`); n != 9 {
+		t.Errorf("%d menus are shown as not built, not 9", n)
 	}
 	has(t, "requests", p, "그 밖의 계정 · 권한 결재", "대기 중인 요청이 없습니다", `<div class="l">메일 발송 실패</div><div class="n">0</div><div class="s">없음</div>`)
 	lacks(t, "requests", p, "메일 재발송", "인사 정보")

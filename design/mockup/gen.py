@@ -32,7 +32,8 @@ GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 
  ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정'),('Upgrade','업그레이드'),('Signing','릴리스 서명')])]
 def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     h+=56
-    gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==name for f,_ in it)),0)
+    here=name.removesuffix('Built')  # a board of what was built has the menu of the board it follows
+    gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==here for f,_ in it)),0)
     tabs=''
     for i,(g,it) in enumerate(GROUPS):
         st='background: #1D4ED8; color: #FFFFFF' if i==gi else 'background: #F3F4F6; color: #374151'
@@ -40,7 +41,7 @@ def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     zone=chip('관리 콘솔 · 9444','n')
     links=''
     for f,l in GROUPS[gi][1]:
-        cur = f==name
+        cur = f==here
         st='color: #161A22; font-weight: 700; border-bottom: 2px solid #1D4ED8' if cur else 'color: #4B5563; font-weight: 500; border-bottom: 2px solid transparent'
         links+=f'<a href="{f}.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 4px; font-size: 14px; {st}">{l}</a>'
     html=f'''<!doctype html>
@@ -409,7 +410,7 @@ def bare2(name,title,a,b,h,maxw,zone,note):
 {brand}
 {a}
 </main>
-<section aria-label="거부할 때" style="{card}">
+<section aria-label="다른 상태" style="{card}">
 {brand}
 {b}
 </section>
@@ -1192,6 +1193,47 @@ Press Enter when you have it:
 Enter share 2 again (it is not shown):
 Share 2 is right.'''.split(chr(10)))}
 {nt('시안의 "조각 재분배 요청"과 "루트 키 교체 요청"을 하나로 합쳤습니다. 같은 루트 키를 다시 나누면 앞의 조각 3개로도 여전히 열리기 때문입니다. 바뀌기 전에 만든 백업은 앞의 조각으로만 열리므로, 앞의 조각은 새 조각으로 열리는 백업이 만들어진 것을 확인한 뒤 없앱니다. 시작 메일을 받았는데 모르는 일이면 서버에서 kmsd rekey-stop으로 멈춥니다.')}""",note='설명: 시안의 봉인 해제 화면에 있던 단추 두 개를 서버의 명령으로 만들었습니다. 새 조각이 네트워크와 게이트 노드를 거치지 않게 하려는 것입니다.')
+body=stats([('루트 CA','오프라인','개인 키는 키 노드에 없음 · 따로 보관'),('중간 CA','1','노드 인증서 발급용 · 키 노드 안에 보관'),('유효한 노드 인증서','6','수명 24시간 · 자동 갱신'),('다시 등록할 노드','1','폐기됐거나 만료된 노드')])
+body+=sec('노드 인증서',table([('노드',17,L),('상태',19,L),('일련번호',14,L),('발급',13,L),('만료',13,L),('비고',24,L)],[
+ [mono('gate-kr-01'),chip('정상'),mono('62:21:9C:D7'),mono('12-24 06:10'),mono('12-25 06:10'),'<br>'],
+ [mono('gate-kr-01-fw'),chip('정상'),mono('0B:8E:41:F0'),mono('12-24 06:12'),mono('12-25 06:12'),'<br>'],
+ [mono('gate-kr-02'),chip('폐기됨 · 다시 등록','a'),mono('77:B0:3F:63'),'없음','없음','등록 코드가 12-24 10:40까지 열려 있음'],
+ [mono('portal-kr-01'),chip('갱신 안 됨','a'),mono('3D:19:AC:52'),mono('12-23 11:02'),mono('12-24 11:02'),'<br>'],
+],1000),'노드는 8시간마다 새 개인 키를 만들어 스스로 갱신합니다. 이미 바꾼 인증서가 다시 쓰이면 두 곳에 있다는 뜻이므로 키 노드가 그 노드를 막고 메일로 알립니다. 24시간과 8시간은 가정한 값입니다. 표에는 일부 노드만 넣었습니다.')
+body+=sec('폐기된 인증서',table([('일련번호',17,L),('대상 노드',17,L),('폐기 시각',17,L),('사유',25,L),('폐기한 사람',24,L)],[
+ [mono('77:B0:3F:63'),mono('gate-kr-02'),mono('12-24 09:32'),'서버 교체','키 노드 서버의 관리자'],
+]),'노드마다 지금 막혀 있는 까닭만 보입니다. 다시 등록하면 이 표에서 빠지고, 지난 기록은 감사 로그에 남습니다.')
+body+=sec('등록과 폐기',cards([
+ ('노드 등록','키 노드 서버에서','kmsd node enroll 로 한 번만 쓰는 코드를 만들어 그 서버에서 입력합니다. 결재자 1명의 OTP가 필요하고, 코드는 1시간 동안 쓸 수 있습니다'),
+ ('폐기','승인 없이 즉시','키 노드 서버에서 kmsd node revoke 로 막습니다. 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다'),
+ ('폐기 목록','나눠 주지 않음','노드는 키 노드하고만 인증서로 만나고, 키 노드가 연결마다 자기 기록과 맞춰 봅니다. 목록이 닿지 않은 노드가 생기지 않습니다')]))
+P.append(page('CertsBuilt','인증서와 CA · 만든 화면','인증서 · CA','"인증서와 CA" 보드와 달라진 부분만 그렸습니다. 폐기 목록을 나눠 주는 부분(5분 · 15분)을 빼고 키 노드가 유효한 인증서만 받게 했으며, 노드마다의 상태 표를 더했습니다. 보기만 하는 화면입니다.',body,1157))
+bare('NodeEnroll','노드 등록 · 서버에서 쓰는 명령',f"""{hd('키 노드에서 코드 만들기','새 게이트 노드나 포털 서버를 들일 때, 그리고 막힌 노드를 다시 들일 때 합니다. 결재자 한 명이 함께 있어야 합니다.')}
+{term('''# kmsd node enroll gate-kr-02
+Why is this needed? It is mailed and recorded: 서버 교체
+Make a code that enrolls one server as gate-kr-02? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+AEYTEM-ZUGU3D-GOJQGE-ZDGNBV-…
+
+On the server that is to be gate-kr-02, run the enroll command of its
+program (dvc-gate enroll, dvc-gate enroll -firewall or dvc-portal enroll)
+and type this code. It works once, until 10:40. It is not shown again.'''.split(chr(10)))}
+{nt('코드에는 키 노드의 CA를 확인하는 값이 들어 있습니다. 그래서 새 서버는 코드만 있으면 진짜 키 노드인지 스스로 확인하고, 인증서 파일을 옮길 일이 없습니다. 코드가 만들어질 때와 등록이 끝났을 때 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다.')}""",930,zone='서버의 로컬 터미널',second=f"""{hd('새 서버에서 코드 입력','개인 키는 이 서버에서 만들어지고 밖으로 나가지 않습니다.')}
+{term('''# dvc-gate enroll
+Enrolment code, from "kmsd node enroll" at
+the key node:
+
+This server is gate-kr-02 now. The service
+takes the certificate up within seconds.
+It is good until 2026-12-25 09:41 and is
+renewed by the service, over and over.'''.split(chr(10)))}
+{hd('키 노드에서 막기','탈취가 의심되면 승인 없이 바로 막습니다.')}
+{term('''# kmsd node revoke gate-kr-02
+Why? It is mailed and recorded: 서버 교체
+gate-kr-02 is shut out. It takes a new code
+to enroll it again.'''.split(chr(10)))}""",note='설명: 시안의 "재발급 승인"을 키 노드 서버의 명령으로 만들었습니다. 최초 관리자들이 활성화를 마치기 전, 처음 설치할 때는 승인할 사람이 없으므로 OTP를 묻지 않습니다.')
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1201,7 +1243,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
- ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey'])]
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey','CertsBuilt','NodeEnroll'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

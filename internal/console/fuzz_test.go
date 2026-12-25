@@ -83,6 +83,13 @@ func (stub) RejectChange(context.Context, keyclient.Person, string, string, stri
 func (stub) Firewalls(context.Context, keyclient.Person) ([]keyclient.Firewall, error) {
 	return []keyclient.Firewall{{Name: "gate-kr-01-fw", Console: []string{"10.20.1.11"}}}, nil
 }
+func (stub) NodeCerts(context.Context, keyclient.Person) (keyclient.NodeCerts, error) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	return keyclient.NodeCerts{On: true, CA: &keyclient.NodeCA{Subject: "CN=<b>,O=x", Root: "<script>alert(1)</script>", RootPrint: "<img src=x>", Until: at}, Nodes: []keyclient.NodeCert{
+		{Name: "<b>gate", State: "revoked", Serial: "<i>", Reason: "<script>alert(1)</script>", By: "<b>", At: at},
+		{Name: "gate-kr-02", State: "surprise", Serial: "5f2a91", Until: at},
+	}}, nil
+}
 func (stub) Lock(context.Context, keyclient.Person, string, string) error   { return errRefused }
 func (stub) Unlock(context.Context, keyclient.Person, string, string) error { return errRefused }
 
@@ -127,6 +134,7 @@ func FuzzRequest(f *testing.F) {
 	f.Add("POST", "/users/lock", "account=han.dr@corp.example&reason=x", cookieSession, stubSession)
 	f.Add("GET", "/users/unlock?account=oh.san@corp.example", "", cookieSession, stubSession)
 	f.Add("GET", "/firewall", "", cookieSession, stubSession)
+	f.Add("GET", "/certs", "", cookieSession, stubSession)
 	f.Add("POST", "/users/resend", "account=%0d%0aSet-Cookie:x", cookieSession, stubSession)
 	f.Add("POST", "/logout", "", cookieSession, stubSession)
 	f.Add("GET", "/static/../templates/frame.html", "", "", "")

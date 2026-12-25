@@ -69,6 +69,19 @@ func (s *Server) vouched(a kms.Actor, by approval, action, target string) (strin
 	return s.accounts.Vouch(a, account.Approved{Email: by.Email, OTP: by.OTP}, action, target)
 }
 
+// nodeList is what there is to see of the nodes and their certificates.
+func (s *Server) nodeList() (NodeList, error) {
+	if s.nodes == nil {
+		return NodeList{}, nil
+	}
+	all, err := s.nodes.List()
+	if err != nil {
+		return NodeList{}, err
+	}
+	need, err := s.needsApprover()
+	return NodeList{true, all, need}, err
+}
+
 func (s *Server) nodeRoutes(add func(pattern, perm string, keyScoped bool, h handler)) {
 	// The one thing a node asks for itself.
 	add("POST /v1/node/renew", permNode, false, func(c caller, r *http.Request) (any, error) {
@@ -95,17 +108,7 @@ func (s *Server) nodeRoutes(add func(pattern, perm string, keyScoped bool, h han
 			return h(c, r)
 		})
 	}
-	add("GET /v1/nodes", permLocal, false, func(caller, *http.Request) (any, error) {
-		if s.nodes == nil {
-			return NodeList{}, nil
-		}
-		all, err := s.nodes.List()
-		if err != nil {
-			return nil, err
-		}
-		need, err := s.needsApprover()
-		return NodeList{true, all, need}, err
-	})
+	add("GET /v1/nodes", permLocal, false, func(caller, *http.Request) (any, error) { return s.nodeList() })
 	local("POST /v1/nodes/ca/request", func(c caller, r *http.Request) (any, error) {
 		var in struct {
 			New bool `json:"new"`

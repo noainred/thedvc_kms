@@ -11,8 +11,9 @@
 // it: this program cannot name an approver.
 //
 // Built so far: the login, the approvals of accounts and changes to
-// them, the users and roles, and the firewalls. The other menus of the mockup are
-// shown where they will be and cannot be pressed.
+// them, the users and roles, the firewalls, and the certificates of the
+// nodes. The other menus of the mockup are shown where they will be and
+// cannot be pressed.
 package console
 
 import (
@@ -56,6 +57,7 @@ type Keys interface {
 	ApproveChange(ctx context.Context, p keyclient.Person, id, otp string) (keyclient.ChangeRequest, error)
 	RejectChange(ctx context.Context, p keyclient.Person, id, otp, reason string) (keyclient.ChangeRequest, error)
 	Firewalls(ctx context.Context, p keyclient.Person) ([]keyclient.Firewall, error)
+	NodeCerts(ctx context.Context, p keyclient.Person) (keyclient.NodeCerts, error)
 	Lock(ctx context.Context, p keyclient.Person, email, reason string) error
 	Unlock(ctx context.Context, p keyclient.Person, email, otp string) error
 }
@@ -130,7 +132,7 @@ func New(cfg Config) (*Console, error) {
 			return nil, err
 		}
 	}
-	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame", "firewall": "frame"} {
+	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame", "firewall": "frame", "certs": "frame"} {
 		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -151,6 +153,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /requests/{id}/{act}", c.in.Page(c.decidePost))
 	mux.HandleFunc("GET /users", c.in.Page(c.users))
 	mux.HandleFunc("GET /firewall", c.in.Page(c.firewall))
+	mux.HandleFunc("GET /certs", c.in.Page(c.certs))
 	mux.HandleFunc("GET /users/{act}", c.in.Page(c.actForm))
 	mux.HandleFunc("POST /users/{act}", c.in.Page(c.actPost))
 	mux.HandleFunc("GET /static/", c.web.Static)
@@ -224,7 +227,9 @@ type navItem struct {
 
 // The menus of the mockup, in its order. Those without an address are
 // not built.
-var areas = []navItem{{Label: "접속 통제", Href: "/requests"}, {Label: "키 관리"}, {Label: "시스템"}}
+var areas = []navItem{{Label: "접속 통제", Href: "/requests"}, {Label: "키 관리", Href: "/certs"}, {Label: "시스템"}}
+
+var keyMenu = []navItem{{Label: "개요"}, {Label: "키"}, {Label: "봉인 · 백업"}, {Label: "호출자 · 정책"}, {Label: "인증서 · CA", Href: "/certs"}, {Label: "키 작업 승인"}}
 
 var menu = []navItem{{Label: "모니터링"}, {Label: "접속 승인"}, {Label: "세션 기록"}, {Label: "접근 정책"}, {Label: "금고"},
 	{Label: "보안 점검"}, {Label: "로그 점검"}, {Label: "사용자 · 역할", Href: "/users"}, {Label: "계정 · 권한 결재", Href: "/requests"}, {Label: "방화벽", Href: "/firewall"}}
@@ -237,8 +242,7 @@ type frame struct {
 	Menu      []navItem
 }
 
-// frame is the frame of a page at the path. Every page built so far
-// belongs to the first area.
+// frame is the frame of a page at the path.
 func (c *Console) frame(title, path string, me who) frame {
 	f := frame{view: c.view(title), Who: wording.Local(me.Email), PortalURL: c.cfg.PortalURL}
 	mark := func(items []navItem, path string) []navItem {
@@ -249,7 +253,13 @@ func (c *Console) frame(title, path string, me who) frame {
 		}
 		return out
 	}
-	f.Areas, f.Menu = mark(areas, areas[0].Href), mark(menu, path)
+	area, m := areas[0], menu
+	for _, it := range keyMenu {
+		if it.Href == path {
+			area, m = areas[1], keyMenu
+		}
+	}
+	f.Areas, f.Menu = mark(areas, area.Href), mark(m, path)
 	return f
 }
 

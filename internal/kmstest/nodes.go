@@ -73,7 +73,11 @@ func (n *Node) SignCA(request []byte) []byte {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{SerialNumber: serial, Subject: req.Subject, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().AddDate(1, 0, 0),
+	// Each is newer than the one before, however fast they come: a node
+	// takes the certificate of its CA only from a newer one.
+	n.signed++
+	from := time.Now().Add(-time.Hour + time.Duration(n.signed)*time.Minute)
+	tmpl := &x509.Certificate{SerialNumber: serial, Subject: req.Subject, NotBefore: from, NotAfter: time.Now().AddDate(1, 0, 0),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, n.caCert, req.PublicKey, n.caKey)
 	if err != nil {
