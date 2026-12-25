@@ -72,6 +72,8 @@ func TestInTheKernel(t *testing.T) {
 	if ln, err := net.Listen("tcp", "[::1]:0"); err == nil {
 		ln.Close()
 		v6 = answer(t, "[::1]:9444")
+	} else if firewalltest.Required() {
+		t.Fatalf("the IPv6 half cannot be checked: %v", err)
 	} else {
 		t.Logf("this kernel has no IPv6; the IPv6 half is not checked: %v", err)
 	}

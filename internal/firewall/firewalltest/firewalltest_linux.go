@@ -19,10 +19,13 @@ import (
 
 const inside = "DVC_FIREWALL_TEST_INSIDE"
 
+// Required says that nothing may be left out.
+func Required() bool { return os.Getenv("DVC_FIREWALL_TEST") == "required" }
+
 // skip says that the rules cannot be checked here.
 func skip(t *testing.T, format string, args ...any) {
 	t.Helper()
-	if os.Getenv("DVC_FIREWALL_TEST") == "required" {
+	if Required() {
 		t.Fatalf(format, args...)
 	}
 	t.Skipf(format, args...)
