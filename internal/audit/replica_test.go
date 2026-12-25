@@ -27,7 +27,7 @@ func (g *group) Term() uint64 {
 
 func (g *group) Later(ev Event) { g.later = append(g.later, ev) }
 
-func (g *group) Propose(term uint64, line []byte) error {
+func (g *group) Propose(term uint64, line []byte, _ Event) error {
 	if term != 7 {
 		return errors.New("another term")
 	}

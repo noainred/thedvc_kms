@@ -27,8 +27,9 @@ type Replicator interface {
 	// Propose returns once most of the logs have the line, and this one has
 	// taken it by Follow. term is what Term returned before the line was
 	// made: if another one has made entries since then, the line does not
-	// follow the last one any more and must not get through.
-	Propose(term uint64, line []byte) error
+	// follow the last one any more and must not get through. ev is what the
+	// line was made of.
+	Propose(term uint64, line []byte, ev Event) error
 	// Forward has the leader make an entry of what happened here.
 	Forward(ev Event) (Entry, error)
 	// Later has it made as soon as there is a leader. It does not wait.

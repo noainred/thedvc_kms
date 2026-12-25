@@ -418,6 +418,15 @@ func TestRecordsAreLimited(t *testing.T) {
 	}
 }
 
+// waits has something wait to be recorded at a key node that is down.
+func (b *box) waits(list ...audit.Event) {
+	b.t.Helper()
+	log, err := openLog(filepath.Join(b.dir, fileLog))
+	must(b.t, err)
+	must(b.t, log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyNotes, list) }))
+	must(b.t, log.Close())
+}
+
 // breakOff leaves a promotion of the key node, which is down, at one of its
 // steps, as a crash does.
 func (b *box) breakOff(step string, ev audit.Event) {
@@ -434,9 +443,17 @@ func (b *box) breakOff(step string, ev audit.Event) {
 	}{
 		{"asked", func() error { return nil }},
 		{"drained", func() error { return drain(cfg, log) }},
-		{"counted", func() error { return log.update(func(tx *bolt.Tx) error { return p.collect(tx, b.audit) }) }},
+		{"counted", func() error {
+			last, _ := b.audit.Head()
+			p.Next = last + 1
+			return log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, p) })
+		}},
 		{"recorded", func() error {
-			for _, ev := range p.Due {
+			due, err := p.due(log, b.audit)
+			if err != nil {
+				return err
+			}
+			for _, ev := range append(due, p.Event) {
 				if _, err := b.audit.Append(ev); err != nil {
 					return err
 				}
@@ -470,12 +487,7 @@ func TestPromoteAfterCrash(t *testing.T) {
 			for _, x := range list {
 				x.down()
 			}
-			log, err := openLog(filepath.Join(b.dir, fileLog))
-			must(t, err)
-			must(t, log.update(func(tx *bolt.Tx) error {
-				return writeMeta(tx, keyNotes, []audit.Event{{Actor: "root", Action: "sys.seal", Target: "waited", Outcome: audit.OutcomeOK}})
-			}))
-			must(t, log.Close())
+			b.waits(audit.Event{Actor: "root", Action: "sys.seal", Target: "waited", Outcome: audit.OutcomeOK})
 			ev := audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": "first"}}
 			b.breakOff(step, ev)
 			for range 2 {
@@ -492,9 +504,9 @@ func TestPromoteAfterCrash(t *testing.T) {
 			b.up()
 			leader(t, b)
 			// The first one is on record as done if it had got that far.
-			first := 1
-			if step == "asked" || step == "drained" {
-				first = 0
+			first := 0
+			if step == "recorded" || step == "no place" {
+				first = 1
 			}
 			for text, want := range map[string]int{`"cluster.promote"`: first + 1, `"cluster.promote.unfinished"`: 1, `"waited"`: 1, `"second"`: 1, `"first"`: first + 1} {
 				if n := strings.Count(b.log(), text); n != want {
@@ -669,7 +681,7 @@ func TestStaleLine(t *testing.T) {
 		seq, _ := a.audit.Head()
 		line, err := json.Marshal(audit.Entry{Seq: seq + 1, Actor: "x", Action: "secret.read", Outcome: audit.OutcomeOK})
 		must(t, err)
-		if err := (inLog{a.node}).Propose(other, line); err == nil {
+		if err := (inLog{a.node}).Propose(other, line, audit.Event{}); err == nil {
 			t.Errorf("a line of term %d was taken in term %d", other, term)
 		}
 	}
@@ -934,7 +946,7 @@ func TestRemovedAfterOthersWereBuiltAnew(t *testing.T) {
 // takes no part, and says who had wanted what. Once the others are gone
 // for good it can be promoted after all.
 func TestBrokenPromotionWaits(t *testing.T) {
-	for _, step := range []string{"asked", "recorded"} {
+	for _, step := range []string{"asked", "counted", "recorded"} {
 		t.Run(step, func(t *testing.T) {
 			list := three(t)
 			a := leader(t, list...)
@@ -945,6 +957,7 @@ func TestBrokenPromotionWaits(t *testing.T) {
 				x.down()
 			}
 			ev := audit.Event{Actor: "root", Source: "admin socket", Action: "cluster.promote", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": "fire"}}
+			c.waits(audit.Event{Actor: "root", Action: "sys.seal", Target: "waited", Outcome: audit.OutcomeOK})
 			c.breakOff(step, ev)
 			c.again()
 			time.Sleep(50 * time.Millisecond)
@@ -954,6 +967,8 @@ func TestBrokenPromotionWaits(t *testing.T) {
 			must(t, l.put("k", "cluster"))
 			until(t, "it waits", func() bool { return errors.Is(c.node.Halted(), ErrUnfinished) })
 			until(t, "it is on record", func() bool { return strings.Contains(l.log(), `"cluster.promote.unfinished"`) })
+			until(t, "what waited is too", func() bool { return strings.Contains(l.log(), `"waited"`) })
+			until(t, "it knows that the others were back", func() bool { return strings.Contains(c.node.Halted().Error(), "were there again") })
 			if !strings.Contains(l.log(), `"fire"`) || strings.Contains(l.log(), `"cluster.promote"`) {
 				t.Error("the record does not say what happened")
 			}
@@ -979,6 +994,72 @@ func TestBrokenPromotionWaits(t *testing.T) {
 			}
 			must(t, c.put("k", "alone"))
 		})
+	}
+}
+
+// Two orders were broken off, and then the others are back: both are on
+// record there. What waited here still does when this one joins again.
+func TestBrokenPromotionsAreTold(t *testing.T) {
+	list := three(t)
+	a := leader(t, list...)
+	b, c := others(a, list)[0], others(a, list)[1]
+	same(t, list...)
+	for _, x := range list {
+		x.down()
+	}
+	ev := audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": "one"}}
+	c.breakOff("asked", ev)
+	c.again()
+	until(t, "it waits", func() bool { return errors.Is(c.node.Halted(), ErrUnfinished) })
+	c.down()
+	ev.Detail = map[string]string{"reason": "two"}
+	c.breakOff("recorded", ev)
+	c.again()
+	until(t, "it waits", func() bool { return errors.Is(c.node.Halted(), ErrUnfinished) })
+	c.down()
+	a.again()
+	b.again()
+	l := leader(t, a, b)
+	until(t, "it can be taken out", func() bool { return l.node.CanRemove(c.name) == nil })
+	must(t, l.node.Remove(c.name))
+	c.files()
+	must(t, c.join(l, false, true))
+	c.up()
+	for _, text := range []string{`"one"`, `"two"`, `"cluster.discard"`} {
+		until(t, text+" is on record", func() bool { return strings.Contains(l.log(), text) })
+	}
+	if strings.Contains(l.log(), `"cluster.promote"`) {
+		t.Error("it is said to have been promoted")
+	}
+}
+
+// Something else got into the log between two steps. What waited is not
+// taken for recorded because of that, nor recorded twice.
+func TestDueIsCompared(t *testing.T) {
+	b := newBox(t, "kms-kr-01")
+	must(t, Begin(b.config()))
+	seal := func(at string) audit.Event {
+		return audit.Event{Actor: "root", Action: "sys.seal", Outcome: audit.OutcomeOK, Detail: map[string]string{"happened": at}}
+	}
+	b.waits(seal("1"), seal("2"), seal("3"))
+	log, err := openLog(filepath.Join(b.dir, fileLog))
+	must(t, err)
+	defer log.Close()
+	_, err = b.audit.Append(seal("1"))
+	must(t, err)
+	last, _ := b.audit.Head()
+	p := promotion{Next: last + 1}
+	for _, ev := range []audit.Event{{Actor: "x", Action: "other"}, seal("2")} {
+		_, err := b.audit.Append(ev)
+		must(t, err)
+	}
+	due, err := p.due(log, b.audit)
+	if err != nil || len(due) != 2 || due[0].Detail["happened"] != "1" || due[1].Detail["happened"] != "3" {
+		t.Errorf("%+v %v", due, err)
+	}
+	p.Next = last + 10
+	if due, err := p.due(log, b.audit); err == nil {
+		t.Errorf("entries are missing, and it says %+v", due)
 	}
 }
 
@@ -1113,7 +1194,7 @@ func TestHeardBesideASilentOne(t *testing.T) {
 func TestOwed(t *testing.T) {
 	ev := audit.Event{Actor: "root", Source: "admin socket", Action: "sys.seal", Outcome: audit.OutcomeOK}
 	e := audit.Entry{Seq: 7, Hash: "h", Actor: "root", Source: "admin socket", Action: "sys.seal", Outcome: audit.OutcomeOK}
-	n := &Node{owed: []owing{{Entry: audit.Entry{Action: "key.create"}}, {Entry: e}}, wake: make(chan struct{}, 1)}
+	n := &Node{owed: []owing{{Entry: audit.Entry{Action: "key.create"}, fresh: true}, {Entry: e, fresh: true}}, wake: make(chan struct{}, 1)}
 	box := newBox(t, "kms-kr-01")
 	must(t, Begin(box.config()))
 	log, err := openLog(filepath.Join(box.dir, fileLog))
@@ -1126,6 +1207,12 @@ func TestOwed(t *testing.T) {
 	if len(n.notes) != 0 || n.owed[0].Happened != nil || n.owed[1].Happened == nil {
 		t.Fatalf("%+v %+v", n.notes, n.owed)
 	}
+	// Another one later is another one.
+	n.later(happened)
+	if len(n.notes) != 1 {
+		t.Errorf("a second one does not wait: %+v", n.notes)
+	}
+	n.notes = nil
 	other := ev
 	other.Action = "sys.unseal"
 	n.later(other)

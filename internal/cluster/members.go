@@ -182,8 +182,23 @@ func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode
 	if err := errors.Join(cfg.defaults(), CheckAddress(leader)); err != nil {
 		return Member{}, err
 	}
-	if in, err := In(cfg.Dir); err != nil || in && gives == nil {
+	in, err := In(cfg.Dir)
+	if err != nil || in && gives == nil {
 		return Member{}, errors.Join(err, invalid("this key node is in a cluster already"))
+	}
+	// What waits to be recorded here waits for the new leader.
+	var notes []audit.Event
+	var owed []owing
+	if in {
+		log, err := openLog(filepath.Join(cfg.Dir, fileLog))
+		if err == nil {
+			notes, owed, err = log.waiting()
+			log.Close()
+		}
+		if err != nil {
+			// A damaged file is a reason to join again, and not one against it.
+			cfg.Logf("cluster: what waited to be recorded here is lost: %v", err)
+		}
 	}
 	// A key of its own each time: if somebody has a copy of what this key
 	// node was before, that is no member with it.
@@ -221,8 +236,8 @@ func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode
 		Members roll   `json:"members"`
 		Own     Member `json:"own"`
 	}
-	in := joinRequest{Secret: hex.EncodeToString(code.Secret[:]), Member: Member{Name: cfg.Name, Address: cfg.Address, Pin: own.Pin}, Version: cfg.Local().Version}
-	if err := exchange(ctx, conn, leader, http.MethodPost, "/v1/join", in, &a); err != nil {
+	ask := joinRequest{Secret: hex.EncodeToString(code.Secret[:]), Member: Member{Name: cfg.Name, Address: cfg.Address, Pin: own.Pin}, Version: cfg.Local().Version}
+	if err := exchange(ctx, conn, leader, http.MethodPost, "/v1/join", ask, &a); err != nil {
 		return Member{}, fmt.Errorf("cluster: the leader did not take this key node in: %w", err)
 	}
 	if _, ok := byPin(a.Members.Members, own.Pin); !ok || a.Own.Pin != own.Pin {
@@ -232,7 +247,10 @@ func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode
 		err := errors.Join(tx.Bucket(bucketMeta).Put(keyOwn, []byte(own.Pin)), writeMeta(tx, keyMembers, a.Members))
 		if gives != nil {
 			// In the log of the cluster too, as soon as this one follows.
-			err = errors.Join(err, writeMeta(tx, keyNotes, []audit.Event{*gives}))
+			err = errors.Join(err, writeMeta(tx, keyNotes, append(notes, *gives)))
+			if len(owed) > 0 {
+				err = errors.Join(err, writeMeta(tx, keyOwed, owed))
+			}
 		}
 		return err
 	}); err != nil {
@@ -754,7 +772,7 @@ func (n *Node) Around(ctx context.Context) Around { return n.peers.around(ctx) }
 // theirs is what the leader records for a member that does not lead: what
 // was done there and nowhere else. The leader does everything else itself.
 var theirs = []string{"sys.unseal", "sys.unseal.share", "sys.unseal.reset", "sys.seal", "sys.share.show", "sys.quorum", "api.denied", "audit.recovered",
-	"cluster.log.other", "cluster.not-done", "cluster.member.told", "cluster.promote.refused", "cluster.promote.unfinished", "cluster.discard"}
+	"cluster.log.other", "cluster.not-done", "cluster.member.told", "cluster.promote.refused", actUnfinished, "cluster.discard"}
 
 // passes says whether the leader records what happened at another member:
 // what that did, and what one that lost the lead has to add about its last
@@ -869,7 +887,10 @@ func (n *Node) answer(quit <-chan struct{}) {
 			}
 			return nil, invalid("%s asked for too many records at once", m.Name)
 		}
-		return n.recordFor(ev)
+		// That member learns if it is not certain, and what has happened
+		// already it has recorded again then.
+		ev.Again = ev.Happened
+		return n.cfg.Audit.Append(ev)
 	})
 	add("POST /v1/join", true, func(r *http.Request, _ Member, pin string) (any, error) {
 		var in joinRequest

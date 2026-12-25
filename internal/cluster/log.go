@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/raft"
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -139,6 +140,21 @@ func (l *logFile) rollAt(index uint64) (roll, error) {
 		return roll{}, fmt.Errorf("cluster: entry %d is not a list of members", index)
 	}
 	return roll{index, members(raft.DecodeConfiguration(e.Data))}, nil
+}
+
+// waiting returns what is still to be recorded, and the records of which it
+// is not known whether they came through.
+func (l *logFile) waiting() (notes []audit.Event, owed []owing, err error) {
+	var n *[]audit.Event
+	var o *[]owing
+	err = l.view(func(tx *bolt.Tx) error { return errors.Join(readMeta(tx, keyNotes, &n), readMeta(tx, keyOwed, &o)) })
+	if n != nil {
+		notes = *n
+	}
+	if o != nil {
+		owed = *o
+	}
+	return notes, owed, err
 }
 
 func openLog(path string) (*logFile, error) {

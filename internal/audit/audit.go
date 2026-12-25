@@ -53,6 +53,9 @@ type Event struct {
 	// record. It is not in the entry. A log that is one of several has to
 	// know: see package cluster.
 	Happened bool `json:",omitempty"`
+	// Again says that whoever asks for the record has it made again if it
+	// is not certain, so that nothing has to be done about that here.
+	Again bool `json:"-"`
 }
 
 // Entry is one line of the log.
@@ -69,6 +72,12 @@ type Entry struct {
 	Hash    string            `json:"hash"`
 	KeyVer  int               `json:"key_ver,omitempty"`
 	Sig     string            `json:"sig,omitempty"`
+}
+
+// Of reports whether the entry is the record of the event.
+func (e *Entry) Of(ev Event) bool {
+	return e.Actor == clean(ev.Actor) && e.Source == clean(ev.Source) && e.Action == clean(ev.Action) && e.Target == clean(ev.Target) &&
+		e.Outcome == clean(ev.Outcome) && maps.Equal(e.Detail, cleanDetail(ev.Detail))
 }
 
 // digest is the hash the chain and the signature cover: everything in the
@@ -318,7 +327,7 @@ func (l *Log) Append(ev Event) (Entry, error) {
 		return Entry{}, err
 	}
 	if repl != nil {
-		if err := repl.Propose(term, line); err != nil {
+		if err := repl.Propose(term, line, ev); err != nil {
 			return Entry{}, fmt.Errorf("audit: %w", err)
 		}
 		return e, nil
