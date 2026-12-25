@@ -217,6 +217,15 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		subject = "복구 코드가 다시 발급됐습니다"
 		add("%s 계정의 복구 코드가 %s에 다시 발급됐습니다. 앞서 받은 복구 코드는 모두 쓸 수 없습니다.", short(m.Account), at)
 		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
+	case account.MailFirewall:
+		subject = "게이트 노드의 방화벽 규칙이 바뀌어 있었습니다"
+		what := "이 제품이 넣은 규칙이 다른 방법으로 바뀌어 있어"
+		if m.Result == account.RulesMissing {
+			what = "이 제품이 넣은 규칙이 지워져 있어"
+		}
+		add("게이트 노드 한 곳에서 %s 원래대로 되돌렸습니다. 확인한 때: %s", what, at)
+		add("되돌리기 전까지는 허용되지 않은 PC에서도 로그인 화면이 열렸을 수 있습니다. 누가 서버의 방화벽을 바꿨는지 확인해 주세요.")
+		add("어느 노드인지는 관리 콘솔의 방화벽 화면과 감사 로그에 있습니다. 같은 노드에서 되풀이되면 메일은 한 시간에 한 번만 보냅니다.")
 	case account.MailUndelivered:
 		subject = "메일을 보내지 못했습니다" + ref
 		add("%s의 %s 메일을 %d번 시도했지만 보내지 못했습니다.", m.Request, mailNames[m.Failed], Tries)

@@ -11,7 +11,7 @@
 // it: this program cannot name an approver.
 //
 // Built so far: the login, the approvals of accounts and changes to
-// them, and the users and roles. The other menus of the mockup are
+// them, the users and roles, and the firewalls. The other menus of the mockup are
 // shown where they will be and cannot be pressed.
 package console
 
@@ -56,6 +56,7 @@ type Keys interface {
 	AskChange(ctx context.Context, p keyclient.Person, otp string, in keyclient.Change) (keyclient.ChangeReceipt, error)
 	ApproveChange(ctx context.Context, p keyclient.Person, id, otp string) (keyclient.ChangeRequest, error)
 	RejectChange(ctx context.Context, p keyclient.Person, id, otp, reason string) (keyclient.ChangeRequest, error)
+	Firewalls(ctx context.Context, p keyclient.Person) ([]keyclient.Firewall, error)
 	Lock(ctx context.Context, p keyclient.Person, email, reason string) error
 	Unlock(ctx context.Context, p keyclient.Person, email, otp string) error
 }
@@ -130,7 +131,7 @@ func New(cfg Config) (*Console, error) {
 			return nil, err
 		}
 	}
-	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame"} {
+	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame", "firewall": "frame"} {
 		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -150,6 +151,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /requests/{id}/{act}", c.in.Page(c.decideForm))
 	mux.HandleFunc("POST /requests/{id}/{act}", c.in.Page(c.decidePost))
 	mux.HandleFunc("GET /users", c.in.Page(c.users))
+	mux.HandleFunc("GET /firewall", c.in.Page(c.firewall))
 	mux.HandleFunc("GET /users/{act}", c.in.Page(c.actForm))
 	mux.HandleFunc("POST /users/{act}", c.in.Page(c.actPost))
 	mux.HandleFunc("GET /static/", c.web.Static)
@@ -226,7 +228,7 @@ type navItem struct {
 var areas = []navItem{{Label: "접속 통제", Href: "/requests"}, {Label: "키 관리"}, {Label: "시스템"}}
 
 var menu = []navItem{{Label: "모니터링"}, {Label: "접속 승인"}, {Label: "세션 기록"}, {Label: "접근 정책"}, {Label: "금고"},
-	{Label: "보안 점검"}, {Label: "로그 점검"}, {Label: "사용자 · 역할", Href: "/users"}, {Label: "계정 · 권한 결재", Href: "/requests"}, {Label: "방화벽"}}
+	{Label: "보안 점검"}, {Label: "로그 점검"}, {Label: "사용자 · 역할", Href: "/users"}, {Label: "계정 · 권한 결재", Href: "/requests"}, {Label: "방화벽", Href: "/firewall"}}
 
 type frame struct {
 	view

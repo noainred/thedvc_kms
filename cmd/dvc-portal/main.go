@@ -20,26 +20,19 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
-	"time"
 
-	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/portal"
-	"github.com/noainred/thedvc_kms/internal/web"
+	"github.com/noainred/thedvc_kms/internal/service"
 )
 
 var version = "dev"
@@ -52,71 +45,47 @@ type Config struct {
 	// Listen is where browsers reach the portal, as [host]:port.
 	Listen string `json:"listen"`
 	// TLS is the certificate browsers see.
-	TLS struct {
-		Cert string `json:"cert"`
-		Key  string `json:"key"`
-	} `json:"tls"`
+	TLS service.TLS `json:"tls"`
 	// KeyAPI is the key node and this node's certificate for it.
-	KeyAPI struct {
-		Address string `json:"address"`
-		CA      string `json:"ca"`
-		Cert    string `json:"cert"`
-		Key     string `json:"key"`
-	} `json:"key_api"`
+	KeyAPI service.KeyAPI `json:"key_api"`
 	// LoginURL is the login screen the pages link to.
 	LoginURL string `json:"login_url"`
 	// Contact is who the pages tell people to ask.
 	Contact string `json:"contact"`
 	// MailDomain is the company mail domain shown as the example.
 	MailDomain string `json:"mail_domain"`
+	// StatusSocket is where the installer asks which version is running.
+	// Left out, there is no such socket.
+	StatusSocket string `json:"status_socket,omitempty"`
 
 	port string
 }
 
 func loadConfig(path string) (*Config, error) {
-	raw, err := os.ReadFile(path)
+	var cfg Config
+	err := service.Read(path, &cfg)
 	if err != nil {
 		return nil, err
 	}
-	var cfg Config
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if cfg.port, err = service.Port("listen", cfg.Listen); err != nil {
+		return nil, err
 	}
-	if dec.More() {
-		return nil, fmt.Errorf("%s: more than one value", path)
-	}
-	_, port, err := net.SplitHostPort(cfg.Listen)
-	if err != nil || port == "" || port == "0" {
-		return nil, fmt.Errorf("configuration: listen must be [host]:port, not %q", cfg.Listen)
-	}
-	cfg.port = port
-	for name, v := range map[string]string{
+	if err := service.Required(map[string]string{
 		"tls.cert": cfg.TLS.Cert, "tls.key": cfg.TLS.Key,
 		"key_api.address": cfg.KeyAPI.Address, "key_api.ca": cfg.KeyAPI.CA, "key_api.cert": cfg.KeyAPI.Cert, "key_api.key": cfg.KeyAPI.Key,
 		"login_url": cfg.LoginURL, "contact": cfg.Contact, "mail_domain": cfg.MailDomain,
-	} {
-		if strings.TrimSpace(v) == "" {
-			return nil, fmt.Errorf("configuration: %s is required", name)
-		}
+	}); err != nil {
+		return nil, err
 	}
-	// A private key others on the server can read is not private.
-	for name, file := range map[string]string{"tls.key": cfg.TLS.Key, "key_api.key": cfg.KeyAPI.Key} {
-		st, err := os.Stat(file)
-		if err != nil {
-			return nil, fmt.Errorf("configuration: %s: %w", name, err)
-		}
-		if st.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("configuration: %s (%s) can be read by others (mode %04o); make it 0600 or 0400", name, file, st.Mode().Perm())
-		}
+	if err := service.Local("status_socket", cfg.StatusSocket); err != nil {
+		return nil, err
 	}
-	return &cfg, nil
+	return &cfg, service.Private(map[string]string{"tls.key": cfg.TLS.Key, "key_api.key": cfg.KeyAPI.Key})
 }
 
 // build makes the portal and the TLS settings from the configuration.
 func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, error) {
-	keys, err := keyclient.New(keyclient.Config{Address: cfg.KeyAPI.Address, CAFile: cfg.KeyAPI.CA, CertFile: cfg.KeyAPI.Cert, KeyFile: cfg.KeyAPI.Key})
+	keys, err := cfg.KeyAPI.Client()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -134,50 +103,17 @@ func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, e
 // serve runs the portal until ctx is done. If ready is not nil it gets
 // the address the portal listens on once it does.
 func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
-	locked, noCore := web.Harden()
-	if !locked {
-		log.Print("warning: memory is not locked; a password in a request could reach swap. Give the service CAP_IPC_LOCK or raise its memlock limit")
-	}
-	if !noCore {
-		log.Print("warning: core dumps are not disabled for this process")
-	}
 	handler, tlsCfg, err := build(cfg, log.Printf)
 	if err != nil {
 		return err
 	}
-	ln, err := tls.Listen("tcp", cfg.Listen, tlsCfg)
-	if err != nil {
-		return err
-	}
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    16 << 10,
-		// Handshake noise from scanners is not worth a line each; what
-		// the portal serves, it logs itself.
-		ErrorLog: log.New(io.Discard, "", 0),
-	}
-	log.Printf("portal %s: %s (TLS 1.3); key API %s; login screen %s", version, ln.Addr(), cfg.KeyAPI.Address, cfg.LoginURL)
-	if ready != nil {
-		ready <- ln.Addr().String()
-	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-	}
-	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(stop); err != nil {
-		srv.Close()
-	}
-	log.Print("portal: stopped")
-	return nil
+	log.Printf("portal: key API %s; login screen %s", cfg.KeyAPI.Address, cfg.LoginURL)
+	return service.Pages{Name: "portal", Version: version, Listen: cfg.Listen, Handler: handler, TLS: tlsCfg, Status: cfg.StatusSocket,
+		Ready: func(addr string) {
+			if ready != nil {
+				ready <- addr
+			}
+		}}.Serve(ctx)
 }
 
 func usage() {

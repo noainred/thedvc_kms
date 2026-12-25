@@ -80,6 +80,9 @@ func (stub) ApproveChange(context.Context, keyclient.Person, string, string) (ke
 func (stub) RejectChange(context.Context, keyclient.Person, string, string, string) (keyclient.ChangeRequest, error) {
 	return keyclient.ChangeRequest{}, errRefused
 }
+func (stub) Firewalls(context.Context, keyclient.Person) ([]keyclient.Firewall, error) {
+	return []keyclient.Firewall{{Name: "gate-kr-01-fw", Console: []string{"10.20.1.11"}}}, nil
+}
 func (stub) Lock(context.Context, keyclient.Person, string, string) error   { return errRefused }
 func (stub) Unlock(context.Context, keyclient.Person, string, string) error { return errRefused }
 
@@ -123,6 +126,7 @@ func FuzzRequest(f *testing.F) {
 	f.Add("POST", "/users/approver", "account=choi.new@corp.example&reason=x&otp=123456", cookieSession, stubSession)
 	f.Add("POST", "/users/lock", "account=han.dr@corp.example&reason=x", cookieSession, stubSession)
 	f.Add("GET", "/users/unlock?account=oh.san@corp.example", "", cookieSession, stubSession)
+	f.Add("GET", "/firewall", "", cookieSession, stubSession)
 	f.Add("POST", "/users/resend", "account=%0d%0aSet-Cookie:x", cookieSession, stubSession)
 	f.Add("POST", "/logout", "", cookieSession, stubSession)
 	f.Add("GET", "/static/../templates/frame.html", "", "", "")

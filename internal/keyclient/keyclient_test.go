@@ -17,6 +17,7 @@ func start(t *testing.T) *kmstest.Node {
 	return kmstest.Start(t,
 		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}},
 		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"},
+		api.Client{Name: "gate-kr-02-fw", Allow: []string{api.PermAccountsIPs}},
 		api.Client{Name: "gate-kr-02", Door: "console",
 			Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsSelf, api.PermAccountsDecide, api.PermAccountsManage}})
 }

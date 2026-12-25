@@ -229,11 +229,11 @@ func (r *rig) state(email string) string {
 
 func (r *rig) allowed(ip string) bool {
 	r.t.Helper()
-	ips, err := r.d.AllowedIPs()
+	l, err := r.d.Doors()
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	for _, x := range ips {
+	for _, x := range append(append([]string{}, l.Console...), l.Devices...) {
 		if x == ip {
 			return true
 		}

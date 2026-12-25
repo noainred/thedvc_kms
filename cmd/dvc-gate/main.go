@@ -9,10 +9,15 @@
 // the key API, under this node's own certificate, and the key node
 // answers.
 //
+// A second service, "dvc-gate firewall", runs apart from the pages under
+// an account of its own. It keeps the console's port shut to every
+// address the key node does not name.
+//
 // Usage:
 //
-//	dvc-gate server [-config FILE]
-//	dvc-gate check  [-config FILE]
+//	dvc-gate server   [-config FILE]
+//	dvc-gate firewall [-config FILE]
+//	dvc-gate check    [-config FILE]
 //	dvc-gate version
 //
 // Build with the release version stamped in:
@@ -21,26 +26,22 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
+	"path/filepath"
+	"strconv"
 	"syscall"
-	"time"
 
 	"github.com/noainred/thedvc_kms/internal/console"
-	"github.com/noainred/thedvc_kms/internal/keyclient"
-	"github.com/noainred/thedvc_kms/internal/web"
+	"github.com/noainred/thedvc_kms/internal/firewall"
+	"github.com/noainred/thedvc_kms/internal/service"
 )
 
 var version = "dev"
@@ -48,78 +49,78 @@ var version = "dev"
 const defaultConfigPath = "/etc/dvc-gate-kms/dvc-gate.json"
 
 // Config is the gate node's configuration file. It holds no secret: the
-// private keys are in files of their own, which it names.
+// private keys are in files of their own, which it names. Both services
+// of a gate node read it, so that the firewall keeps the very port the
+// console is served on.
 type Config struct {
 	// Console is the management console.
 	Console struct {
 		// Listen is where browsers reach it, as [host]:port.
 		Listen string `json:"listen"`
 		// TLS is the certificate browsers see.
-		TLS struct {
-			Cert string `json:"cert"`
-			Key  string `json:"key"`
-		} `json:"tls"`
+		TLS service.TLS `json:"tls"`
 	} `json:"console"`
 	// KeyAPI is the key node and this node's certificate for it.
-	KeyAPI struct {
-		Address string `json:"address"`
-		CA      string `json:"ca"`
-		Cert    string `json:"cert"`
-		Key     string `json:"key"`
-	} `json:"key_api"`
+	KeyAPI service.KeyAPI `json:"key_api"`
+	// Firewall keeps the console's port shut to addresses the key node
+	// does not name. It has a certificate of its own for the key API, one
+	// that opens nothing but the list of addresses.
+	Firewall struct {
+		Cert string `json:"cert"`
+		Key  string `json:"key"`
+		// NFT is the nft program. Default /usr/sbin/nft.
+		NFT string `json:"nft,omitempty"`
+	} `json:"firewall"`
 	// PortalURL is the portal, which the login page links to for
 	// applying and activating, as https://host:port.
 	PortalURL string `json:"portal_url"`
 	// MailDomain is the company mail domain shown as the example.
 	MailDomain string `json:"mail_domain"`
+	// StatusSocket is where the installer asks which version is running.
+	// Left out, there is no such socket.
+	StatusSocket string `json:"status_socket,omitempty"`
 
 	port string
 }
 
+// loadConfig reads the file and checks what both services need of it.
+// Each service then checks its own private keys: it cannot, and need
+// not, read those of the other.
 func loadConfig(path string) (*Config, error) {
-	raw, err := os.ReadFile(path)
+	var cfg Config
+	err := service.Read(path, &cfg)
 	if err != nil {
 		return nil, err
 	}
-	var cfg Config
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if cfg.port, err = service.Port("console.listen", cfg.Console.Listen); err != nil {
+		return nil, err
 	}
-	if dec.More() {
-		return nil, fmt.Errorf("%s: more than one value", path)
-	}
-	_, port, err := net.SplitHostPort(cfg.Console.Listen)
-	if err != nil || port == "" || port == "0" {
-		return nil, fmt.Errorf("configuration: console.listen must be [host]:port, not %q", cfg.Console.Listen)
-	}
-	cfg.port = port
-	for name, v := range map[string]string{
+	if err := service.Required(map[string]string{
 		"console.tls.cert": cfg.Console.TLS.Cert, "console.tls.key": cfg.Console.TLS.Key,
 		"key_api.address": cfg.KeyAPI.Address, "key_api.ca": cfg.KeyAPI.CA, "key_api.cert": cfg.KeyAPI.Cert, "key_api.key": cfg.KeyAPI.Key,
+		"firewall.cert": cfg.Firewall.Cert, "firewall.key": cfg.Firewall.Key,
 		"portal_url": cfg.PortalURL, "mail_domain": cfg.MailDomain,
-	} {
-		if strings.TrimSpace(v) == "" {
-			return nil, fmt.Errorf("configuration: %s is required", name)
-		}
+	}); err != nil {
+		return nil, err
 	}
-	// A private key others on the server can read is not private.
-	for name, file := range map[string]string{"console.tls.key": cfg.Console.TLS.Key, "key_api.key": cfg.KeyAPI.Key} {
-		st, err := os.Stat(file)
-		if err != nil {
-			return nil, fmt.Errorf("configuration: %s: %w", name, err)
-		}
-		if st.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("configuration: %s (%s) can be read by others (mode %04o); make it 0600 or 0400", name, file, st.Mode().Perm())
-		}
+	if cfg.Firewall.Key == cfg.KeyAPI.Key || cfg.Firewall.Cert == cfg.KeyAPI.Cert {
+		return nil, errors.New("configuration: the firewall needs a certificate and a key of its own, not those of key_api")
 	}
-	return &cfg, nil
+	if cfg.Firewall.NFT == "" {
+		cfg.Firewall.NFT = "/usr/sbin/nft"
+	}
+	if !filepath.IsAbs(cfg.Firewall.NFT) {
+		return nil, errors.New("configuration: firewall.nft must be an absolute path")
+	}
+	return &cfg, service.Local("status_socket", cfg.StatusSocket)
 }
 
 // build makes the console and the TLS settings from the configuration.
 func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, error) {
-	keys, err := keyclient.New(keyclient.Config{Address: cfg.KeyAPI.Address, CAFile: cfg.KeyAPI.CA, CertFile: cfg.KeyAPI.Cert, KeyFile: cfg.KeyAPI.Key})
+	if err := service.Private(map[string]string{"console.tls.key": cfg.Console.TLS.Key, "key_api.key": cfg.KeyAPI.Key}); err != nil {
+		return nil, nil, err
+	}
+	keys, err := cfg.KeyAPI.Client()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -137,58 +138,51 @@ func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, e
 // serve runs the console until ctx is done. If ready is not nil it gets
 // the address the console listens on once it does.
 func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
-	locked, noCore := web.Harden()
-	if !locked {
-		log.Print("warning: memory is not locked; a password in a request could reach swap. Give the service CAP_IPC_LOCK or raise its memlock limit")
-	}
-	if !noCore {
-		log.Print("warning: core dumps are not disabled for this process")
-	}
 	handler, tlsCfg, err := build(cfg, log.Printf)
 	if err != nil {
 		return err
 	}
-	ln, err := tls.Listen("tcp", cfg.Console.Listen, tlsCfg)
-	if err != nil {
-		return err
-	}
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    16 << 10,
-		// Handshake noise from scanners is not worth a line each; what
-		// the console serves, it logs itself.
-		ErrorLog: log.New(io.Discard, "", 0),
-	}
-	log.Printf("gate %s: management console %s (TLS 1.3); key API %s; portal %s", version, ln.Addr(), cfg.KeyAPI.Address, cfg.PortalURL)
+	log.Printf("gate: key API %s; portal %s", cfg.KeyAPI.Address, cfg.PortalURL)
 	log.Print("gate: device access is not part of this version; only the management console is served")
-	if ready != nil {
-		ready <- ln.Addr().String()
+	return service.Pages{Name: "gate: management console", Version: version, Listen: cfg.Console.Listen, Handler: handler, TLS: tlsCfg, Status: cfg.StatusSocket,
+		Ready: func(addr string) {
+			if ready != nil {
+				ready <- addr
+			}
+		}}.Serve(ctx)
+}
+
+// guard makes the service that keeps the firewall, from the configuration.
+func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, error) {
+	if err := service.Private(map[string]string{"firewall.key": cfg.Firewall.Key}); err != nil {
+		return nil, err
 	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
+	keys, err := service.KeyAPI{Address: cfg.KeyAPI.Address, CA: cfg.KeyAPI.CA, Cert: cfg.Firewall.Cert, Key: cfg.Firewall.Key}.Client()
+	if err != nil {
+		return nil, err
 	}
-	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(stop); err != nil {
-		srv.Close()
+	port, err := strconv.ParseUint(cfg.port, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("configuration: console.listen must name its port by number: %q", cfg.port)
 	}
-	log.Print("gate: stopped")
-	return nil
+	return &firewall.Agent{
+		Rules: &firewall.NFT{Path: cfg.Firewall.NFT, Ports: firewall.Ports{Console: uint16(port)}},
+		Keys:  keys,
+		Ready: func() {
+			logf("gate %s: firewall: port %d is shut to every address the key node does not name", version, port)
+			service.Notify("READY=1")
+		},
+		Alive: func() { service.Notify("WATCHDOG=1") },
+		Logf:  logf,
+	}, nil
 }
 
 func usage() {
 	fmt.Fprint(os.Stderr, `dvc-gate is the gate node of the DVC Gate KMS. It serves the management console.
 
-  dvc-gate server [-config FILE]   serve the management console
-  dvc-gate check  [-config FILE]   read the configuration and the certificates, and stop
+  dvc-gate server   [-config FILE]   serve the management console
+  dvc-gate firewall [-config FILE]   keep the console's port shut to other PCs than those allowed (needs CAP_NET_ADMIN)
+  dvc-gate check    [-config FILE]   read the configuration and the certificates, and stop
   dvc-gate version
 
 The default configuration file is `+defaultConfigPath+`.
@@ -209,7 +203,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 		return
-	case "server", "check":
+	case "server", "firewall", "check":
 		if err = fs.Parse(args); err != nil {
 			break
 		}
@@ -223,13 +217,23 @@ func main() {
 		}
 		if cmd == "check" {
 			if _, _, err = build(cfg, log.Printf); err == nil {
+				_, err = guard(cfg, log.Printf)
+			}
+			if err == nil {
 				fmt.Println("The configuration and the certificates can be read. The key node was not asked.")
 			}
 			break
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		err = serve(ctx, cfg, nil)
+		if cmd == "server" {
+			err = serve(ctx, cfg, nil)
+			break
+		}
+		var g *firewall.Agent
+		if g, err = guard(cfg, log.Printf); err == nil {
+			err = g.Run(ctx)
+		}
 	default:
 		usage()
 		os.Exit(2)

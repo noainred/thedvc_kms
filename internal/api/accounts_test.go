@@ -75,7 +75,8 @@ func TestAccountRoutes(t *testing.T) {
 	clients := []Client{
 		{Name: "portal-kr-01", Allow: []string{PermAccountsApply, PermAccountsLogin, PermAccountsSelf}, Door: account.DoorPortal},
 		{Name: "gate-kr-01", Allow: []string{PermStatus, PermAccountsLogin, PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage}, Door: account.DoorConsole},
-		{Name: "monitor", Allow: []string{PermStatus, PermAccountsIPs}},
+		{Name: "monitor", Allow: []string{PermStatus}},
+		{Name: "gate-fw", Allow: []string{PermAccountsIPs}},
 	}
 	f := newFixture(t, clients)
 	ca := newPKI(t, "node-ca")
@@ -89,6 +90,7 @@ func TestAccountRoutes(t *testing.T) {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.pool, Certificates: []tls.Certificate{ca.issue(name, false)}}}}
 	}
 	portal, gate, monitor, local := client("portal-kr-01"), client("gate-kr-01"), client("monitor"), f.local.Client()
+	firewall := client("gate-fw")
 
 	// Without a directory the routes say so.
 	if code := call(t, gate, "POST", u+"/v1/accounts/list", m{}, nil); code != 503 {
@@ -434,11 +436,41 @@ func TestAccountRoutes(t *testing.T) {
 	}
 
 	// Locking, and what the firewalls are told.
-	var ips struct {
-		IPs []string `json:"ips"`
+	type doors struct {
+		Console  []string `json:"console"`
+		Devices  []string `json:"devices"`
+		Revision string   `json:"revision"`
 	}
-	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
-		t.Fatalf("allowed IPs: %d %v", code, ips.IPs)
+	var ips doors
+	sync := func(applied string) int {
+		ips = doors{}
+		return call(t, firewall, "POST", u+"/v1/firewall/sync", m{"applied": applied}, &ips)
+	}
+	if code := sync(""); code != 200 || len(ips.Console) != 4 || len(ips.Devices) != 1 || len(ips.Revision) != 64 {
+		t.Fatalf("allowed IPs: %d %+v", code, ips)
+	}
+	// The console sees which node has the list of now in force.
+	var nodes struct {
+		Nodes []firewallOut `json:"nodes"`
+	}
+	view := func() firewallOut {
+		t.Helper()
+		if code := call(t, gate, "POST", u+"/v1/accounts/firewall", who("park.sec@corp.example", nil), &nodes); code != 200 || len(nodes.Nodes) != 1 {
+			t.Fatalf("the firewalls: %d %+v", code, nodes)
+		}
+		return nodes.Nodes[0]
+	}
+	if n := view(); n.Name != "gate-fw" || n.Current || n.Seen == nil || len(n.Console) != 0 {
+		t.Fatalf("a node that has nothing in force yet: %+v", n)
+	}
+	if code := sync(ips.Revision); code != 200 {
+		t.Fatalf("reporting what is in force: %d", code)
+	}
+	if n := view(); !n.Current || len(n.Console) != 4 || len(n.Devices) != 1 || n.Applied == nil {
+		t.Fatalf("a node that has the list in force: %+v", n)
+	}
+	if code := sync("zz"); code != 400 {
+		t.Fatalf("a revision that is none: %d", code)
 	}
 	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("kim.storage@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 403 {
 		t.Fatalf("a lock by someone who is not a security administrator: %d", code)
@@ -446,8 +478,9 @@ func TestAccountRoutes(t *testing.T) {
 	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("park.sec@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 200 {
 		t.Fatalf("lock: %d", code)
 	}
-	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 3 {
-		t.Fatalf("allowed IPs after the lock: %d %v", code, ips.IPs)
+	had := ips.Revision
+	if code := sync(had); code != 200 || len(ips.Console) != 3 || ips.Revision == had {
+		t.Fatalf("allowed IPs after the lock: %d %+v", code, ips)
 	}
 	// Unlocking is an approver's decision, with the approver's OTP.
 	unlock := func(c *http.Client, approver, code string) int {
@@ -465,8 +498,8 @@ func TestAccountRoutes(t *testing.T) {
 	if code := unlock(gate, "kim.storage@corp.example", otp("kim.storage@corp.example")); code != 409 {
 		t.Fatalf("unlocking what is not locked: %d", code)
 	}
-	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
-		t.Fatalf("allowed IPs after the unlock: %d %v", code, ips.IPs)
+	if code := sync(had); code != 200 || len(ips.Console) != 4 {
+		t.Fatalf("allowed IPs after the unlock: %d %+v", code, ips)
 	}
 	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("park.sec@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 200 {
 		t.Fatalf("lock again: %d", code)
@@ -474,7 +507,7 @@ func TestAccountRoutes(t *testing.T) {
 	var list struct {
 		Accounts []accountOut `json:"accounts"`
 	}
-	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, nil); code != 403 {
+	if code := call(t, gate, "POST", u+"/v1/firewall/sync", m{"applied": ""}, nil); code != 403 {
 		t.Fatalf("the allowed IPs for a node without that right: %d", code)
 	}
 	if code := call(t, gate, "POST", u+"/v1/accounts/list", who("park.sec@corp.example", nil), &list); code != 200 || len(list.Accounts) != 4 {
@@ -561,8 +594,8 @@ func TestAccountRoutes(t *testing.T) {
 	if code := call(t, gate, "POST", u+"/v1/accounts/changes/C-0001/reject", who("park.sec@corp.example", m{"otp": otp("park.sec@corp.example"), "reason": "x"}), nil); code != 409 {
 		t.Fatalf("rejecting what was approved: %d", code)
 	}
-	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || !strings.Contains(strings.Join(ips.IPs, " "), "10.20.2.44") {
-		t.Fatalf("allowed IPs after the change: %d %v", code, ips.IPs)
+	if code := sync(""); code != 200 || !strings.Contains(strings.Join(ips.Console, " "), "10.20.2.44") {
+		t.Fatalf("allowed IPs after the change: %d %v", code, ips)
 	}
 	// A role change is asked for at the console only.
 	role := m{"kind": "roles", "subject": han, "roles": []string{"user"}, "reason": "업무 변경"}

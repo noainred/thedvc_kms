@@ -31,6 +31,7 @@ const (
 	MailPassword      = "password-changed" // to the account, when it chose another password
 	MailRecoveryNew   = "recovery-new"     // to the account, when it had new recovery codes made
 	MailUndelivered   = "undelivered"      // to the operators: a mail could not be delivered
+	MailFirewall      = "firewall"         // to the security administrators: a node's firewall rules were changed by hand; Account names the node, Result what was found
 )
 
 // Mail is one mail to send. What it says is put into words by the mailer;

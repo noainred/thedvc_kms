@@ -147,6 +147,7 @@ type Account struct {
 	LockReason    string     `json:"lock_reason"`
 	LockedUntil   *time.Time `json:"locked_until"`
 	Shut          []Shut     `json:"shut"`
+	Opens         []string   `json:"opens"` // the closed doors it has business at: "console", "devices"
 	LastLogin     *time.Time `json:"last_login"`
 	RecoveryCodes int        `json:"recovery_codes"` // how many are left
 	MFA           bool       `json:"mfa"`            // whether an OTP is registered
@@ -159,6 +160,15 @@ func (c *Client) Accounts(ctx context.Context, p Person) ([]Account, error) {
 	}
 	err := c.post(ctx, "/v1/accounts/list", p, &out)
 	return out.Accounts, err
+}
+
+// Firewalls lists what is known of each node's firewall.
+func (c *Client) Firewalls(ctx context.Context, p Person) ([]Firewall, error) {
+	var out struct {
+		Nodes []Firewall `json:"nodes"`
+	}
+	err := c.post(ctx, "/v1/accounts/firewall", p, &out)
+	return out.Nodes, err
 }
 
 // Approvers lists who holds the approval right and can use it.

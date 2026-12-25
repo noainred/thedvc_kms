@@ -38,9 +38,11 @@ func goodConfig(t *testing.T, n *kmstest.Node) map[string]any {
 	t.Helper()
 	webCert, webKey := n.ServerCert("gate.corp.example")
 	nodeCert, nodeKey := n.ClientCert("gate-kr-01")
+	fwCert, fwKey := n.ClientCert("gate-kr-01-fw")
 	return map[string]any{
 		"console":     map[string]any{"listen": "127.0.0.1:0", "tls": map[string]string{"cert": webCert, "key": webKey}},
 		"key_api":     map[string]string{"address": n.Addr, "ca": n.CAFile, "cert": nodeCert, "key": nodeKey},
+		"firewall":    map[string]string{"cert": fwCert, "key": fwKey, "nft": "/usr/sbin/nft"},
 		"portal_url":  "https://portal.corp.example:8443",
 		"mail_domain": kmstest.Domain,
 	}
@@ -175,9 +177,15 @@ func TestConfigIsChecked(t *testing.T) {
 		"no key node":                     func(c map[string]any) { delete(c, "key_api") },
 		"no portal address":               func(c map[string]any) { delete(c, "portal_url") },
 		"no mail domain":                  func(c map[string]any) { c["mail_domain"] = " " },
-		"a TLS key others can read":       func(c map[string]any) { readable(tlsOf(c)["key"]) },
-		"a node key others can read":      func(c map[string]any) { readable(c["key_api"].(map[string]string)["key"]) },
-		"a key file that is not there":    func(c map[string]any) { tlsOf(c)["key"] = "/nonexistent/console.key" },
+		"no firewall":                     func(c map[string]any) { delete(c, "firewall") },
+		"a relative path to nft":          func(c map[string]any) { c["firewall"].(map[string]string)["nft"] = "nft" },
+		"one key for pages and firewall": func(c map[string]any) {
+			c["firewall"].(map[string]string)["key"] = c["key_api"].(map[string]string)["key"]
+		},
+		"one certificate for pages and firewall": func(c map[string]any) {
+			c["firewall"].(map[string]string)["cert"] = c["key_api"].(map[string]string)["cert"]
+		},
+		"a relative status socket": func(c map[string]any) { c["status_socket"] = "status.sock" },
 	} {
 		c := good()
 		change(c)
@@ -185,8 +193,41 @@ func TestConfigIsChecked(t *testing.T) {
 			t.Errorf("%s was accepted", what)
 		}
 	}
+	// Each service looks at its own private keys, and only at those.
+	fwKey := func(c map[string]any) string { return c["firewall"].(map[string]string)["key"] }
+	c := good()
+	readable(fwKey(c))
+	if cfg, err = loadConfig(writeConfig(t, c)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guard(cfg, t.Logf); err == nil {
+		t.Error("the firewall took a key others can read")
+	}
+	if _, _, err := build(cfg, t.Logf); err != nil {
+		t.Errorf("the console looked at the firewall's key: %v", err)
+	}
+	c = good()
+	readable(tlsOf(c)["key"])
+	if cfg, err = loadConfig(writeConfig(t, c)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guard(cfg, t.Logf); err != nil {
+		t.Errorf("the firewall looked at the console's key: %v", err)
+	}
+	// A port by name would leave the firewall guessing.
+	c = good()
+	listen(c, ":https")
+	if cfg, err = loadConfig(writeConfig(t, c)); err == nil {
+		_, err = guard(cfg, t.Logf)
+	}
+	if err == nil {
+		t.Error("the firewall took a port without a number")
+	}
 	// What the file cannot show is caught when the console is built.
 	for what, change := range map[string]func(map[string]any){
+		"a TLS key others can read":    func(c map[string]any) { readable(tlsOf(c)["key"]) },
+		"a node key others can read":   func(c map[string]any) { readable(c["key_api"].(map[string]string)["key"]) },
+		"a key file that is not there": func(c map[string]any) { tlsOf(c)["key"] = "/nonexistent/console.key" },
 		"a portal address without TLS": func(c map[string]any) { c["portal_url"] = "http://portal.corp.example:8443" },
 		"a portal address with a path": func(c map[string]any) { c["portal_url"] = "https://portal.corp.example:8443/signup" },
 		"a key API address without a port": func(c map[string]any) {
@@ -215,7 +256,7 @@ func TestConfigIsChecked(t *testing.T) {
 	}
 	g := good()
 	example["console"].(map[string]any)["tls"] = tlsOf(g)
-	example["key_api"] = g["key_api"]
+	example["key_api"], example["firewall"] = g["key_api"], g["firewall"]
 	if _, err := loadConfig(writeConfig(t, example)); err != nil {
 		t.Errorf("the example configuration: %v", err)
 	}

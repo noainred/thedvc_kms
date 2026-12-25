@@ -19,6 +19,10 @@
       "door": "console"
     },
     {
+      "name": "gate-kr-01-fw",
+      "allow": ["accounts.ips"]
+    },
+    {
       "name": "portal-kr-01",
       "allow": ["accounts.apply", "accounts.login", "accounts.self"],
       "door": "portal"

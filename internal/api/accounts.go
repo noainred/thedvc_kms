@@ -53,6 +53,26 @@ type accountOut struct {
 	LastLogin     *time.Time `json:"last_login,omitempty"`
 	LockedUntil   *time.Time `json:"locked_until,omitempty"`
 	Shut          []shutOut  `json:"shut,omitempty"`
+	Opens         []string   `json:"opens"` // the closed doors the account has business at
+}
+
+// firewallOut is what is known of one node's firewall.
+type firewallOut struct {
+	Name     string     `json:"name"`
+	Current  bool       `json:"current"`
+	Lost     bool       `json:"lost"`
+	Seen     *time.Time `json:"seen,omitempty"`
+	Applied  *time.Time `json:"applied,omitempty"`
+	Restored *time.Time `json:"restored,omitempty"`
+	Console  []string   `json:"console"`
+	Devices  []string   `json:"devices"`
+}
+
+func orNone(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
 }
 
 type approvalOut struct {
@@ -98,7 +118,7 @@ func when(t time.Time) *time.Time {
 
 func acctOut(a account.AccountInfo) accountOut {
 	out := accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver, State: a.State,
-		LockReason: a.LockReason, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil)}
+		LockReason: a.LockReason, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil), Opens: a.Opens}
 	for _, s := range a.Shut {
 		out.Shut = append(out.Shut, shutOut{s.From, s.Until})
 	}
@@ -575,13 +595,40 @@ func (s *Server) accountRoutes(add route) {
 		}
 		return out, nil
 	})
+	list("POST /v1/accounts/firewall", "firewall", func(d *account.Directory) (any, error) {
+		nodes, err := d.FirewallNodes(s.firewalls)
+		if err != nil {
+			return nil, err
+		}
+		out := struct {
+			Nodes []firewallOut `json:"nodes"`
+		}{[]firewallOut{}}
+		for _, n := range nodes {
+			out.Nodes = append(out.Nodes, firewallOut{Name: n.Name, Current: n.Current, Lost: n.Lost, Seen: when(n.Seen), Applied: when(n.Applied),
+				Restored: when(n.Restored), Console: orNone(n.Has.Console), Devices: orNone(n.Has.Devices)})
+		}
+		return out, nil
+	})
 	// What the firewalls let in: addresses and nothing about whose they
-	// are. A node asks for it on its own, with nobody logged in.
-	add("GET /v1/accounts/allowed-ips", PermAccountsIPs, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
-		ips, err := d.AllowedIPs()
+	// are. A node's firewall asks for it on its own, with nobody logged
+	// in, and says what it has in force.
+	add("POST /v1/firewall/sync", PermAccountsIPs, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			Applied  string `json:"applied"`
+			Restored string `json:"restored"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		l, err := d.FirewallSync(c.actor, in.Applied, in.Restored)
+		if err != nil {
+			return nil, err
+		}
 		return struct {
-			IPs []string `json:"ips"`
-		}{ips}, err
+			Console  []string `json:"console"`
+			Devices  []string `json:"devices"`
+			Revision string   `json:"revision"`
+		}{orNone(l.Console), orNone(l.Devices), l.Revision()}, nil
 	}))
 
 	// What a person sees and does about their own account.

@@ -12,6 +12,11 @@
     "cert": "/etc/dvc-gate-kms/tls/gate-node.pem",
     "key": "/etc/dvc-gate-kms/tls/gate-node.key"
   },
+  "firewall": {
+    "cert": "/etc/dvc-gate-kms/tls/gate-fw.pem",
+    "key": "/etc/dvc-gate-kms/tls/gate-fw.key"
+  },
   "portal_url": "https://portal.corp.example:8443",
-  "mail_domain": "corp.example"
+  "mail_domain": "corp.example",
+  "status_socket": "/run/dvc-gate/status.sock"
 }

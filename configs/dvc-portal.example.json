@@ -12,5 +12,6 @@
   },
   "login_url": "https://gate.corp.example:9443/",
   "contact": "보안팀(내선 1234)",
-  "mail_domain": "corp.example"
+  "mail_domain": "corp.example",
+  "status_socket": "/run/dvc-portal/status.sock"
 }

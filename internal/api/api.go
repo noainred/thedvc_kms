@@ -53,7 +53,7 @@ const (
 	PermAccountsSelf   = "accounts.self"   // pass on what a person asks about their own account, and requests to change an account
 	PermAccountsDecide = "accounts.decide" // pass on approvals and rejections, each with the approver's OTP
 	PermAccountsManage = "accounts.manage" // pass on account locks, new activation codes and mails sent again
-	PermAccountsIPs    = "accounts.ips"    // read the addresses the firewalls let in
+	PermAccountsIPs    = "accounts.ips"    // a node's firewall: be told the addresses to let in
 
 	// permLocal is held by the local admin socket only. It cannot be
 	// listed for a client.
@@ -131,6 +131,7 @@ type Server struct {
 	mailTested atomic.Bool
 	mailLogin  MailLogin
 	clients    map[string]*Client
+	firewalls  []string // the clients that are a node's firewall, in the order listed
 	hardening  Hardening
 	version    string
 	logf       func(format string, args ...any)
@@ -203,6 +204,16 @@ func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
 				return nil, fmt.Errorf("api: client %q has %s and not %s; those requests are made for somebody it logged in", c.Name, p, PermAccountsLogin)
 			}
 		}
+		// A node's firewall runs apart from its pages. What it is given
+		// here is the addresses and nothing about people.
+		if c.allows(PermAccountsIPs, "") {
+			for _, p := range c.Allow {
+				if p != PermAccountsIPs && p != PermStatus {
+					return nil, fmt.Errorf("api: client %q has %s and %s; a node's firewall has a certificate of its own, with nothing else", c.Name, PermAccountsIPs, p)
+				}
+			}
+			s.firewalls = append(s.firewalls, c.Name)
+		}
 		s.clients[c.Name] = &c
 	}
 	return s, nil
@@ -244,7 +255,7 @@ func (c caller) allows(perm, key string) bool {
 		// people, and it does not use the key of the account secrets
 		// either.
 		switch perm {
-		case PermAccountsApply, PermAccountsLogin, PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage:
+		case PermAccountsApply, PermAccountsLogin, PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage, PermAccountsIPs:
 			return false
 		case PermEncrypt, PermDecrypt:
 			return !kms.Internal(key)

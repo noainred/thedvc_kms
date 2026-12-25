@@ -183,6 +183,7 @@ type Directory struct {
 	now     func() time.Time
 	rand    io.Reader
 	kdf     kdf
+	nodes   map[string]*fwNode // the gate nodes' firewalls, as they were last heard from
 }
 
 // New opens the directory on the key node's store.
@@ -193,7 +194,7 @@ func New(cfg Config) (*Directory, error) {
 	d := &Directory{
 		store: cfg.Store, log: cfg.Audit, keys: cfg.Keys, mail: cfg.Mail,
 		domains: map[string]bool{}, nets: cfg.ManagementNets, issuer: cfg.Issuer,
-		now: cfg.Now, rand: cfg.Rand, kdf: argon,
+		now: cfg.Now, rand: cfg.Rand, kdf: argon, nodes: map[string]*fwNode{},
 	}
 	for _, dom := range cfg.Domains {
 		dom = strings.ToLower(strings.TrimSpace(dom))
@@ -321,7 +322,8 @@ type AccountInfo struct {
 	Created     time.Time
 	LastLogin   time.Time
 	LockedUntil time.Time
-	Shut        []Shut // addresses it takes no password from for a while
+	Shut        []Shut   // addresses it takes no password from for a while
+	Opens       []string // the closed doors it has business at: DoorDevices, DoorConsole
 }
 
 func (a *account) info() AccountInfo {
@@ -329,7 +331,7 @@ func (a *account) info() AccountInfo {
 		Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP,
 		Roles: append([]string{}, a.Roles...), Approver: a.Approver, State: a.State,
 		LockReason: a.LockReason, Recovery: a.RecoveryLeft, MFA: a.OTP != "", Created: a.Created,
-		LastLogin: a.LastLogin, LockedUntil: a.LockedUntil,
+		LastLogin: a.LastLogin, LockedUntil: a.LockedUntil, Opens: a.opens(),
 	}
 }
 
@@ -744,25 +746,5 @@ func (d *Directory) Accounts() ([]AccountInfo, error) {
 			return nil
 		})
 	})
-	return out, err
-}
-
-// AllowedIPs returns the addresses the firewalls are to let in: those of
-// the accounts that have been activated and are not locked.
-func (d *Directory) AllowedIPs() ([]string, error) {
-	seen := map[string]bool{}
-	err := d.store.View(func(tx *storage.Tx) error {
-		return each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
-			if a.usable() {
-				seen[a.IP] = true
-			}
-			return nil
-		})
-	})
-	out := make([]string, 0, len(seen))
-	for ip := range seen {
-		out = append(out, ip)
-	}
-	sort.Strings(out)
 	return out, err
 }
