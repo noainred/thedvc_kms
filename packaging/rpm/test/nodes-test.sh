@@ -103,7 +103,7 @@ cd /
 
 say "the first release"
 ok "key node" release kms "$V1" install
-mapfile -t shares < <(kmsd init | sed -n 's/^ *share [0-9]*: //p')
+mapfile -t shares < <(kmsd init -print-all | sed -n 's/^ *share [0-9]*: //p')
 for i in 0 1 2; do echo "${shares[$i]}" | kmsd unseal >/dev/null; done
 ok "the key node is unsealed" sh -c 'kmsd status | grep -Eq "^sealed +no"'
 ok "gate node" release gate "$V1" install

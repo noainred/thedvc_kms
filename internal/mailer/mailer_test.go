@@ -264,12 +264,15 @@ func TestTexts(t *testing.T) {
 		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest,
 		account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult, account.MailMFAReset,
 		account.MailOTPChanged, account.MailPassword, account.MailRecoveryNew, account.MailUndelivered, account.MailFirewall, account.MailEmergency, account.MailBackup,
-		account.MailShut, account.MailOpened, account.MailDecided}
+		account.MailShut, account.MailOpened, account.MailDecided, account.MailRekey}
 	for _, kind := range kinds {
 		m := base
 		m.Kind = kind
 		if kind == account.MailDecided {
 			m.Result = account.DecidedApprove
+		}
+		if kind == account.MailRekey {
+			m.Result = account.RekeyBegun
 		}
 		if withCode[kind] {
 			m.Code, m.TTL = "CODE-7", 24*time.Hour
@@ -514,5 +517,41 @@ func TestARefusalForGoodIsFinal(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// The mails about the root key say what has happened and what to do with
+// an old share, and to a holder which share is theirs.
+func TestTextsOfARekey(t *testing.T) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	base := account.Mail{Kind: account.MailRekey, To: "han.dr@corp.example", Reason: "이○○ 부서 이동", By: []string{"jung.ciso@corp.example", "park.sec@corp.example"}, At: at, Need: 3}
+	for _, c := range []struct {
+		result   string
+		share    int
+		want, no string
+	}{
+		{account.RekeyBegun, 0, "아무것도 바뀌지 않습니다", "없애 주세요"},
+		{account.RekeyDone, 0, "앞의 조각을 갖고 있다면 없애 주세요", "번 조각을 보관합니다"},
+		{account.RekeyDone, 2, "2번 조각을 보관합니다", ""},
+	} {
+		m := base
+		m.Result, m.Share = c.result, c.share
+		_, body, err := compose(m, "보안팀", time.UTC)
+		if err != nil || !strings.Contains(body, c.want) || c.no != "" && strings.Contains(body, c.no) || !strings.Contains(body, "사유: 이○○ 부서 이동") || !strings.Contains(body, "승인: jung.ciso, park.sec") {
+			t.Errorf("%s, share %d: %v\n%s", c.result, c.share, err, body)
+		}
+	}
+	m := base
+	m.Result = "half"
+	if _, _, err := compose(m, "보안팀", time.UTC); err == nil {
+		t.Error("a mail about nothing was worded")
+	}
+	shut := account.Mail{Kind: account.MailShut, To: "park.sec@corp.example", Account: "lee.san@corp.example", Name: "이○○", Reason: "퇴사", By: []string{"park.sec@corp.example"}, At: at, Share: 4}
+	if _, body, err := compose(shut, "보안팀", time.UTC); err != nil || !strings.Contains(body, "4번 키 조각") {
+		t.Errorf("the lock of a holder: %v\n%s", err, body)
+	}
+	shut.To = shut.Account
+	if _, body, err := compose(shut, "보안팀", time.UTC); err != nil || strings.Contains(body, "키 조각") {
+		t.Errorf("the lock of a holder, to the holder: %v\n%s", err, body)
 	}
 }

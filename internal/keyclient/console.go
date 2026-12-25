@@ -148,7 +148,8 @@ type Account struct {
 	LockReason    string     `json:"lock_reason"`
 	LockedUntil   *time.Time `json:"locked_until"`
 	Shut          []Shut     `json:"shut"`
-	Opens         []string   `json:"opens"` // the closed doors it has business at: "console", "devices"
+	Opens         []string   `json:"opens"`     // the closed doors it has business at: "console", "devices"
+	KeyShare      int        `json:"key_share"` // number of the key share its owner keeps, 0 for none, -1 if that is not recorded
 	LastLogin     *time.Time `json:"last_login"`
 	RecoveryCodes int        `json:"recovery_codes"` // how many are left
 	MFA           bool       `json:"mfa"`            // whether an OTP is registered

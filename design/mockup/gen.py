@@ -1157,6 +1157,41 @@ and auditors were mailed.'''.split(chr(10)))}
 {nt('조각은 화면에 보이지 않고 이 변경 한 건에만 쓰입니다. 결재자 · 보안 관리자 · 감사자와 본인에게 메일이 가고, 쓰인 조각의 번호와 틀린 시도가 감사 로그에 남습니다.')}""",895,zone='키 노드 서버 · 로컬 터미널',second=f"""{hd('할 수 있는 일은 네 가지','이미 있는 계정을 고치기만 합니다. 계정을 만들거나 역할을 주지 못합니다.')}
 {drows([(mono('ip'),'접속 IP 변경'),(mono('unlock'),'계정 잠금 해제'),(mono('reset'),'비밀번호 · OTP · 복구 코드를 없애고 새 활성화 코드 발송'),(mono('approver'),'결재 권한 부여')])}
 {nt('시안에는 "2명 입회"라고 적었습니다. 두 사람이 지켜보고 있는지는 프로그램이 확인할 수 없어, 확인할 수 있는 키 조각으로 바꿨습니다. 조각 3개와 이 서버가 있으면 저장된 것을 이미 모두 열 수 있으므로 새 권한이 생기지는 않습니다.')}""",note='설명: 시안에 [비상 절차 미정]으로 남아 있던 부분입니다. 화면이 아니라 서버의 명령이고, 네트워크로는 할 수 없습니다.')
+bare('Rekey','루트 키 교체 · 서버에서 쓰는 명령',f"""{hd('루트 키를 바꾸고 조각을 새로 나누기','조각을 가진 사람이 떠나거나 조각을 잃었을 때, 현재 조각을 가진 3명과 결재자 2명, 새 조각을 받을 사람들이 키 노드 서버에 모여 합니다.')}
+{term('''# kmsd rekey jung.ciso@… park.sec@… kim.storage@… oh.san@… safe
+Why is the root key changed? 이○○ 부서 이동
+
+The new root key opens with any 3 of 5 new key shares, kept by:
+  1. jung.ciso@corp.example (정○○)
+  2. park.sec@corp.example (박○○)
+  3. kim.storage@corp.example (김○○)
+  4. oh.san@corp.example (오○○)
+  5. safe
+Current key share, 1 of 3:
+Current key share, 2 of 3:
+Current key share, 3 of 3:
+Mail address of approver 1: jung.ciso@corp.example
+OTP of jung.ciso@corp.example:
+Mail address of approver 2: park.sec@corp.example
+OTP of park.sec@corp.example:
+
+Approved. The new shares are handed out now.'''.split(chr(10)))}
+{nt('마지막 조각까지 확인되어야 한 번에 바뀝니다. 그 전에 끊기거나 한 시간이 지나면 아무것도 바뀌지 않습니다. 시작할 때와 끝났을 때 결재자 · 보안 관리자 · 감사자에게 메일이 가고, 끝난 뒤에는 보관자에게도 갑니다.')}""",1030,zone='키 노드 서버 · 로컬 터미널',second=f"""{hd('조각은 한 사람씩 자기 것만','처음 설치할 때(kmsd init)도 같은 방식입니다.')}
+{term('''Share 2 of 5 is for park.sec@corp.example.
+Nobody else should see the screen now.
+Press Enter when they are ready:
+
+Key share 2 of 5
+
+  02ab 9c41 77e0 5d1f 8a36 …
+
+Write it down, or keep it where only you
+can get at it.
+Press Enter when you have it:
+
+Enter share 2 again (it is not shown):
+Share 2 is right.'''.split(chr(10)))}
+{nt('시안의 "조각 재분배 요청"과 "루트 키 교체 요청"을 하나로 합쳤습니다. 같은 루트 키를 다시 나누면 앞의 조각 3개로도 여전히 열리기 때문입니다. 바뀌기 전에 만든 백업은 앞의 조각으로 열리므로 앞의 조각은 없애야 합니다.')}""",note='설명: 시안의 봉인 해제 화면에 있던 단추 두 개를 서버의 명령으로 만들었습니다. 새 조각이 네트워크와 게이트 노드를 거치지 않게 하려는 것입니다.')
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1166,7 +1201,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
- ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency'])]
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

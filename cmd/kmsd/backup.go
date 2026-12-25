@@ -124,7 +124,7 @@ func restore(args []string, in *lines, w io.Writer) error {
 				if err != nil {
 					return nil, err
 				}
-				raw, err := hex.DecodeString(strings.TrimSpace(s))
+				raw, err := hex.DecodeString(strings.Join(strings.Fields(s), ""))
 				if err != nil || len(raw) == 0 {
 					return nil, errors.New("that is not a key share; nothing was done")
 				}

@@ -27,6 +27,7 @@ import (
 	"io"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -148,6 +149,9 @@ type Keys interface {
 	// Quorum fails unless the shares are enough of the key node's key
 	// shares. What for is part of the record.
 	Quorum(a kms.Actor, purpose string, shares [][]byte) error
+	RootKey() (kms.RootKey, error)
+	BeginRekey(a kms.Actor, r kms.Rekey) (kms.Handover, error)
+	FinishHandover(a kms.Actor, id string) error
 	Status() kms.Status
 }
 
@@ -336,7 +340,12 @@ type AccountInfo struct {
 	LockedUntil time.Time
 	Shut        []Shut   // addresses it takes no password from for a while
 	Opens       []string // the closed doors it has business at: DoorDevices, DoorConsole
+	Share       int      // number of the key share its owner keeps, 0 for none, ShareUnknown
 }
+
+// ShareUnknown is the Share of every account while nobody has said who
+// keeps the key shares.
+const ShareUnknown = -1
 
 func (a *account) info() AccountInfo {
 	return AccountInfo{
@@ -762,7 +771,11 @@ func (d *Directory) Approvers() ([]Contact, error) {
 // Accounts lists every account, by mail address.
 func (d *Directory) Accounts() ([]AccountInfo, error) {
 	var out []AccountInfo
-	err := d.store.View(func(tx *storage.Tx) error {
+	root, err := d.keys.RootKey()
+	if err != nil {
+		return nil, err
+	}
+	err = d.store.View(func(tx *storage.Tx) error {
 		shut, err := shuts(tx, d.now().UTC())
 		if err != nil {
 			return err
@@ -770,6 +783,10 @@ func (d *Directory) Accounts() ([]AccountInfo, error) {
 		return each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
 			info := a.info()
 			info.Shut = shut[a.Email]
+			info.Share = ShareUnknown
+			if len(root.Holders) > 0 {
+				info.Share = 1 + slices.Index(root.Holders, a.Email)
+			}
 			out = append(out, info)
 			return nil
 		})

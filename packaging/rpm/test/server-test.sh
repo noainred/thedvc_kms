@@ -40,7 +40,7 @@ grep -E "core file|locked memory" /proc/$pid/limits
 say "the service account cannot change the program or read the installer's log"
 runuser -u dvc-kms -- sh -c 'touch /opt/dvc-kms/current/bin/kmsd.new 2>&1; echo x >> /opt/dvc-kms/current/bin/kmsd; ls /var/log/dvc-upgrade' 2>&1 | sed 's/^/  /'
 say "init and unseal"
-out=$(kmsd init); mapfile -t shares < <(echo "$out" | sed -n 's/^ *share [0-9]*: //p'); echo "shares made: ${#shares[@]}"
+out=$(kmsd init -print-all); mapfile -t shares < <(echo "$out" | sed -n 's/^ *share [0-9]*: //p'); echo "shares made: ${#shares[@]}"
 for i in 0 1 2; do echo "${shares[$i]}" | kmsd unseal >/dev/null; done
 kmsd status | grep -E "initialized|sealed"
 stat -c "%a %U:%G %n" /var/lib/dvc-kms/* /var/log/dvc-kms/* /run/dvc-kms/admin.sock

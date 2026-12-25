@@ -64,7 +64,8 @@ var steps = map[string]string{
 	"account.login": "로그인", "account.login.password": "로그인",
 	"account.request.approve": "재인증 · 계정 신청 승인", "account.request.reject": "재인증 · 계정 신청 거부",
 	"account.change.request": "재인증 · 계정 변경 요청", "account.change.approve": "재인증 · 계정 변경 승인", "account.change.reject": "재인증 · 계정 변경 거부",
-	"account.unlock": "재인증 · 잠금 해제", "account.otp.start": "재인증 · OTP 재등록", "account.otp.change": "새 OTP 등록",
+	"sys.rekey.approve": "재인증 · 루트 키 교체 승인",
+	"account.unlock":    "재인증 · 잠금 해제", "account.otp.start": "재인증 · OTP 재등록", "account.otp.change": "새 OTP 등록",
 	"account.recovery.new": "재인증 · 복구 코드 재발급", "account.password.change": "비밀번호 변경",
 }
 

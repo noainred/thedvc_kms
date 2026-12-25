@@ -36,7 +36,6 @@ import (
 // Permissions a client entry can list.
 const (
 	PermStatus     = "sys.status"   // read the seal state
-	PermInit       = "sys.init"     // initialize and receive the key shares
 	PermUnseal     = "sys.unseal"   // enter key shares
 	PermSeal       = "sys.seal"     // seal the key node
 	PermKeysRead   = "keys.read"    // list keys and read public keys
@@ -62,7 +61,7 @@ const (
 )
 
 var knownPerms = map[string]bool{
-	PermStatus: true, PermInit: true, PermUnseal: true, PermSeal: true,
+	PermStatus: true, PermUnseal: true, PermSeal: true,
 	PermKeysRead: true, PermKeysManage: true, PermEncrypt: true, PermDecrypt: true, PermSign: true,
 	PermVaultRead: true, PermVaultWrite: true, PermVaultList: true,
 	PermAccountsApply: true, PermAccountsLogin: true, PermAccountsRead: true, PermAccountsSelf: true,
@@ -336,11 +335,12 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 
 	s.accountRoutes(add)
 	s.backupRoutes(add)
+	s.shareRoutes(add)
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
 		return statusOut{s.core.Status(), s.hardening, s.version}, nil
 	})
-	add("POST /v1/sys/init", PermInit, false, func(c caller, r *http.Request) (any, error) {
+	add("POST /v1/sys/init", permLocal, false, func(c caller, r *http.Request) (any, error) {
 		var in struct {
 			Shares    int `json:"shares"`
 			Threshold int `json:"threshold"`
@@ -370,14 +370,12 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		share, err := hex.DecodeString(strings.TrimSpace(in.Share))
+		share, err := decodeShare(in.Share)
 		if err != nil {
-			return nil, fmt.Errorf("%w: the share is not hexadecimal", kms.ErrInvalid)
+			return nil, err
 		}
 		st, err := s.core.Unseal(c.actor, share)
-		for i := range share {
-			share[i] = 0
-		}
+		clear(share)
 		if err != nil {
 			return nil, err
 		}
@@ -618,6 +616,8 @@ func classify(err error) (int, string) {
 		return http.StatusConflict, "the key node is already initialized"
 	case errors.Is(err, kms.ErrUnsealFailed):
 		return http.StatusBadRequest, "the shares do not rebuild the root key; enter them again from the start"
+	case errors.Is(err, kms.ErrHandover):
+		return http.StatusConflict, trim(err)
 	case errors.Is(err, kms.ErrDecrypt):
 		return http.StatusBadRequest, trim(err)
 	case errors.Is(err, kms.ErrInvalid):

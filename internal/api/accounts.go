@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -55,6 +54,7 @@ type accountOut struct {
 	LockedUntil   *time.Time `json:"locked_until,omitempty"`
 	Shut          []shutOut  `json:"shut,omitempty"`
 	Opens         []string   `json:"opens"` // the closed doors the account has business at
+	KeyShare      int        `json:"key_share,omitempty"`
 }
 
 // firewallOut is what is known of one node's firewall.
@@ -119,7 +119,7 @@ func when(t time.Time) *time.Time {
 
 func acctOut(a account.AccountInfo) accountOut {
 	out := accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver, State: a.State,
-		LockReason: a.LockReason, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil), Opens: a.Opens}
+		LockReason: a.LockReason, KeyShare: a.Share, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil), Opens: a.Opens}
 	for _, s := range a.Shut {
 		out.Shut = append(out.Shut, shutOut{s.Door, s.From, s.Until})
 	}
@@ -404,21 +404,11 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		shares := make([][]byte, 0, len(in.Shares))
-		defer func() {
-			for _, s := range shares {
-				for i := range s {
-					s[i] = 0
-				}
-			}
-		}()
-		for _, s := range in.Shares {
-			b, err := hex.DecodeString(strings.TrimSpace(s))
-			if err != nil {
-				return nil, fmt.Errorf("%w: a share is not hexadecimal", kms.ErrInvalid)
-			}
-			shares = append(shares, b)
+		shares, err := decodeShares(in.Shares)
+		if err != nil {
+			return nil, err
 		}
+		defer wipeAll(shares)
 		return done, d.Emergency(c.actor, in.what(), shares)
 	}))
 

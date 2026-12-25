@@ -117,6 +117,8 @@ type Core struct {
 	ring    *keyring           // nil while sealed
 	signKey ed25519.PrivateKey // audit signing key in use, nil while sealed
 	pending map[byte][]byte    // shares entered so far, by x coordinate
+
+	handover *handover // new key shares on their way to their holders
 }
 
 type sealConfig struct {
@@ -124,6 +126,12 @@ type sealConfig struct {
 	Shares    int       `json:"shares"`
 	Threshold int       `json:"threshold"`
 	Created   time.Time `json:"created"`
+
+	// Since is when the root key came into use, if it is not the first.
+	Since   time.Time   `json:"since,omitzero"`
+	Checks  []string    `json:"checks,omitempty"`  // of the shares, see shareCheck
+	Holders []string    `json:"holders,omitempty"` // who keeps them
+	Past    []RootEvent `json:"past,omitempty"`
 }
 
 // New opens the core on a store. It is sealed until Unseal succeeds.
@@ -201,59 +209,32 @@ func (c *Core) statusLocked() Status {
 	return s
 }
 
-// Init creates the root key and the first purpose keys and returns the key
-// shares. This is the only time the shares exist outside their holders'
-// hands: they are not stored and cannot be shown again. The node stays
-// sealed afterwards.
+// Init creates the root key and the first purpose keys and returns all the
+// key shares at once. They are not stored and cannot be shown again. The
+// node stays sealed afterwards.
+//
+// Whoever gets the answer has seen every share. It is for a key node made
+// by a program, in a test. People use BeginInit, which shows each share to
+// its holder.
 func (c *Core) Init(a Actor, shares, threshold int) ([][]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.seal != nil {
 		return nil, c.finish(a, "sys.init", "", nil, ErrAlreadyInitialized)
 	}
-	if threshold < 2 || shares < threshold || shares > shamir.MaxShares {
-		return nil, invalid("need 2 <= threshold <= shares <= %d", shamir.MaxShares)
-	}
-	root, err := randBytes(keySize)
+	now := c.now().UTC()
+	sc := sealConfig{Format: 1, Shares: shares, Threshold: threshold, Created: now, Since: now}
+	root, parts, err := newRoot(&sc)
 	if err != nil {
 		return nil, err
 	}
 	defer wipe(root)
-	now := c.now().UTC()
-	ring := &keyring{Keys: map[string]*keyEntry{}}
+	ring, err := c.firstRing(now)
+	if err != nil {
+		return nil, err
+	}
 	defer ring.wipe()
-	for _, k := range c.systemKeys() {
-		if err := ring.add(k.name, k.typ, now); err != nil {
-			return nil, err
-		}
-	}
-	blob, err := sealKeyring(root, ring)
-	if err != nil {
-		return nil, err
-	}
-	parts, err := shamir.Split(root, shares, threshold)
-	if err != nil {
-		return nil, err
-	}
-	sc := sealConfig{Format: 1, Shares: shares, Threshold: threshold, Created: now}
-	scJSON, err := json.Marshal(&sc)
-	if err != nil {
-		return nil, err
-	}
-	err = c.store.Update(func(tx *storage.Tx) error {
-		if tx.Get(storage.BucketSys, storeKeySeal) != nil {
-			return ErrAlreadyInitialized
-		}
-		if err := tx.Put(storage.BucketSys, storeKeySeal, scJSON); err != nil {
-			return err
-		}
-		if err := tx.Put(storage.BucketSys, storeKeyKeyring, blob); err != nil {
-			return err
-		}
-		return c.record(a, "sys.init", "", map[string]string{
-			"shares": strconv.Itoa(shares), "threshold": strconv.Itoa(threshold),
-		})
-	})
+	err = c.storeRoot(a, "sys.init", map[string]string{"shares": strconv.Itoa(shares), "threshold": strconv.Itoa(threshold)}, root, ring, &sc)
 	if err != nil {
 		for _, p := range parts {
 			wipe(p)
@@ -261,8 +242,11 @@ func (c *Core) Init(a Actor, shares, threshold int) ([][]byte, error) {
 		return nil, err
 	}
 	c.seal = &sc
+	c.dropHandover()
 	return parts, nil
 }
+
+const notAShare = "not a key share of this key node; it was mistyped, or it is from before the root key was changed"
 
 // Unseal takes one key share. When enough shares have been entered it
 // rebuilds the root key and opens the keyring. If the shares do not fit,
@@ -276,8 +260,10 @@ func (c *Core) Unseal(a Actor, share []byte) (Status, error) {
 	if c.root != nil {
 		return c.statusLocked(), nil
 	}
-	if len(share) != keySize+1 || share[0] == 0 || int(share[0]) > c.seal.Shares {
-		err := c.finish(a, "sys.unseal.share", "", nil, invalid("not a key share of this key node"))
+	if !c.seal.isShare(share) {
+		// Those entered before it stay: whoever mistypes does not send the
+		// others back to the start.
+		err := c.finish(a, "sys.unseal.share", "", nil, invalid(notAShare))
 		return c.statusLocked(), err
 	}
 	if old, ok := c.pending[share[0]]; ok {
@@ -371,9 +357,9 @@ func (c *Core) Quorum(a Actor, purpose string, shares [][]byte) error {
 	}
 	var numbers []string
 	seen := map[byte]bool{}
-	for _, s := range shares {
-		if len(s) != keySize+1 || s[0] == 0 || int(s[0]) > c.seal.Shares {
-			return c.finish(a, action, purpose, nil, invalid("not a key share of this key node"))
+	for i, s := range shares {
+		if !c.seal.isShare(s) {
+			return c.finish(a, action, purpose, nil, invalid("number %d of what was entered is %s", i+1, notAShare))
 		}
 		if seen[s[0]] {
 			return c.finish(a, action, purpose, nil, invalid("the same key share was given twice"))
@@ -422,6 +408,7 @@ func (c *Core) sealLocked() {
 	c.ring.wipe()
 	c.ring = nil
 	c.clearPending()
+	c.dropHandover()
 }
 
 func (c *Core) clearPending() {

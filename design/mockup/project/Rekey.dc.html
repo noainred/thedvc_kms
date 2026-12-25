@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>루트 키 교체 · 서버에서 쓰는 명령</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1030px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">키 노드 서버 · 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">루트 키를 바꾸고 조각을 새로 나누기</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">조각을 가진 사람이 떠나거나 조각을 잃었을 때, 현재 조각을 가진 3명과 결재자 2명, 새 조각을 받을 사람들이 키 노드 서버에 모여 합니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto"># kmsd rekey jung.ciso@… park.sec@… kim.storage@… oh.san@… safe
+Why is the root key changed? 이○○ 부서 이동
+
+The new root key opens with any 3 of 5 new key shares, kept by:
+  1. jung.ciso@corp.example (정○○)
+  2. park.sec@corp.example (박○○)
+  3. kim.storage@corp.example (김○○)
+  4. oh.san@corp.example (오○○)
+  5. safe
+Current key share, 1 of 3:
+Current key share, 2 of 3:
+Current key share, 3 of 3:
+Mail address of approver 1: jung.ciso@corp.example
+OTP of jung.ciso@corp.example:
+Mail address of approver 2: park.sec@corp.example
+OTP of park.sec@corp.example:
+
+Approved. The new shares are handed out now.</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">마지막 조각까지 확인되어야 한 번에 바뀝니다. 그 전에 끊기거나 한 시간이 지나면 아무것도 바뀌지 않습니다. 시작할 때와 끝났을 때 결재자 · 보안 관리자 · 감사자에게 메일이 가고, 끝난 뒤에는 보관자에게도 갑니다.</p>
+</main>
+<section aria-label="거부할 때" style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">키 노드 서버 · 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">조각은 한 사람씩 자기 것만</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">처음 설치할 때(kmsd init)도 같은 방식입니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">Share 2 of 5 is for park.sec@corp.example.
+Nobody else should see the screen now.
+Press Enter when they are ready:
+
+Key share 2 of 5
+
+  02ab 9c41 77e0 5d1f 8a36 …
+
+Write it down, or keep it where only you
+can get at it.
+Press Enter when you have it:
+
+Enter share 2 again (it is not shown):
+Share 2 is right.</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">시안의 "조각 재분배 요청"과 "루트 키 교체 요청"을 하나로 합쳤습니다. 같은 루트 키를 다시 나누면 앞의 조각 3개로도 여전히 열리기 때문입니다. 바뀌기 전에 만든 백업은 앞의 조각으로 열리므로 앞의 조각은 없애야 합니다.</p>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 992px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안의 봉인 해제 화면에 있던 단추 두 개를 서버의 명령으로 만들었습니다. 새 조각이 네트워크와 게이트 노드를 거치지 않게 하려는 것입니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1030}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

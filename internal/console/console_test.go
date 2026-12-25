@@ -709,3 +709,16 @@ func TestConfigIsChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyShareColumn(t *testing.T) {
+	for want, a := range map[string]keyclient.Account{
+		"기록 없음":  {KeyShare: -1, State: "active"},
+		"없음":     {KeyShare: 0, State: "locked"},
+		"보유":     {KeyShare: 3, State: "active"},
+		"재분배 필요": {KeyShare: 3, State: "locked"},
+	} {
+		if got := keyShare(a); got != want {
+			t.Errorf("%+v: %q, want %q", a, got, want)
+		}
+	}
+}

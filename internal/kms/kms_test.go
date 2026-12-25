@@ -182,6 +182,7 @@ func TestInitUnsealSeal(t *testing.T) {
 func TestUnsealWithWrongShares(t *testing.T) {
 	n := newNode(t)
 	n.init()
+	n.older() // nothing tells it a wrong share before all are entered
 	other := newNode(t)
 	other.init()
 
@@ -212,9 +213,19 @@ func TestUnsealWithWrongShares(t *testing.T) {
 }
 
 func TestQuorum(t *testing.T) {
+	t.Run("now", func(t *testing.T) { testQuorum(t, false) })
+	t.Run("initialized by an earlier version", func(t *testing.T) { testQuorum(t, true) })
+}
+
+func testQuorum(t *testing.T, older bool) {
 	n := newNode(t)
 	mustErr(t, n.core.Quorum(tester, "a test", nil), ErrNotInitialized)
 	n.init()
+	wrong := ErrInvalid // told by itself
+	if older {
+		n.older()
+		wrong = ErrUnsealFailed // told when all are put together
+	}
 	mustErr(t, n.core.Quorum(tester, "a test", n.shares[:3]), ErrSealed)
 	n.unseal(0, 1, 2)
 	other := newNode(t)
@@ -240,10 +251,10 @@ func TestQuorum(t *testing.T) {
 		"none":                      {nil, ErrInvalid},
 		"one short":                 {pick(0, 1), ErrInvalid},
 		"the same twice":            {append(pick(0, 1), pick(1)...), ErrInvalid},
-		"one of another key node":   {append(pick(0, 1), other.shares[2]), ErrUnsealFailed},
-		"all of another key node":   {other.shares[:3], ErrUnsealFailed},
-		"one bit off":               {bent, ErrUnsealFailed},
-		"a wrong one beyond enough": {append(pick(0, 1, 2), other.shares[3]), ErrUnsealFailed},
+		"one of another key node":   {append(pick(0, 1), other.shares[2]), wrong},
+		"all of another key node":   {other.shares[:3], wrong},
+		"one bit off":               {bent, wrong},
+		"a wrong one beyond enough": {append(pick(0, 1, 2), other.shares[3]), wrong},
 		"not a share":               {append(pick(0, 1), []byte{1, 2, 3}), ErrInvalid},
 		"number zero":               {append(pick(0, 1), append([]byte{0}, n.shares[2][1:]...)), ErrInvalid},
 		"a number never given out":  {append(pick(0, 1), append([]byte{9}, n.shares[2][1:]...)), ErrInvalid},

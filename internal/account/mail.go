@@ -36,6 +36,7 @@ const (
 	MailUndelivered   = "undelivered"      // to the operators: a mail could not be delivered
 	MailEmergency     = "emergency"        // to the approvers, security administrators, auditors and the account: it was changed at the key node with key shares
 	MailFirewall      = "firewall"         // to the security administrators: a node's firewall rules were changed by hand; Account names the node, Result what was found
+	MailRekey         = "rekey"            // to the approvers, security administrators, auditors, and at the end the holders of the shares: the root key is being changed, or was; Result says which
 	MailBackup        = "backup"           // to the operators and security administrators: the key node could not make a backup
 )
 
@@ -44,6 +45,12 @@ const (
 	DecidedApprove = "approve"
 	DecidedReject  = "reject"
 	DecidedUnlock  = "unlock"
+)
+
+// How far a change of the root key is, in the Result of a MailRekey.
+const (
+	RekeyBegun = "begun"
+	RekeyDone  = "done"
 )
 
 // Mail is one mail to send. What it says is put into words by the mailer;
@@ -73,6 +80,7 @@ type Mail struct {
 	Failed string // kind of the mail that could not be delivered
 	Shut   string // what wrong passwords shut; empty for a whole account
 	Door   string // the way in that was shut
+	Share  int    // number of the key share that who it is about keeps, or 0
 
 	Emergency bool // it was done at the key node with key shares, not by approvers
 }

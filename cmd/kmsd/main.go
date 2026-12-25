@@ -2,7 +2,8 @@
 //
 //	kmsd server        run the key node
 //	kmsd status        show the seal state
-//	kmsd init          create the root key and print the key shares, once
+//	kmsd init          create the root key and hand out the key shares
+//	kmsd rekey         change the root key and hand out new key shares
 //	kmsd unseal        enter one key share
 //	kmsd unseal-reset  forget the shares entered so far
 //	kmsd seal          drop all keys from memory
@@ -116,6 +117,8 @@ func main() {
 		err = withAdmin(args, cmdAccountsSetup)
 	case "emergency":
 		err = withAdmin(args, cmdEmergency)
+	case "rekey":
+		err = cmdRekey(args)
 	case "backup":
 		err = withAdmin(args, cmdBackup)
 	case "restore":
@@ -137,7 +140,8 @@ func usage() {
 
   server        run the key node                       (-config FILE)
   status        show the seal state
-  init          create the root key, print the shares   (-shares 5 -threshold 3)
+  init          create the root key and hand out the key shares, one by one
+                                                       (-shares 5 -threshold 3)
   unseal        enter one key share
   unseal-reset  forget the shares entered so far
   seal          drop all keys from memory
@@ -152,6 +156,7 @@ func usage() {
                        ("mail-password clear" removes it, "mail-password status" shows whether one is kept)
   accounts-setup FILE  register the first administrators, once
   emergency ...        mend an account with key shares, when no approver can get in
+  rekey HOLDER...      change the root key and give out new key shares
   backup        make a backup now
   restore FILE  put a key node back from a backup       (-check only tries it)
   version       print the version of this program
@@ -205,6 +210,9 @@ func withAdmin(args []string, fn func(*admin, []string) error) error {
 	return fn(a, fs.Args())
 }
 
+// errGone is in an error that trying again with other input cannot mend.
+var errGone = errors.New("")
+
 func (a *admin) do(method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -232,6 +240,9 @@ func (a *admin) do(method, path string, in, out any) error {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+			if resp.StatusCode == http.StatusConflict || resp.StatusCode >= 500 {
+				return fmt.Errorf("%w%s", errGone, e.Error)
+			}
 			return errors.New(e.Error)
 		}
 		return fmt.Errorf("the key node answered %s", resp.Status)
@@ -277,43 +288,12 @@ func cmdStatus(a *admin, _ []string) error {
 		return err
 	}
 	printStatus(st)
+	if st.Initialized {
+		if err := printRootKey(a); err != nil {
+			return err
+		}
+	}
 	return printBackups(a)
-}
-
-func cmdInit(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	socket, config := adminFlags(fs)
-	shares := fs.Int("shares", 5, "number of key shares to make")
-	threshold := fs.Int("threshold", 3, "number of shares needed to unseal")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	a, err := newAdmin(*socket, *config)
-	if err != nil {
-		return err
-	}
-	var out struct {
-		Shares []string `json:"shares"`
-	}
-	in := map[string]int{"shares": *shares, "threshold": *threshold}
-	if err := a.do("POST", "/v1/sys/init", in, &out); err != nil {
-		return err
-	}
-	fmt.Printf("The key node is initialized. These are its %d key shares.\n\n", len(out.Shares))
-	for i, s := range out.Shares {
-		fmt.Printf("  share %d: %s\n", i+1, s)
-	}
-	fmt.Printf(`
-Any %d of them unseal the key node. Fewer are useless.
-
-  - This is the only time the shares are shown. They are not stored anywhere.
-  - Give each share to a different person. Nobody should hold two.
-  - If fewer than %d shares can be found later, the keys and everything
-    encrypted with them are lost for good.
-
-The key node is still sealed. Enter %d shares with "kmsd unseal".
-`, *threshold, *threshold, *threshold)
-	return nil
 }
 
 func cmdUnseal(a *admin, _ []string) error {
@@ -358,6 +338,16 @@ func (l *lines) line(prompt string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(s), nil
+}
+
+// enter waits for the Enter key. Whoever hangs up has not pressed it.
+func (l *lines) enter(out io.Writer, prompt string) error {
+	fmt.Fprint(out, prompt)
+	_, err := l.in.ReadString('\n')
+	if err == io.EOF {
+		return errors.New("broken off")
+	}
+	return err
 }
 
 // secret is line for something that is not to be seen on the screen.

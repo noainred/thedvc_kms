@@ -391,6 +391,7 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 	if by, err = d.admin(a, by, RoleSecurity, action, email); err != nil {
 		return err
 	}
+	share := d.shareOf(email)
 	return d.change(as(a, by), func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: email, detail: map[string]string{"reason": reason}}
 		acct, err := get[account](tx, storage.BucketAccounts, email)
@@ -415,6 +416,7 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 		if err := tellWatchers(tx, m, email, &out); err != nil {
 			return outcome{}, err
 		}
+		keepsShare(share, &out)
 		// Whoever is logged in as this account is logged in no longer.
 		ended, err := endSessions(tx, func(s *session) bool { return s.Email == email })
 		if err != nil {

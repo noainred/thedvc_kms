@@ -15,11 +15,11 @@
 <p class="note">한 계정이 역할을 여러 개 가질 수 있지만 감사자는 다른 역할과 겸할 수 없고, 키 관리자와 운영자도 겸할 수 없습니다. 역할을 더하거나 바꾸는 일, 결재 권한을 주거나 빼는 일은 결재자 2명의 승인이 필요합니다. 요청하는 사람과 대상 계정은 결재에서 빠지므로 결재 권한 보유자는 3명 이상이어야 하고, 결재자의 역할을 바꾸거나 부재에 대비하려면 4명 이상을 권장합니다. 감사자와 보안 관리자는 적어도 1명이 남아야 합니다. 이 규칙과 인원은 가정한 값입니다.</p>
 </section>
 <section class="sec"><h2>사용자</h2>
-<div class="tbox"><table class="t w1140"><thead><tr><th scope="col">계정</th><th scope="col">역할</th><th scope="col">결재 권한</th><th scope="col">인증 수단</th><th scope="col">복구 코드</th><th scope="col">마지막 로그인</th><th scope="col">상태</th><th scope="col" class="act">동작</th></tr></thead><tbody>
-{{range .Users}}<tr><th scope="row"><a class="mono" href="/users?account={{.Email}}#detail">{{.Local}}</a></th><td>{{.Roles}}</td><td>{{if .Approver}}<span class="chip g">있음</span>{{else}}없음{{end}}</td><td>{{.MFA}}</td><td>{{.Recovery}}</td><td><span class="mono">{{.LastLogin}}</span></td><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td class="act"><span class="acts">{{if .Locked}}{{if .CanOpen}}<a class="abtn" href="/users/unlock?account={{.Email}}">잠금 해제</a>{{end}}{{else if $.Manages}}{{if .Waiting}}<form method="post" action="/users/resend"><input type="hidden" name="account" value="{{.Email}}"><button class="abtn" type="submit">활성화 코드 재발송</button></form>{{else}}<a class="abtn" href="/users/roles?account={{.Email}}">역할 변경</a>{{end}}{{end}}</span></td></tr>
-{{else}}<tr><td class="none" colspan="8">계정이 없습니다.</td></tr>
+<div class="tbox"><table class="t w1140"><thead><tr><th scope="col">계정</th><th scope="col">역할</th><th scope="col">결재 권한</th><th scope="col">인증 수단</th><th scope="col">복구 코드</th><th scope="col">마지막 로그인</th><th scope="col">키 조각</th><th scope="col">상태</th><th scope="col" class="act">동작</th></tr></thead><tbody>
+{{range .Users}}<tr><th scope="row"><a class="mono" href="/users?account={{.Email}}#detail">{{.Local}}</a></th><td>{{.Roles}}</td><td>{{if .Approver}}<span class="chip g">있음</span>{{else}}없음{{end}}</td><td>{{.MFA}}</td><td>{{.Recovery}}</td><td><span class="mono">{{.LastLogin}}</span></td><td>{{.KeyShare}}</td><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td class="act"><span class="acts">{{if .Locked}}{{if .CanOpen}}<a class="abtn" href="/users/unlock?account={{.Email}}">잠금 해제</a>{{end}}{{else if $.Manages}}{{if .Waiting}}<form method="post" action="/users/resend"><input type="hidden" name="account" value="{{.Email}}"><button class="abtn" type="submit">활성화 코드 재발송</button></form>{{else}}<a class="abtn" href="/users/roles?account={{.Email}}">역할 변경</a>{{end}}{{end}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="9">계정이 없습니다.</td></tr>
 {{end}}</tbody></table></div>
-<p class="note">계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다. 계정을 누르면 아래에 그 사람의 연락처와 할 수 있는 조치가 열립니다. 계정과 권한은 게이트 노드가 아닌 키 노드 쪽에 저장해, 게이트 노드가 장악돼도 계정과 권한을 바꿀 수 없게 합니다. 계정 잠금은 막는 방향의 조치라 보안 관리자가 바로 실행하고, 잠그면 허용 IP 목록에서도 빠집니다. 잠금 해제는 여는 방향의 조치라 결재자 1명이 OTP로 본인 확인을 하고 승인해야 합니다. 비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다.</p>
+<p class="note">계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다. 계정을 누르면 아래에 그 사람의 연락처와 할 수 있는 조치가 열립니다. 계정과 권한은 게이트 노드가 아닌 키 노드 쪽에 저장해, 게이트 노드가 장악돼도 계정과 권한을 바꿀 수 없게 합니다. 계정 잠금은 막는 방향의 조치라 보안 관리자가 바로 실행하고, 잠그면 허용 IP 목록에서도 빠집니다. 잠금 해제는 여는 방향의 조치라 결재자 1명이 OTP로 본인 확인을 하고 승인해야 합니다. 비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다. 키 조각은 키 노드를 여는 데 쓰는 조각을 이 사람이 보관하는지입니다. 보관자가 잠겼거나 떠나면 키 노드 서버에서 루트 키를 바꾸고 조각을 새로 나눕니다(kmsd rekey).</p>
 </section>
 {{with .Detail}}<section class="sec"><h2 id="detail">사용자 상세 · {{.Local}}</h2>
 <div class="grid3">
@@ -29,6 +29,7 @@
 <div class="line"><span class="k">전화번호</span><span class="v">{{.Phone}}</span></div>
 <div class="line"><span class="k">접속 IP</span><span class="v mono">{{.IP}}</span></div>
 <div class="line"><span class="k">역할</span><span class="v">{{.Roles}}</span></div>
+<div class="line"><span class="k">키 조각</span><span class="v">{{.KeyShare}}</span></div>
 <div class="line"><span class="k">상태</span><span class="v">{{.State}}</span></div>
 {{range .Shut}}<div class="line"><span class="k">막힌 곳</span><span class="v">{{.}}</span></div>
 {{end}}</div>

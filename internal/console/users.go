@@ -17,6 +17,7 @@ import (
 type userRow struct {
 	Email, Local, Name, Dept, Phone, IP, Roles string
 	MFA, Recovery, LastLogin, State, StateKind string
+	KeyShare                                   string // whether they keep a key share of the key node
 	Approver, Usable, Locked, Waiting, CanOpen bool
 	Me                                         bool
 	Shut                                       []string // what wrong passwords and OTPs shut for a while
@@ -36,6 +37,7 @@ func (c *Console) userRow(a keyclient.Account, me who) userRow {
 	if a.MFA {
 		row.MFA, row.Recovery = "OTP 앱", fmt.Sprintf("%d개", a.RecoveryCodes)
 	}
+	row.KeyShare = keyShare(a)
 	if a.LastLogin != nil {
 		row.LastLogin = c.clock(*a.LastLogin)
 	}
@@ -56,6 +58,20 @@ func (c *Console) userRow(a keyclient.Account, me who) userRow {
 		}
 	}
 	return row
+}
+
+// keyShare says whether somebody keeps a key share, and whether it is time
+// to give out new ones because of them.
+func keyShare(a keyclient.Account) string {
+	switch {
+	case a.KeyShare < 0:
+		return "기록 없음"
+	case a.KeyShare == 0:
+		return "없음"
+	case a.State == "locked":
+		return "재분배 필요"
+	}
+	return "보유"
 }
 
 func (c *Console) lockedNow(a keyclient.Account) bool {

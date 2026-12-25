@@ -158,6 +158,9 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		add("보안 관리자가 %s 계정을 잠갔습니다. 이 계정으로는 로그인할 수 없고, 로그인돼 있던 화면은 모두 로그아웃됐습니다.", short(m.Account))
 		add("사유: %s", m.Reason)
 		add("처리: %s · %s", shorts(m.By), at)
+		if m.Share != 0 && m.To != m.Account {
+			add("이 사람은 %d번 키 조각을 보관하고 있습니다. 돌아오지 않을 사람이면 루트 키를 바꾸고 조각을 새로 나눠 주세요. 키 노드 서버에서 현재 조각을 가진 사람들과 결재자 2명이 함께 합니다.", m.Share)
+		}
 		add("잠금은 결재자 한 사람이 자기 OTP로 확인하고 풉니다. 모르는 일이라면 %s로 바로 알려 주세요.", contact)
 	case account.MailOpened:
 		subject = "계정의 잠금이 풀렸습니다"
@@ -263,6 +266,25 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		add("변경: %s · 적용: %s", what, at)
 		add("사유: %s", m.Reason)
 		add("모르는 일이라면 %s로 바로 알려 주세요. 어느 조각이 쓰였는지는 감사 로그에 있습니다.", contact)
+	case account.MailRekey:
+		switch m.Result {
+		case account.RekeyBegun:
+			subject = "루트 키 교체를 시작했습니다"
+			add("키 노드 서버에서 루트 키를 바꾸고 키 조각을 새로 나누는 일을 시작했습니다. 새 조각을 모든 보관자가 받아 확인해야 바뀌고, 한 시간 안에 끝나지 않으면 아무것도 바뀌지 않습니다.")
+		case account.RekeyDone:
+			subject = "루트 키가 바뀌었습니다"
+			add("루트 키를 바꾸고 키 조각을 새로 나눴습니다. 앞의 조각으로는 키 노드를 열 수 없습니다. 이제부터 새 조각 %d개가 모여야 열립니다.", m.Need)
+			if m.Share != 0 {
+				add("이 메일을 받는 분은 %d번 조각을 보관합니다. 앞의 조각을 갖고 있다면 없애 주세요. 바뀌기 전에 만든 백업은 앞의 조각으로 열립니다.", m.Share)
+			} else {
+				add("앞의 조각을 갖고 있다면 없애 주세요. 바뀌기 전에 만든 백업은 앞의 조각으로 열립니다.")
+			}
+		default:
+			return "", "", fmt.Errorf("mail: a rekey mail with the result %q", m.Result)
+		}
+		add("사유: %s", m.Reason)
+		add("승인: %s · %s", shorts(m.By), at)
+		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
 	case account.MailFirewall:
 		subject = "게이트 노드의 방화벽 규칙이 바뀌어 있었습니다"
 		what := "이 제품이 넣은 규칙이 다른 방법으로 바뀌어 있어"
