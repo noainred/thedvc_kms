@@ -344,12 +344,15 @@ renderVals() { return {}; }
 inp='height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%'
 
 # ======== account request flow
-def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443'):
-    doc=head.replace('<title>키 관리 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center">
+def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443',note=''):
+    # note: a caption under the card, about the board and not part of the screen
+    col='; flex-direction: column; gap: 16px' if note else ''
+    cap=f'\n<p style="margin: 0; width: 100%; max-width: {maxw}px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
+    doc=head.replace('<title>키 관리 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center{col}">
 <main style="width: 100%; max-width: {maxw}px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
 <div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto">{chip(zone,'n')}</span></div>
 {inner}
-</main>
+</main>{cap}
 </div>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
@@ -467,6 +470,24 @@ renderVals() {
 const s = this.state.step;
 return { s0: s === 0, s1: s === 1, s2: s === 2, toCode: () => this.setState({ step: 1 }), toDone: () => this.setState({ step: 2 }) };
 }""")
+# ---- Signup, refused: what a portal page looks like when something typed was not accepted
+def fldv(i,l,typ,val,hint='',bad=False):
+    h2=f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else ''
+    b='; border-color: #B91C1C' if bad else ''
+    return f'<div style="display: flex; flex-direction: column; gap: 6px"><label for="{i}" style="font-size: 13px; font-weight: 500">{l}</label><input id="{i}" type="{typ}" value="{val}" style="{inp}{b}">{h2}</div>'
+alert='<div role="alert" style="padding: 12px 16px; border-radius: 8px; background: #FEE2E2; color: #7F1D1D; font-size: 13px; line-height: 1.6">회사 메일 주소만 받습니다.</div>'
+refused=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정 신청</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">신청하면 결재 권한이 있는 사람 2명이 승인합니다. 진행 상황은 메일로 알려 드립니다.</p></div>
+{alert}
+{fldv('nm','이름','text','한○○')}
+{fldv('em','회사 이메일','email','han.user@gmail.com','회사 메일 주소만 받습니다. 이 주소가 로그인 계정이 되고, 인증번호와 결과도 이 주소로 보냅니다.',True)}
+{fldv('dept','소속 부서','text','스토리지운영팀')}
+{fldv('tel','전화번호','tel','[전화번호]','연락용입니다. 나중에 결재 권한을 받으면 접수 메일에 결재자 연락처로 표시됩니다.')}
+{fldv('ip','접속 IP','text','10.20.2.31','장비 접속 화면이나 관리 콘솔에 들어올 PC의 고정 IP 1개. 승인과 활성화가 끝나면 이 주소만 방화벽에서 허용됩니다.')}
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="role" style="font-size: 13px; font-weight: 500">신청 역할</label>{roleopt}<span style="font-size: 12px; color: #4B5563">역할은 하나만 신청할 수 있습니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 역할을 더하려면 계정이 만들어진 뒤 따로 요청합니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="why" style="font-size: 13px; font-weight: 500">신청 사유</label><textarea id="why" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical">스토리지 장비 점검</textarea></div>
+<button type="button" style="{pbtn}">인증번호 받기</button>
+<a href="Login.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">로그인으로 돌아가기</a>"""
+bare('SignupRefused','계정 신청 · 거부됐을 때',refused,1380,note='설명: 포털의 다른 화면도 같습니다. 입력이 거부되면 제목 아래에 이유를 한 줄로 알리고, 해당 칸의 테두리를 붉게 하고, 입력한 내용은 그대로 둡니다. 비밀번호와 코드는 다시 채워 주지 않습니다. 코드가 틀렸을 때는 틀렸다는 것만 알립니다.')
 # ---- Requests (admin)
 act=sif('pending','true','<span style="display: inline-flex; gap: 8px"><button type="button" onClick="{{ approve }}" style="height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">승인</button>'+btn('거부','r')+'</span>')+sif('approved','false',chip('승인 완료 · 통보 메일 발송'))
 prog=sif('pending','true',chip('1 / 2 · jung.ciso','a'))+sif('approved','false',chip('2 / 2'))
@@ -964,7 +985,7 @@ bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; 
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
- ('포털 · 포트 8443 · 사내망 전체',['Signup','Activate','RecoveryCodes','MfaSettings','MfaEnroll']),
+ ('포털 · 포트 8443 · 사내망 전체',['Signup','SignupRefused','Activate','RecoveryCodes','MfaSettings','MfaEnroll']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
  ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
