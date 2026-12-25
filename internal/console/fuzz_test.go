@@ -42,7 +42,14 @@ func (stub) Requests(context.Context, keyclient.Person) ([]keyclient.Request, in
 		{ID: "R-0029", Email: "kang.dev@corp.example", Role: "nobody", State: "expired", Received: at, Expires: at},
 	}, 1, nil
 }
-func (stub) Accounts(context.Context, keyclient.Person) ([]keyclient.Account, error) { return nil, nil }
+func (stub) Accounts(context.Context, keyclient.Person) ([]keyclient.Account, error) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	return []keyclient.Account{
+		{Email: "han.dr@corp.example", Name: `"><script>alert(1)</script>`, Roles: []string{"operator"}, State: "active", MFA: true, LastLogin: &at, LockedUntil: &at},
+		{Email: "oh.san@corp.example", Name: "<b>", State: "locked", LockReason: "<img src=x onerror=alert(1)>"},
+		{Email: "choi.new@corp.example", State: "activating", Approver: true},
+	}, nil
+}
 func (stub) Approvers(context.Context, keyclient.Person) ([]keyclient.Contact, error) {
 	return nil, nil
 }
@@ -52,7 +59,29 @@ func (stub) Approve(context.Context, keyclient.Person, string, string) (keyclien
 func (stub) Reject(context.Context, keyclient.Person, string, string, string) (keyclient.Request, error) {
 	return keyclient.Request{}, errRefused
 }
-func (stub) ResendActivation(context.Context, keyclient.Person, string) error { return errRefused }
+func (stub) ResendActivation(context.Context, keyclient.Person, string) error  { return errRefused }
+func (stub) ResendMail(context.Context, keyclient.Person, string) (int, error) { return 0, errRefused }
+func (stub) Changes(context.Context, keyclient.Person) ([]keyclient.ChangeRequest, error) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	end := at.Add(7 * 24 * time.Hour)
+	return []keyclient.ChangeRequest{
+		{ID: "C-0003", Kind: "roles", Subject: "han.dr@corp.example", SubjectName: "<b>한</b>", By: "oh.san@corp.example", Roles: []string{"user", "<i>"}, OldRoles: []string{"user"},
+			Reason: "<script>alert(1)</script>", State: "pending", Created: at, Expires: end, Need: 2, Mails: []keyclient.Delivery{{Kind: "change-request", State: "failed", Again: true}}},
+		{ID: "C-0002", Kind: "ip", Subject: "oh.san@corp.example", By: "oh.san@corp.example", IP: "10.20.1.44", OldIP: "10.20.1.22", State: "pending", Created: at, Expires: end, Need: 1, Warnings: []string{"nets-unset"}},
+		{ID: "C-0001", Kind: "surprise", Subject: "oh.san@corp.example", State: "expired", Created: at, Expires: end},
+	}, nil
+}
+func (stub) AskChange(context.Context, keyclient.Person, string, keyclient.Change) (keyclient.ChangeReceipt, error) {
+	return keyclient.ChangeReceipt{}, errRefused
+}
+func (stub) ApproveChange(context.Context, keyclient.Person, string, string) (keyclient.ChangeRequest, error) {
+	return keyclient.ChangeRequest{}, errRefused
+}
+func (stub) RejectChange(context.Context, keyclient.Person, string, string, string) (keyclient.ChangeRequest, error) {
+	return keyclient.ChangeRequest{}, errRefused
+}
+func (stub) Lock(context.Context, keyclient.Person, string, string) error   { return errRefused }
+func (stub) Unlock(context.Context, keyclient.Person, string, string) error { return errRefused }
 
 // Whatever is sent, the console answers with a page of its own: it does
 // not fall over, does not answer 500, sends its headers every time, and
@@ -85,6 +114,16 @@ func FuzzRequest(f *testing.F) {
 	f.Add("POST", "/requests/R-0031/reject", "confirm=1&otp=1&reason=\"><svg onload=x>", cookieSession, stubSession)
 	f.Add("POST", "/requests/R-0030/resend", "", cookieSession, stubSession)
 	f.Add("POST", "/requests/R-0031/approve", "confirm=1&otp=123456", cookieSession, "AAAA")
+	f.Add("GET", "/requests/C-0003/approve", "", cookieSession, stubSession)
+	f.Add("POST", "/requests/C-0003/reject", "confirm=1&otp=123456&reason=x", cookieSession, stubSession)
+	f.Add("POST", "/requests/C-0003/mail", "", cookieSession, stubSession)
+	f.Add("GET", "/users?account=han.dr@corp.example", "", cookieSession, stubSession)
+	f.Add("GET", "/users/roles?account=han.dr@corp.example", "", cookieSession, stubSession)
+	f.Add("POST", "/users/roles", "account=han.dr@corp.example&role=user&role=<b>&reason=<b>&otp=1", cookieSession, stubSession)
+	f.Add("POST", "/users/approver", "account=choi.new@corp.example&reason=x&otp=123456", cookieSession, stubSession)
+	f.Add("POST", "/users/lock", "account=han.dr@corp.example&reason=x", cookieSession, stubSession)
+	f.Add("GET", "/users/unlock?account=oh.san@corp.example", "", cookieSession, stubSession)
+	f.Add("POST", "/users/resend", "account=%0d%0aSet-Cookie:x", cookieSession, stubSession)
 	f.Add("POST", "/logout", "", cookieSession, stubSession)
 	f.Add("GET", "/static/../templates/frame.html", "", "", "")
 	f.Add("POST", "/login", "%zz", "x", "y")

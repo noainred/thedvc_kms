@@ -1,8 +1,8 @@
 // Package console is the management console: the pages approvers and
 // administrators use, on a port only their own PCs reach.
 //
-// It follows the Login, Requests and Decide boards of the mockup in
-// design/mockup. Like the portal it decides nothing and keeps nothing.
+// It follows the Login, Requests, Decide, Admins and UserAct boards of
+// the mockup in design/mockup. Like the portal it decides nothing and keeps nothing.
 // A password, an OTP or a code typed here goes to the key node and the
 // answer is shown. Being logged in is a session the key node made and
 // is asked about on every request; the browser holds its token and this
@@ -10,8 +10,8 @@
 // with the session of the person who made it and the OTP they typed for
 // it: this program cannot name an approver.
 //
-// Built so far: the login and the screen for account applications. The
-// other menus of the mockup are shown where they will be and cannot be
+// Built so far: the login, the approvals of accounts and changes to
+// them, and the users and roles. The other menus of the mockup are shown where they will be and cannot be
 // pressed.
 package console
 
@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -54,6 +53,13 @@ type Keys interface {
 	Approve(ctx context.Context, p keyclient.Person, id, otp string) (keyclient.Request, error)
 	Reject(ctx context.Context, p keyclient.Person, id, otp, reason string) (keyclient.Request, error)
 	ResendActivation(ctx context.Context, p keyclient.Person, email string) error
+	ResendMail(ctx context.Context, p keyclient.Person, request string) (int, error)
+	Changes(ctx context.Context, p keyclient.Person) ([]keyclient.ChangeRequest, error)
+	AskChange(ctx context.Context, p keyclient.Person, otp string, in keyclient.Change) (keyclient.ChangeReceipt, error)
+	ApproveChange(ctx context.Context, p keyclient.Person, id, otp string) (keyclient.ChangeRequest, error)
+	RejectChange(ctx context.Context, p keyclient.Person, id, otp, reason string) (keyclient.ChangeRequest, error)
+	Lock(ctx context.Context, p keyclient.Person, email, reason string) error
+	Unlock(ctx context.Context, p keyclient.Person, email, otp string) error
 }
 
 // Config is what the console is made from.
@@ -125,7 +131,7 @@ func New(cfg Config) (*Console, error) {
 	if err != nil {
 		return nil, err
 	}
-	for name, layout := range map[string]string{"login": "card", "login2": "card", "decide": "card", "notice": "card", "requests": "frame"} {
+	for name, layout := range map[string]string{"login": "card", "login2": "card", "decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame"} {
 		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -148,6 +154,9 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /requests", c.person(c.requests))
 	mux.HandleFunc("GET /requests/{id}/{act}", c.person(c.decideForm))
 	mux.HandleFunc("POST /requests/{id}/{act}", c.person(c.decidePost))
+	mux.HandleFunc("GET /users", c.person(c.users))
+	mux.HandleFunc("GET /users/{act}", c.person(c.actForm))
+	mux.HandleFunc("POST /users/{act}", c.person(c.actPost))
 	mux.HandleFunc("GET /static/", c.web.Static)
 	return c.web.Handler(mux)
 }
@@ -207,6 +216,35 @@ func (c *Console) form(w http.ResponseWriter, r *http.Request) (url.Values, bool
 func (c *Console) down(w http.ResponseWriter, err error) {
 	c.web.Logf("the key node: %v", err)
 	c.notice(w, http.StatusServiceUnavailable, "지금은 처리할 수 없습니다", "키 노드가 응답하지 않거나 봉인돼 있습니다. 잠시 뒤에 다시 시도해 주세요.")
+}
+
+// loginAgain sends a person whose session ended to the login page.
+func (c *Console) loginAgain(w http.ResponseWriter, r *http.Request) {
+	clearSession(w)
+	c.flash(w, r, "로그인 시간이 끝났습니다. 다시 로그인해 주세요.", true)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// failed is the answer to an error the page has no words of its own for.
+func (c *Console) failed(w http.ResponseWriter, r *http.Request, what, text string, err error) {
+	switch {
+	case keyclient.NoSession(err):
+		c.loginAgain(w, r)
+	case keyclient.Unavailable(err):
+		c.down(w, err)
+	case keyclient.Denied(err):
+		c.web.Logf("%s: %v", what, err)
+		c.notice(w, http.StatusForbidden, "볼 수 없습니다", "이 계정의 역할로는 할 수 없는 일입니다. 거부한 기록은 감사 로그에 남습니다.")
+	default:
+		c.web.Logf("%s: %v", what, err)
+		c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", text)
+	}
+}
+
+// back sends the browser to a list, with a line about what was done.
+func (c *Console) back(w http.ResponseWriter, r *http.Request, to, text string, bad bool) {
+	c.flash(w, r, text, bad)
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // flash leaves a line for the next page: what the request before it did.
@@ -403,9 +441,7 @@ func (c *Console) person(h func(w http.ResponseWriter, r *http.Request, me who))
 		id, err := c.cfg.Keys.Session(r.Context(), p)
 		switch {
 		case keyclient.NoSession(err):
-			clearSession(w)
-			c.flash(w, r, "로그인 시간이 끝났습니다. 다시 로그인해 주세요.", true)
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			c.loginAgain(w, r)
 		case keyclient.Unavailable(err):
 			c.down(w, err)
 		case err != nil:
@@ -429,7 +465,7 @@ type navItem struct {
 var areas = []navItem{{Label: "접속 통제", Href: "/requests"}, {Label: "키 관리"}, {Label: "시스템"}}
 
 var menu = []navItem{{Label: "모니터링"}, {Label: "접속 승인"}, {Label: "세션 기록"}, {Label: "접근 정책"}, {Label: "금고"},
-	{Label: "보안 점검"}, {Label: "로그 점검"}, {Label: "사용자 · 역할"}, {Label: "계정 · 권한 결재", Href: "/requests"}, {Label: "방화벽"}}
+	{Label: "보안 점검"}, {Label: "로그 점검"}, {Label: "사용자 · 역할", Href: "/users"}, {Label: "계정 · 권한 결재", Href: "/requests"}, {Label: "방화벽"}}
 
 type frame struct {
 	view
@@ -438,9 +474,11 @@ type frame struct {
 	Menu  []navItem
 }
 
+// frame is the frame of a page at the path. Every page built so far
+// belongs to the first area.
 func (c *Console) frame(title, path string, me who) frame {
 	f := frame{view: c.view(title), Who: local(me.Email)}
-	mark := func(items []navItem) []navItem {
+	mark := func(items []navItem, path string) []navItem {
 		out := make([]navItem, len(items))
 		for i, it := range items {
 			it.Built, it.On = it.Href != "", it.Href == path
@@ -448,7 +486,7 @@ func (c *Console) frame(title, path string, me who) frame {
 		}
 		return out
 	}
-	f.Areas, f.Menu = mark(areas), mark(menu)
+	f.Areas, f.Menu = mark(areas, areas[0].Href), mark(menu, path)
 	return f
 }
 
@@ -468,350 +506,36 @@ func roleName(r string) string {
 	return r
 }
 
-func (c *Console) clock(t time.Time) string { return t.In(c.cfg.Location).Format("01-02 15:04") }
+// roleOrder is the order the screens list roles in.
+var roleOrder = []string{"user", "operator", "security", "key-admin", "auditor"}
 
-// ---- account applications
-
-type reqRow struct {
-	ID, Email, Local, Name, Dept, Phone, IP, Role, Reason string
-	Received, Expires, Progress                           string
-	Some, Mine                                            bool
-	Checks                                                []check
+func rolesText(roles []string) string {
+	out := make([]string, 0, len(roles))
+	for _, r := range roleOrder {
+		if contains(roles, r) {
+			out = append(out, roleName(r))
+		}
+	}
+	for _, r := range roles {
+		if !contains(roleOrder, r) {
+			out = append(out, r)
+		}
+	}
+	return strings.Join(out, " · ")
 }
 
-type check struct{ Label, Value, Kind string }
-
-type closedRow struct {
-	ID, Local, Role, Result, Kind, By, At string
-	ByMono, Resend                        bool
-}
-
-type requestsView struct {
-	frame
-	Allowed, CanDecide, CanResend bool
-	Pending                       []reqRow
-	Closed                        []closedRow
-	Detail                        *reqRow
-	Unverified, Activating        int
-	Need, Approvers               int
-}
-
-// How many closed applications the screen lists.
-const recentClosed = 20
-
-func (c *Console) row(q keyclient.Request, me who) reqRow {
-	row := reqRow{ID: q.ID, Email: q.Email, Local: local(q.Email), Name: q.Name, Dept: q.Dept, Phone: q.Phone, IP: q.IP,
-		Role: roleName(q.Role), Reason: q.Reason, Received: c.clock(q.Received), Expires: q.Expires.In(c.cfg.Location).Format("01-02")}
-	row.Progress = fmt.Sprintf("%d / %d", len(q.Approvals), q.Need)
-	first := check{"1차 승인", "아직 없음", ""}
-	for i, a := range q.Approvals {
-		row.Some = true
-		row.Mine = row.Mine || a.By == me.Email
-		if i == 0 {
-			row.Progress += " · " + local(a.By)
-			first = check{"1차 승인", local(a.By) + " · " + a.At.In(c.cfg.Location).Format("15:04"), "g"}
-		}
-	}
-	warn := map[string]bool{}
-	for _, wn := range q.Warnings {
-		warn[wn] = true
-	}
-	nets := check{"신청 IP가 관리 대역 안", "일치", "g"}
-	switch {
-	case warn["ip-outside"]:
-		nets = check{"신청 IP가 관리 대역 안", "대역 밖", "a"}
-	case warn["nets-unset"]:
-		nets = check{"신청 IP가 관리 대역 안", "관리 대역 설정 없음", ""}
-	}
-	shared := check{"같은 IP를 쓰는 다른 계정", "없음", "g"}
-	if warn["ip-shared"] {
-		shared = check{"같은 IP를 쓰는 다른 계정", "있음", "a"}
-	}
-	// The first three hold for every application on this list: the key
-	// node lists none whose mail code was not entered, takes none from
-	// outside the company's domains, and none for an address that has
-	// an account.
-	row.Checks = []check{{"이메일 인증", "인증됨", "g"}, {"회사 메일 주소", "일치", "g"}, {"같은 메일의 기존 계정", "없음", "g"}, nets, shared, first}
-	return row
-}
-
-func (c *Console) requests(w http.ResponseWriter, r *http.Request, me who) {
-	v := requestsView{frame: c.frame("계정 · 권한 결재", "/requests", me)}
-	c.takeFlash(w, r, &v.view)
-	v.Allowed = maySee(me)
-	if !v.Allowed {
-		v.Error = "이 화면은 결재 권한이 있는 사람, 보안 관리자, 감사자만 볼 수 있습니다."
-		c.render(w, http.StatusForbidden, "requests", v)
-		return
-	}
-	v.CanDecide, v.CanResend = me.Approver, me.Has("security")
-	list, unverified, err := c.cfg.Keys.Requests(r.Context(), me.p)
-	var accts []keyclient.Account
-	var approvers []keyclient.Contact
-	if err == nil {
-		accts, err = c.cfg.Keys.Accounts(r.Context(), me.p)
-	}
-	if err == nil {
-		approvers, err = c.cfg.Keys.Approvers(r.Context(), me.p)
-	}
-	if err != nil {
-		if keyclient.Unavailable(err) {
-			c.down(w, err)
-			return
-		}
-		c.web.Logf("requests: %v", err)
-		c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "신청 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
-		return
-	}
-	state := map[string]string{}
-	for _, a := range accts {
-		state[a.Email] = a.State
-		if a.State == "activating" {
-			v.Activating++
-		}
-	}
-	v.Unverified, v.Approvers, v.Need = unverified, len(approvers), 2
-	// Waiting applications oldest first: the one that has waited longest
-	// is on top. Decided ones newest first.
-	sort.SliceStable(list, func(i, j int) bool { return list[i].Received.Before(list[j].Received) })
-	var closed []keyclient.Request
-	for _, q := range list {
-		if q.State != "pending" {
-			closed = append(closed, q)
-			continue
-		}
-		v.Need = q.Need
-		v.Pending = append(v.Pending, c.row(q, me))
-	}
-	// The detail shows the application whose number was pressed, or
-	// else the one that has waited longest.
-	want := r.URL.Query().Get("id")
-	for i := range v.Pending {
-		if i == 0 || v.Pending[i].ID == want {
-			v.Detail = &v.Pending[i]
-		}
-	}
-	sort.SliceStable(closed, func(i, j int) bool {
-		a, b := closed[i].Closed, closed[j].Closed
-		return a != nil && b != nil && a.After(*b)
-	})
-	if len(closed) > recentClosed {
-		closed = closed[:recentClosed]
-	}
-	for _, q := range closed {
-		row := closedRow{ID: q.ID, Local: local(q.Email), Role: roleName(q.Role), ByMono: true}
-		if q.Closed != nil {
-			row.At = c.clock(*q.Closed)
-		}
-		switch q.State {
-		case "approved":
-			row.Result, row.Kind = "승인", "g"
-			var by []string
-			for _, a := range q.Approvals {
-				by = append(by, local(a.By))
-			}
-			row.By = strings.Join(by, " · ")
-			row.Resend = state[q.Email] == "activating"
-		case "rejected":
-			row.Result, row.Kind, row.By = "거부", "r", local(q.RejectedBy)
-		default:
-			days := int(q.Expires.Sub(q.Received).Hours() / 24)
-			row.Result, row.By, row.ByMono = "만료", fmt.Sprintf("%d일 미처리", days), false
-		}
-		v.Closed = append(v.Closed, row)
-	}
-	c.render(w, http.StatusOK, "requests", v)
-}
-
-// maySee reports whether the person may see applications. They hold
-// names, phone numbers and addresses: they are for those who decide
-// them, those who manage accounts and those who audit.
+// maySee reports whether the person may see applications and accounts.
+// The lists hold names, phone numbers and addresses: they are for those
+// who decide, those who manage accounts and those who audit. The key
+// node holds the rule; this only chooses what the page says.
 func maySee(me who) bool {
 	return me.Approver || me.Has("security") || me.Has("auditor")
 }
 
-type decideView struct {
-	view
-	Who    string
-	Reject bool
-	Reason string
-	Req    reqRow
+// kv is one line of the summary on a confirmation page.
+type kv struct {
+	K, V string
+	Mono bool
 }
 
-// find gets one waiting application. An application somebody decided a
-// moment ago is no longer one.
-func (c *Console) find(w http.ResponseWriter, r *http.Request, me who) (keyclient.Request, bool) {
-	list, _, err := c.cfg.Keys.Requests(r.Context(), me.p)
-	if err != nil {
-		if keyclient.Unavailable(err) {
-			c.down(w, err)
-		} else {
-			c.web.Logf("requests: %v", err)
-			c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "신청을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
-		}
-		return keyclient.Request{}, false
-	}
-	for _, q := range list {
-		if q.ID == r.PathValue("id") {
-			return q, true
-		}
-	}
-	c.flash(w, r, "그 신청을 찾을 수 없습니다.", true)
-	http.Redirect(w, r, "/requests", http.StatusSeeOther)
-	return keyclient.Request{}, false
-}
-
-func (c *Console) decidePage(w http.ResponseWriter, status int, me who, q keyclient.Request, reject bool, reason, errText, bad string) {
-	title := "승인 확인"
-	if reject {
-		title = "거부 확인"
-	}
-	v := decideView{view: c.view(title), Who: local(me.Email), Reject: reject, Reason: reason, Req: c.row(q, me)}
-	v.Error, v.Bad = errText, bad
-	c.render(w, status, "decide", v)
-}
-
-// decidable turns away what cannot be decided by this person now, and
-// says why on the list.
-func (c *Console) decidable(w http.ResponseWriter, r *http.Request, me who, q keyclient.Request) bool {
-	text := ""
-	switch {
-	case !me.Approver:
-		text = "결재 권한이 있는 사람만 승인하거나 거부할 수 있습니다."
-	case q.State != "pending":
-		text = q.ID + " 신청은 이미 처리됐습니다."
-	}
-	if text == "" {
-		return true
-	}
-	c.flash(w, r, text, true)
-	http.Redirect(w, r, "/requests", http.StatusSeeOther)
-	return false
-}
-
-func (c *Console) decideForm(w http.ResponseWriter, r *http.Request, me who) {
-	act := r.PathValue("act")
-	if act != "approve" && act != "reject" {
-		http.NotFound(w, r)
-		return
-	}
-	if !maySee(me) {
-		http.Redirect(w, r, "/requests", http.StatusSeeOther)
-		return
-	}
-	q, ok := c.find(w, r, me)
-	if !ok || !c.decidable(w, r, me, q) {
-		return
-	}
-	c.decidePage(w, http.StatusOK, me, q, act == "reject", "", "", "")
-}
-
-func (c *Console) decidePost(w http.ResponseWriter, r *http.Request, me who) {
-	act := r.PathValue("act")
-	if act != "approve" && act != "reject" && act != "resend" {
-		http.NotFound(w, r)
-		return
-	}
-	form, ok := c.form(w, r)
-	if !ok {
-		return
-	}
-	if !maySee(me) {
-		http.Redirect(w, r, "/requests", http.StatusSeeOther)
-		return
-	}
-	q, ok := c.find(w, r, me)
-	if !ok {
-		return
-	}
-	if act == "resend" {
-		c.resend(w, r, me, q)
-		return
-	}
-	if !c.decidable(w, r, me, q) {
-		return
-	}
-	reject := act == "reject"
-	reason := strings.TrimSpace(form.Get("reason"))
-	if form.Get("confirm") != "1" {
-		// From the list, with the reason already written: the
-		// confirmation page asks for the OTP.
-		c.decidePage(w, http.StatusOK, me, q, reject, reason, "", "")
-		return
-	}
-	otp := strings.TrimSpace(form.Get("otp"))
-	var err error
-	if reject {
-		if reason == "" {
-			c.decidePage(w, http.StatusUnprocessableEntity, me, q, true, reason, "거부 사유를 적어 주세요. 신청자에게 그대로 전달됩니다.", "reason")
-			return
-		}
-		_, err = c.cfg.Keys.Reject(r.Context(), me.p, q.ID, otp, reason)
-	} else {
-		_, err = c.cfg.Keys.Approve(r.Context(), me.p, q.ID, otp)
-	}
-	switch {
-	case err == nil:
-		done := q.ID + " 신청을 승인했습니다."
-		if reject {
-			done = q.ID + " 신청을 거부했습니다. 사유를 신청자에게 메일로 보냅니다."
-		}
-		c.flash(w, r, done, false)
-		http.Redirect(w, r, "/requests", http.StatusSeeOther)
-	case keyclient.Mismatch(err):
-		c.decidePage(w, http.StatusUnprocessableEntity, me, q, reject, reason, "OTP가 맞지 않습니다. 인증 앱의 새 번호로 다시 입력해 주세요. 한 번 쓴 번호는 다시 쓸 수 없습니다.", "otp")
-	case keyclient.Invalid(err):
-		text, bad := "입력한 내용을 다시 확인해 주세요.", ""
-		if strings.HasPrefix(keyclient.Reason(err), "reason.") {
-			text, bad = "거부 사유는 200자 안에서, 줄바꿈 없이 적어 주세요.", "reason"
-		}
-		c.decidePage(w, http.StatusUnprocessableEntity, me, q, reject, reason, text, bad)
-	case keyclient.NoSession(err):
-		clearSession(w)
-		c.flash(w, r, "로그인 시간이 끝났습니다. 다시 로그인해 주세요.", true)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-	case keyclient.Denied(err):
-		// The key node's rule: the same approver twice, or no approval
-		// right any more.
-		c.flash(w, r, q.ID+" 신청은 이 계정으로 결재할 수 없습니다. 이미 승인했거나 결재 권한이 없습니다.", true)
-		http.Redirect(w, r, "/requests", http.StatusSeeOther)
-	case keyclient.Conflict(err), keyclient.NotFound(err):
-		c.flash(w, r, q.ID+" 신청은 다른 결재자가 먼저 처리했습니다.", true)
-		http.Redirect(w, r, "/requests", http.StatusSeeOther)
-	case keyclient.TooMany(err):
-		c.decidePage(w, http.StatusTooManyRequests, me, q, reject, reason, "요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.", "")
-	case keyclient.Unavailable(err):
-		c.down(w, err)
-	default:
-		c.web.Logf("decision: %v", err)
-		c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "결재를 처리하지 못했습니다. 목록에서 상태를 확인한 뒤 다시 시도해 주세요.")
-	}
-}
-
-// resend asks for a new activation code for the account of an approved
-// application. The key node checks that the person is a security
-// administrator and that the account still waits for its activation.
-func (c *Console) resend(w http.ResponseWriter, r *http.Request, me who, q keyclient.Request) {
-	err := c.cfg.Keys.ResendActivation(r.Context(), me.p, q.Email)
-	text, bad := local(q.Email)+" 계정으로 새 활성화 코드를 보냈습니다. 앞서 보낸 코드는 쓸 수 없습니다.", false
-	switch {
-	case err == nil:
-	case keyclient.NoSession(err):
-		clearSession(w)
-		c.flash(w, r, "로그인 시간이 끝났습니다. 다시 로그인해 주세요.", true)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	case keyclient.Unavailable(err):
-		c.down(w, err)
-		return
-	case keyclient.Denied(err):
-		text, bad = "활성화 코드는 보안 관리자만 다시 보낼 수 있습니다.", true
-	case keyclient.Conflict(err), keyclient.NotFound(err):
-		text, bad = local(q.Email)+" 계정은 활성화를 기다리는 상태가 아닙니다.", true
-	default:
-		c.web.Logf("resend: %v", err)
-		text, bad = "활성화 코드를 다시 보내지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", true
-	}
-	c.flash(w, r, text, bad)
-	http.Redirect(w, r, "/requests", http.StatusSeeOther)
-}
+func (c *Console) clock(t time.Time) string { return t.In(c.cfg.Location).Format("01-02 15:04") }

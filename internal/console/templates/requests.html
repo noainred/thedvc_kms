@@ -1,16 +1,17 @@
 {{define "body"}}<div>
 <h1>계정 · 권한 결재</h1>
-<p class="lead">신청자가 포털에서 올린 계정 신청을 확인하고 승인하거나 거부합니다. 결과는 신청자에게 메일로 알립니다.</p>
+<p class="lead">신청자가 포털에서 올린 계정 신청과, 계정과 권한에 대한 그 밖의 요청을 확인하고 승인하거나 거부합니다. 결과는 요청자에게 메일로 알립니다.</p>
 </div>
 {{template "alert" .}}
 {{if .Allowed}}<div class="stats">
 <div class="stat"><div class="l">계정 신청 대기</div><div class="n">{{len .Pending}}</div><div class="s">이메일 인증을 마친 신청만</div></div>
 <div class="stat"><div class="l">이메일 인증 대기</div><div class="n">{{.Unverified}}</div><div class="s">목록에 올리지 않음 · 24시간 뒤 삭제</div></div>
 <div class="stat"><div class="l">활성화 대기</div><div class="n">{{.Activating}}</div><div class="s">승인됐지만 MFA 미등록</div></div>
+<div class="stat"><div class="l">메일 발송 실패</div><div class="n">{{.Failed}}</div><div class="s">{{.FailedText}}</div></div>
 </div>
 <section class="sec"><h2>계정 신청 대기</h2>
 <div class="tbox"><table class="t w1120"><thead><tr><th scope="col">접수 번호</th><th scope="col">계정</th><th scope="col">신청 역할</th><th scope="col">소속</th><th scope="col">신청 IP</th><th scope="col">이메일</th><th scope="col">접수 시각</th><th scope="col">승인</th><th scope="col" class="act">동작</th></tr></thead><tbody>
-{{range .Pending}}<tr><th scope="row"><a class="mono" href="/requests?id={{.ID}}#detail">{{.ID}}</a></th><td><span class="mono">{{.Local}}</span></td><td>{{.Role}}</td><td>{{.Dept}}</td><td><span class="mono">{{.IP}}</span></td><td><span class="chip g">인증됨</span></td><td><span class="mono">{{.Received}}</span></td><td><span class="chip{{if .Some}} a{{end}}">{{.Progress}}</span></td><td class="act">{{if .Mine}}<span class="chip g">내가 승인함</span>{{else if $.CanDecide}}<span class="acts"><a class="abtn{{if .Some}} fill{{end}}" href="/requests/{{.ID}}/approve">승인</a><a class="abtn red" href="/requests/{{.ID}}/reject">거부</a></span>{{end}}</td></tr>
+{{range .Pending}}<tr><th scope="row"><a class="mono" href="/requests?id={{.ID}}#detail">{{.ID}}</a></th><td><span class="mono">{{.Local}}</span></td><td>{{.Role}}</td><td>{{.Dept}}</td><td><span class="mono">{{.IP}}</span></td><td><span class="chip g">인증됨</span></td><td><span class="mono">{{.Received}}</span></td><td><span class="chip{{if .Some}} a{{end}}">{{.Progress}}</span></td><td class="act"><span class="acts">{{if and .Again $.CanResend}}<form method="post" action="/requests/{{.ID}}/mail"><button class="abtn" type="submit">메일 재발송</button></form>{{end}}{{if .Mine}}<span class="chip g">내가 승인함</span>{{else if $.CanDecide}}<a class="abtn{{if .Some}} fill{{end}}" href="/requests/{{.ID}}/approve">승인</a><a class="abtn red" href="/requests/{{.ID}}/reject">거부</a>{{end}}</span></td></tr>
 {{else}}<tr><td class="none" colspan="9">대기 중인 신청이 없습니다.</td></tr>
 {{end}}</tbody></table></div>
 <p class="note">신청은 결재 권한이 있는 사람 전원에게 가고, 그중 서로 다른 {{.Need}}명이 승인해야 합니다. 지금 결재 권한 보유자는 {{.Approvers}}명입니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 거부할 때는 사유를 적어야 하며, 그 사유가 신청자에게 메일로 갑니다. 접수 번호를 누르면 아래 신청 상세가 그 건으로 바뀝니다. 승인이나 거부를 누르면 확인 화면으로 넘어가 OTP를 입력합니다.</p>
@@ -37,11 +38,18 @@
 </form></div>
 {{end}}</div>
 </section>
-{{end}}<section class="sec"><h2>최근 처리</h2>
-<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">접수 번호</th><th scope="col">계정</th><th scope="col">역할</th><th scope="col">결과</th><th scope="col">처리한 사람</th><th scope="col">처리 시각</th><th scope="col" class="act">동작</th></tr></thead><tbody>
-{{range .Closed}}<tr><th scope="row"><span class="mono">{{.ID}}</span></th><td><span class="mono">{{.Local}}</span></td><td>{{.Role}}</td><td><span class="chip{{if .Kind}} {{.Kind}}{{end}}">{{.Result}}</span></td><td>{{if .ByMono}}<span class="mono">{{.By}}</span>{{else}}{{.By}}{{end}}</td><td><span class="mono">{{.At}}</span></td><td class="act">{{if and .Resend $.CanResend}}<span class="acts"><form method="post" action="/requests/{{.ID}}/resend"><button class="abtn" type="submit">활성화 코드 재발송</button></form></span>{{end}}</td></tr>
-{{else}}<tr><td class="none" colspan="7">처리한 신청이 없습니다.</td></tr>
+{{end}}<section class="sec"><h2>그 밖의 계정 · 권한 결재</h2>
+<div class="tbox"><table class="t w1120"><thead><tr><th scope="col">번호</th><th scope="col">종류</th><th scope="col">요청자</th><th scope="col">내용 · 사유</th><th scope="col">필요 인원</th><th scope="col">승인 현황</th><th scope="col" class="act">동작</th></tr></thead><tbody>
+{{range .Changes}}<tr><th scope="row"><span class="mono">{{.ID}}</span></th><td>{{.Kind}}</td><td><span class="mono">{{.By}}</span></td><td>{{if .To}}<span class="mono">{{.From}}</span> → <span class="mono">{{.To}}</span>{{else}}{{.What}}{{end}} · {{.Reason}}</td><td>{{.Need}}</td><td><span class="chip{{if .Some}} a{{end}}">{{.Progress}}</span></td><td class="act"><span class="acts">{{if and .Again $.CanResend}}<form method="post" action="/requests/{{.ID}}/mail"><button class="abtn" type="submit">메일 재발송</button></form>{{end}}{{if .Barred}}<span class="chip">{{.Barred}}</span>{{else if $.CanDecide}}<a class="abtn" href="/requests/{{.ID}}/approve">승인</a><a class="abtn red" href="/requests/{{.ID}}/reject">거부</a>{{end}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="7">대기 중인 요청이 없습니다.</td></tr>
 {{end}}</tbody></table></div>
-<p class="note">승인된 계정은 신청자가 활성화 코드로 비밀번호와 MFA를 등록하기 전까지 "활성화 대기"로 남아 로그인할 수 없습니다. 계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다.</p>
+<p class="note">접속 IP 변경은 결재자 1명, 역할 변경과 결재 권한 변경, MFA 초기화는 결재자 2명이 승인합니다. 요청한 사람과 대상이 된 계정은 그 건을 결재할 수 없습니다. 7일 안에 처리되지 않으면 만료됩니다. 인원과 기간은 가정한 값입니다.</p>
+</section>
+<section class="sec"><h2>최근 처리</h2>
+<div class="tbox"><table class="t w1120"><thead><tr><th scope="col">접수 번호</th><th scope="col">계정</th><th scope="col">역할 · 종류</th><th scope="col">결과</th><th scope="col">처리한 사람</th><th scope="col">처리 시각</th><th scope="col">통보 메일</th><th scope="col" class="act">동작</th></tr></thead><tbody>
+{{range .Closed}}<tr><th scope="row"><span class="mono">{{.ID}}</span></th><td><span class="mono">{{.Local}}</span></td><td>{{.Role}}</td><td><span class="chip{{if .Kind}} {{.Kind}}{{end}}">{{.Result}}</span></td><td>{{if .ByMono}}<span class="mono">{{.By}}</span>{{else}}{{.By}}{{end}}</td><td><span class="mono">{{.At}}</span></td><td><span class="chip{{if .MailKind}} {{.MailKind}}{{end}}">{{.Mail}}</span></td><td class="act"><span class="acts">{{if $.CanResend}}{{if .Again}}<form method="post" action="/requests/{{.ID}}/mail"><button class="abtn" type="submit">메일 재발송</button></form>{{end}}{{if .Resend}}<form method="post" action="/requests/{{.ID}}/resend"><button class="abtn" type="submit">활성화 코드 재발송</button></form>{{end}}{{end}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="8">처리한 신청이 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">승인된 계정은 신청자가 활성화 코드로 비밀번호와 MFA를 등록하기 전까지 "활성화 대기"로 남아 로그인할 수 없습니다. 메일은 3번까지 시도하고, 모두 실패하면 운영자에게도 알립니다. 코드가 든 메일은 다시 보내지 않고 새 코드를 만들어 보냅니다. 계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다.</p>
 </section>
 {{end}}{{end}}

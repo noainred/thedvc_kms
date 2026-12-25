@@ -259,6 +259,7 @@ func clean(t *testing.T, what string, p page) {
 // PCs and approve with an OTP each, and the account waits for its
 // activation.
 func TestFromLoginToApproval(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	id := r.apply()
 
@@ -310,10 +311,11 @@ func TestFromLoginToApproval(t *testing.T) {
 	for _, a := range areas {
 		has(t, "areas", p, a.Label)
 	}
-	if n := strings.Count(p.text, `aria-disabled="true"`); n != 12 {
-		t.Errorf("%d menus are shown as not built, not 12", n)
+	if n := strings.Count(p.text, `aria-disabled="true"`); n != 11 {
+		t.Errorf("%d menus are shown as not built, not 11", n)
 	}
-	lacks(t, "requests", p, "그 밖의 계정", "메일 재발송", "인사 정보", "통보 메일", "메일 발송 실패")
+	has(t, "requests", p, "그 밖의 계정 · 권한 결재", "대기 중인 요청이 없습니다", `<div class="l">메일 발송 실패</div><div class="n">0</div><div class="s">없음</div>`)
+	lacks(t, "requests", p, "메일 재발송", "인사 정보")
 
 	// Approving: a page that says what is approved, and takes the OTP.
 	p = r.get("/requests/" + id + "/approve")
@@ -395,6 +397,7 @@ func wrongOTP(right string) string {
 }
 
 func TestRejection(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	id := r.apply()
 	r.login(kim, kimPC)
@@ -441,6 +444,7 @@ func TestRejection(t *testing.T) {
 }
 
 func TestWhoMayDoWhat(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	// An auditor without the approval right, and a device user.
 	audit := "yoon.audit@" + kmstest.Domain
@@ -510,6 +514,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 }
 
 func TestSessions(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	id := r.apply()
 
@@ -639,6 +644,7 @@ func (down) Session(context.Context, keyclient.Person) (keyclient.Identity, erro
 }
 
 func TestWhenTheKeyNodeDoesNotServe(t *testing.T) {
+	t.Parallel()
 	c, err := New(Config{Keys: down{}, PortalURL: portalURL, MailDomain: kmstest.Domain, Port: "9444", Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
@@ -665,6 +671,7 @@ func TestWhenTheKeyNodeDoesNotServe(t *testing.T) {
 }
 
 func TestConfigIsChecked(t *testing.T) {
+	t.Parallel()
 	good := Config{Keys: down{}, PortalURL: portalURL, MailDomain: kmstest.Domain, Port: "9444"}
 	if _, err := New(good); err != nil {
 		t.Fatal(err)

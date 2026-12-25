@@ -72,3 +72,15 @@
 .card.narrow{max-width:420px}
 .btnrow form{flex:1 1 160px;display:flex;margin:0}
 .btnrow form .btn2{flex:1 1 auto}
+/* Users and roles, and the pages on which a step about an account is taken. */
+.w1140{min-width:1140px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.panel .d{font-size:14px;line-height:1.6;color:#374151}
+.panel .s{font-size:13px;line-height:1.6;color:#4B5563}
+.panel.p6{gap:6px}
+.panel .b{font-size:18px;font-weight:700}
+.steps{display:flex;flex-wrap:wrap;gap:8px}
+.steps form{margin:0}
+.opts{display:flex;flex-direction:column;border:1px solid #9CA3AF;border-radius:8px;margin:0;padding:8px 12px 12px;min-width:0}
+.opts legend{font-size:13px;font-weight:500;padding:0 4px}
+.opts[aria-invalid=true]{border-color:#B91C1C}
