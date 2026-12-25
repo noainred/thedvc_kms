@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>계정 신청 · 거부됐을 때</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1380px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 16px">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">포털 · 8443</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정 신청</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">신청하면 결재 권한이 있는 사람 2명이 승인합니다. 진행 상황은 메일로 알려 드립니다.</p></div>
+<div role="alert" style="padding: 12px 16px; border-radius: 8px; background: #FEE2E2; color: #7F1D1D; font-size: 13px; line-height: 1.6">회사 메일 주소만 받습니다.</div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="nm" style="font-size: 13px; font-weight: 500">이름</label><input id="nm" type="text" value="한○○" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="em" style="font-size: 13px; font-weight: 500">회사 이메일</label><input id="em" type="email" value="han.user@gmail.com" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; border-color: #B91C1C"><span style="font-size: 12px; color: #4B5563">회사 메일 주소만 받습니다. 이 주소가 로그인 계정이 되고, 인증번호와 결과도 이 주소로 보냅니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="dept" style="font-size: 13px; font-weight: 500">소속 부서</label><input id="dept" type="text" value="스토리지운영팀" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="tel" style="font-size: 13px; font-weight: 500">전화번호</label><input id="tel" type="tel" value="[전화번호]" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">연락용입니다. 나중에 결재 권한을 받으면 접수 메일에 결재자 연락처로 표시됩니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="ip" style="font-size: 13px; font-weight: 500">접속 IP</label><input id="ip" type="text" value="10.20.2.31" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">장비 접속 화면이나 관리 콘솔에 들어올 PC의 고정 IP 1개. 승인과 활성화가 끝나면 이 주소만 방화벽에서 허용됩니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="role" style="font-size: 13px; font-weight: 500">신청 역할</label><select id="role" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; background: #FFFFFF"><option>장비 사용자 · 허가된 장비에 접속</option><option>운영자 · 노드 상태, 백업, 봉인 해제</option><option>보안 관리자 · 접근 정책과 금고</option><option>키 관리자 · 키와 호출자 정책</option><option>감사자 · 기록 열람과 검증</option></select><span style="font-size: 12px; color: #4B5563">역할은 하나만 신청할 수 있습니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 역할을 더하려면 계정이 만들어진 뒤 따로 요청합니다.</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="why" style="font-size: 13px; font-weight: 500">신청 사유</label><textarea id="why" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical">스토리지 장비 점검</textarea></div>
+<button type="button" style="height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">인증번호 받기</button>
+<a href="Login.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">로그인으로 돌아가기</a>
+</main>
+<p style="margin: 0; width: 100%; max-width: 480px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 포털의 다른 화면도 같습니다. 입력이 거부되면 제목 아래에 이유를 한 줄로 알리고, 해당 칸의 테두리를 붉게 하고, 입력한 내용은 그대로 둡니다. 비밀번호와 코드는 다시 채워 주지 않습니다. 코드가 틀렸을 때는 틀렸다는 것만 알립니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1380}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

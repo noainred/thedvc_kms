@@ -1,0 +1,5 @@
+{
+  "method": "password",
+  "required": 1,
+  "validity_days": 90
+}

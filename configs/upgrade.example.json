@@ -1,0 +1,10 @@
+{
+  "root": "/opt/dvc-kms",
+  "trusted_keys": "/etc/dvc-kms/release-keys.json",
+  "audit_log": "/var/log/dvc-upgrade/audit.log",
+  "restart": ["/usr/bin/systemctl", "restart", "dvc-kmsd.service"],
+  "admin_socket": "/run/dvc-kms/admin.sock",
+  "health_timeout_seconds": 60,
+  "keep": 2,
+  "max_validity_days": 90
+}

@@ -1,0 +1,87 @@
+# the DVC Gate KMS key node.
+#
+# The program is not part of the package that installs this file: it is put
+# under /opt/dvc-kms by dvc-upgrade, from a signed release, and replaced the
+# same way. The service account can read it and cannot change it.
+#
+# The key node comes up sealed after every start. Someone has to unseal it
+# with key shares; nothing here does that, and nothing should.
+
+[Unit]
+Description=the DVC Gate KMS key node
+After=network-online.target
+Wants=network-online.target
+# No release installed yet, or no configuration written yet: say so in the
+# status instead of failing in a loop.
+ConditionPathExists=/opt/dvc-kms/current/bin/kmsd
+ConditionPathExists=/etc/dvc-kms/kmsd.json
+
+[Service]
+Type=exec
+User=dvc-kms
+Group=dvc-kms
+ExecStart=/opt/dvc-kms/current/bin/kmsd server -config /etc/dvc-kms/kmsd.json
+Restart=on-failure
+RestartSec=5s
+# Stopping seals: the process drops its keys and exits. Give it the time.
+TimeoutStopSec=30s
+
+# Keys stay out of swap and out of core dumps. The key node asks the kernel
+# for both itself and reports the result in its status ("memory locked",
+# "core dumps off"); these lines are what lets it succeed.
+#
+# Locking is allowed twice over: by the limit, and by CAP_IPC_LOCK, the one
+# capability this service keeps. The capability permits nothing the limit
+# does not already permit. It is here because some hosts (containers, for
+# one) do not let the service manager raise the limit, and the key node
+# would then run with its keys unlocked.
+LimitMEMLOCK=infinity
+CapabilityBoundingSet=CAP_IPC_LOCK
+AmbientCapabilities=CAP_IPC_LOCK
+LimitCORE=0
+MemorySwapMax=0
+
+# The only places it may write. /run/dvc-kms holds the local admin socket,
+# which root reaches and no other account does.
+StateDirectory=dvc-kms
+StateDirectoryMode=0700
+LogsDirectory=dvc-kms
+LogsDirectoryMode=0700
+RuntimeDirectory=dvc-kms
+RuntimeDirectoryMode=0700
+UMask=0077
+
+# No other privilege, and none to be gained.
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+# What it sees of the machine.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+KeyringMode=private
+RemoveIPC=yes
+
+# What it may ask of the kernel. It listens on TCP for the key API and on
+# a Unix socket for local administration; nothing else.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

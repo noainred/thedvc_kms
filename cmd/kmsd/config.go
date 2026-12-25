@@ -1,0 +1,138 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+
+	"github.com/noainred/thedvc_kms/internal/api"
+)
+
+const defaultConfigPath = "/etc/dvc-kms/kmsd.json"
+
+// Config is the key node's configuration file.
+type Config struct {
+	// Region is this key node's region, such as "kr". It names the vault
+	// key and is bound into every vault secret.
+	Region string `json:"region"`
+	// DataDir holds the store file. Required.
+	DataDir string `json:"data_dir"`
+	// AuditDir holds the audit log. Defaults to DataDir. Putting it on
+	// another disk keeps a full data disk from stopping the audit log,
+	// and the other way round.
+	AuditDir string `json:"audit_dir,omitempty"`
+	// AdminSocket is the path of the local admin socket. Defaults to
+	// "admin.sock" in DataDir.
+	AdminSocket string `json:"admin_socket,omitempty"`
+	// Listen is the address and port of the key API, such as
+	// "10.20.0.11:8200". Empty means no network listener: only the local
+	// admin socket.
+	Listen string `json:"listen,omitempty"`
+	// TLS is required when Listen is set.
+	TLS struct {
+		Cert     string `json:"cert"`      // this node's certificate
+		Key      string `json:"key"`       // and its private key
+		ClientCA string `json:"client_ca"` // CA that signs the callers' certificates
+	} `json:"tls"`
+	// Clients lists who may call the key API and what each may do.
+	Clients []api.Client `json:"clients,omitempty"`
+	// Accounts turns on the account directory: applications, approvals
+	// and logins are kept and checked in the key node. It needs Mail.
+	Accounts *AccountsConfig `json:"accounts,omitempty"`
+	// Mail is the company mail server the key node sends the account
+	// mails through.
+	Mail *MailConfig `json:"mail,omitempty"`
+}
+
+// AccountsConfig is the "accounts" part of the configuration.
+type AccountsConfig struct {
+	// Domains are the company's mail domains. An address in another
+	// domain cannot apply for an account.
+	Domains []string `json:"domains"`
+	// ManagementNets are the networks, such as "10.20.0.0/16", an
+	// applicant's IP is expected in. An IP outside them is shown to the
+	// approvers with a warning.
+	ManagementNets []string `json:"management_nets,omitempty"`
+	// Issuer is the name the authenticator app shows for the OTP.
+	// Defaults to "the DVC Gate KMS".
+	Issuer string `json:"issuer,omitempty"`
+
+	nets []netip.Prefix
+}
+
+// MailConfig is the "mail" part of the configuration. The connection is
+// always encrypted and the server's certificate always checked.
+type MailConfig struct {
+	// Server is the mail server as "host:port". The host has to be the
+	// name in the server's certificate.
+	Server string `json:"server"`
+	// TLS is "starttls" (the default; port 587) or "tls" (port 465).
+	TLS string `json:"tls,omitempty"`
+	// CAFile is the CA that signed the mail server's certificate, as a
+	// PEM file. Empty means the CAs the system trusts.
+	CAFile string `json:"ca_file,omitempty"`
+	// Username is the key node's user name at a mail server that wants
+	// a login. The password is not written here or in any file: it is
+	// entered with "kmsd mail-password" and kept encrypted in the key
+	// node. Empty means the mail server takes mail without a login.
+	Username string `json:"username,omitempty"`
+	// From is the sender address.
+	From string `json:"from"`
+	// Contact is printed in the mails as who to tell when a mail was not
+	// expected: the security team's address or phone number.
+	Contact string `json:"contact"`
+}
+
+func loadConfig(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if cfg.DataDir == "" {
+		return nil, errors.New("configuration: data_dir is required")
+	}
+	if cfg.Region == "" {
+		return nil, errors.New("configuration: region is required")
+	}
+	if cfg.AuditDir == "" {
+		cfg.AuditDir = cfg.DataDir
+	}
+	if cfg.AdminSocket == "" {
+		cfg.AdminSocket = filepath.Join(cfg.DataDir, "admin.sock")
+	}
+	if cfg.Listen != "" && (cfg.TLS.Cert == "" || cfg.TLS.Key == "" || cfg.TLS.ClientCA == "") {
+		return nil, errors.New("configuration: listen needs tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
+	}
+	switch {
+	case cfg.Accounts != nil && cfg.Mail == nil:
+		return nil, errors.New("configuration: accounts needs mail; codes for applying and logging in go out by mail")
+	case cfg.Accounts == nil && cfg.Mail != nil:
+		return nil, errors.New("configuration: mail is set but accounts is not; the key node sends account mails only")
+	}
+	if cfg.Accounts != nil {
+		if len(cfg.Accounts.Domains) == 0 {
+			return nil, errors.New("configuration: accounts.domains is required: the company's mail domains")
+		}
+		for _, s := range cfg.Accounts.ManagementNets {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("configuration: accounts.management_nets: %q is not a network such as 10.20.0.0/16", s)
+			}
+			cfg.Accounts.nets = append(cfg.Accounts.nets, p.Masked())
+		}
+		if cfg.Accounts.Issuer == "" {
+			cfg.Accounts.Issuer = "the DVC Gate KMS"
+		}
+	}
+	return &cfg, nil
+}

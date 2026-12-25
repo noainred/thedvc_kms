@@ -1,0 +1,3 @@
+# The account the key node runs as. It has no password, no shell and no
+# home, and owns only its data and its audit log.
+u dvc-kms - "the DVC Gate KMS key node" - /sbin/nologin

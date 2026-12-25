@@ -1,0 +1,693 @@
+package account
+
+import (
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/storage"
+)
+
+// Admin is a first administrator, registered by hand at installation.
+type Admin struct {
+	Name     string
+	Email    string
+	Phone    string
+	IP       string
+	Roles    []string
+	Approver bool
+}
+
+// Application is what the application form holds.
+type Application struct {
+	Name   string
+	Email  string
+	Dept   string
+	Phone  string
+	IP     string
+	Role   string // one role; more are asked for once the account exists
+	Reason string
+}
+
+// Warnings on an application.
+const (
+	WarnIPShared  = "ip-shared"  // another account uses the same IP
+	WarnIPOutside = "ip-outside" // the IP is outside the management networks
+)
+
+// as names a person as the actor of a record, with the node the request
+// came through as its source.
+func as(a kms.Actor, person string) kms.Actor {
+	via := a.Name
+	if a.Source != "" {
+		via += " " + a.Source
+	}
+	return kms.Actor{Name: person, Source: "via " + via}
+}
+
+func (d *Directory) person(email, name, phone, ip string) (string, string, string, string, error) {
+	email, dom, err := normEmail(email)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if !d.domains[dom] {
+		return "", "", "", "", invalidAs("email.domain", "only company mail addresses are accepted")
+	}
+	if name, err = text("the name", name, 80, true); err != nil {
+		return "", "", "", "", err
+	}
+	if phone = strings.TrimSpace(phone); !phoneRE.MatchString(phone) {
+		return "", "", "", "", invalidAs("phone", "that is not a phone number")
+	}
+	if ip, err = checkIP(ip); err != nil {
+		return "", "", "", "", err
+	}
+	return email, name, phone, ip, nil
+}
+
+type issued struct {
+	id   string
+	code string // as mailed; a secret
+	rec  activation
+}
+
+// newActivation makes an activation code. Its first group says which
+// record it belongs to, so that wrong guesses can be counted against it;
+// the other four groups are the secret, 100 bits of it.
+func (d *Directory) newActivation(a kms.Actor, email string) (issued, error) {
+	id, err := d.letters(5)
+	if err != nil {
+		return issued{}, err
+	}
+	secret, err := d.letters(20)
+	if err != nil {
+		return issued{}, err
+	}
+	cipher, err := d.seal(a, "activation", email, []byte(secret))
+	if err != nil {
+		return issued{}, err
+	}
+	return issued{id: id, code: group(id + secret), rec: activation{Email: email, Secret: cipher, Expires: d.now().UTC().Add(ActivationTTL)}}, nil
+}
+
+func putActivation(tx *storage.Tx, acct *account, is issued) error {
+	if tx.Get(storage.BucketAcctAux, auxActivation+is.id) != nil {
+		return fmt.Errorf("account: an activation code could not be issued; try again")
+	}
+	if acct.ActivationID != "" {
+		if err := tx.Delete(storage.BucketAcctAux, auxActivation+acct.ActivationID); err != nil {
+			return err
+		}
+	}
+	acct.ActivationID = is.id
+	acct.PendingOTP = ""
+	return put(tx, storage.BucketAcctAux, auxActivation+is.id, is.rec)
+}
+
+// SetupDone reports whether the first administrators have been
+// registered. After that, accounts come only from applications.
+func (d *Directory) SetupDone() (bool, error) {
+	done := false
+	err := d.store.View(func(tx *storage.Tx) error {
+		done = tx.Get(storage.BucketAcctAux, auxSetup) != nil
+		return nil
+	})
+	return done, err
+}
+
+// Bootstrap registers the first administrators. It works once, on an
+// empty directory: right after installation there is nobody to approve
+// anyone. Each of them still has to activate the account with the code
+// mailed to them, like everyone after them.
+func (d *Directory) Bootstrap(a kms.Actor, admins []Admin) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now().UTC()
+	var accts []*account
+	var codes []issued
+	seen := map[string]bool{}
+	nApprovers, nAuditors := 0, 0
+	for _, ad := range admins {
+		email, name, phone, ip, err := d.person(ad.Email, ad.Name, ad.Phone, ad.IP)
+		if err != nil {
+			return fmt.Errorf("%s: %w", ad.Email, err)
+		}
+		if err := CheckRoles(ad.Roles); err != nil {
+			return fmt.Errorf("%s: %w", email, err)
+		}
+		if seen[email] {
+			return invalid("%s is listed twice", email)
+		}
+		seen[email] = true
+		if ad.Approver {
+			nApprovers++
+		}
+		if len(ad.Roles) == 1 && ad.Roles[0] == RoleAuditor {
+			nAuditors++
+		}
+		accts = append(accts, &account{
+			Email: email, Name: name, Phone: phone, IP: ip, Roles: append([]string{}, ad.Roles...),
+			Approver: ad.Approver, State: StateActivating, Request: "setup", Created: now,
+		})
+	}
+	if nApprovers < MinApprovers {
+		return invalid("at least %d people must hold the approval right; there are %d", MinApprovers, nApprovers)
+	}
+	if nAuditors < 1 {
+		return invalid("at least one auditor is required")
+	}
+	for _, acct := range accts {
+		is, err := d.newActivation(a, acct.Email)
+		if err != nil {
+			return err
+		}
+		codes = append(codes, is)
+	}
+	return d.change(a, func(tx *storage.Tx) (outcome, error) {
+		if tx.Get(storage.BucketAcctAux, auxSetup) != nil {
+			return outcome{}, fmt.Errorf("%w: the first administrators were registered already", ErrState)
+		}
+		n := 0
+		if err := each(tx, storage.BucketAccounts, "", func(string, *account) error { n++; return nil }); err != nil {
+			return outcome{}, err
+		}
+		if n > 0 {
+			return outcome{}, fmt.Errorf("%w: the directory is not empty", ErrState)
+		}
+		out := outcome{action: "account.setup", target: "first administrators", detail: map[string]string{"count": strconv.Itoa(len(accts))}}
+		for i, acct := range accts {
+			if err := putActivation(tx, acct, codes[i]); err != nil {
+				return outcome{}, err
+			}
+			if err := put(tx, storage.BucketAccounts, acct.Email, acct); err != nil {
+				return outcome{}, err
+			}
+			who := strings.Join(acct.Roles, "+")
+			if acct.Approver {
+				who += ", approver"
+			}
+			out.detail["admin."+strconv.Itoa(i+1)] = acct.Email + " (" + who + ")"
+			out.mails = append(out.mails, Mail{Kind: MailActivationCode, To: acct.Email, Name: acct.Name, Account: acct.Email,
+				Role: strings.Join(acct.Roles, ","), Code: codes[i].code, TTL: ActivationTTL, At: now})
+		}
+		return out, put(tx, storage.BucketAcctAux, auxSetup, map[string]time.Time{"closed": now})
+	})
+}
+
+// Signup takes an application and mails a code to its address. Nothing
+// is received until the code comes back through VerifyEmail.
+//
+// The handle it returns names the application for that step. An address
+// that already has an account gets a handle too, and a mail saying so,
+// and nothing more: the caller cannot tell the two apart.
+func (d *Directory) Signup(a kms.Actor, app Application) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	email, name, phone, ip, err := d.person(app.Email, app.Name, app.Phone, app.IP)
+	if err != nil {
+		return "", err
+	}
+	dept, err := text("the department", app.Dept, 80, true)
+	if err != nil {
+		return "", err
+	}
+	reason, err := text("the reason", app.Reason, 500, true)
+	if err != nil {
+		return "", err
+	}
+	if err := CheckRoles([]string{app.Role}); err != nil {
+		return "", err
+	}
+	raw, err := d.random(32)
+	if err != nil {
+		return "", err
+	}
+	handle := hex.EncodeToString(raw)
+	code, err := d.digits(6)
+	if err != nil {
+		return "", err
+	}
+	cipher, err := d.seal(a, "signup-code", keyOf(handle), []byte(code))
+	if err != nil {
+		return "", err
+	}
+	now := d.now().UTC()
+	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
+		var recent []time.Time
+		if old, err := get[[]time.Time](tx, storage.BucketAcctAux, auxRate+email); err == nil {
+			for _, t := range *old {
+				if now.Sub(t) < 24*time.Hour {
+					recent = append(recent, t)
+				}
+			}
+		} else if err != ErrNotFound {
+			return outcome{}, err
+		}
+		out := outcome{action: "account.signup", target: email, detail: map[string]string{"role": app.Role}}
+		if len(recent) >= SignupsPerDay {
+			out.result = ErrTooMany
+			return out, nil
+		}
+		if err := put(tx, storage.BucketAcctAux, auxRate+email, append(recent, now)); err != nil {
+			return outcome{}, err
+		}
+		req := request{Email: email, Name: name, Dept: dept, Phone: phone, IP: ip, Role: app.Role, Reason: reason,
+			State: reqUnverified, Code: cipher, CodeExpires: now.Add(MailCodeTTL), CodeSends: 1, Created: now}
+		if tx.Get(storage.BucketAccounts, email) != nil {
+			req.State = reqDecoy
+			out.denied = true
+			out.detail["reason"] = "the address has an account"
+			out.mails = []Mail{{Kind: MailExists, To: email, Account: email, At: now}}
+		} else {
+			out.mails = []Mail{{Kind: MailSignupCode, To: email, Name: name, Code: code, TTL: MailCodeTTL, At: now}}
+		}
+		return out, put(tx, storage.BucketRequests, "h/"+keyOf(handle), req)
+	})
+	if err != nil {
+		return "", err
+	}
+	return handle, nil
+}
+
+// ResendSignupCode mails a new code for an application that is waiting
+// for one. The old code stops working.
+func (d *Directory) ResendSignupCode(a kms.Actor, handle string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	code, err := d.digits(6)
+	if err != nil {
+		return err
+	}
+	cipher, err := d.seal(a, "signup-code", keyOf(handle), []byte(code))
+	if err != nil {
+		return err
+	}
+	now := d.now().UTC()
+	key := "h/" + keyOf(handle)
+	return d.change(a, func(tx *storage.Tx) (outcome, error) {
+		out := outcome{action: "account.signup.resend"}
+		req, err := get[request](tx, storage.BucketRequests, key)
+		if err == ErrNotFound {
+			out.result = ErrCode
+			return out, nil
+		} else if err != nil {
+			return outcome{}, err
+		}
+		out.target = req.Email
+		if req.CodeSends >= CodeSends {
+			out.result = ErrTooMany
+			return out, nil
+		}
+		req.CodeSends++
+		req.Code, req.CodeExpires, req.CodeTries = cipher, now.Add(MailCodeTTL), 0
+		if req.State == reqUnverified {
+			out.mails = []Mail{{Kind: MailSignupCode, To: req.Email, Name: req.Name, Code: code, TTL: MailCodeTTL, At: now}}
+		}
+		return out, put(tx, storage.BucketRequests, key, req)
+	})
+}
+
+// VerifyEmail takes the code from the mail. When it matches, the
+// application is received: it gets its number, goes to the approvers, and
+// the applicant is told who they are.
+func (d *Directory) VerifyEmail(a kms.Actor, handle, code string) (Receipt, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key := "h/" + keyOf(handle)
+	var req *request
+	err := d.store.View(func(tx *storage.Tx) (err error) {
+		req, err = get[request](tx, storage.BucketRequests, key)
+		return err
+	})
+	now := d.now().UTC()
+	match := false
+	const action = "account.signup.verify"
+	switch {
+	case err == ErrNotFound:
+		return Receipt{}, d.refuse(a, action, "", "no such application", ErrCode)
+	case err != nil:
+		return Receipt{}, err
+	case now.Before(req.CodeExpires):
+		// The stored code is opened and compared for an application that
+		// can never be received, too: the answer takes the same steps.
+		want, err := d.open(a, "signup-code", keyOf(handle), req.Code)
+		if err != nil {
+			return Receipt{}, err
+		}
+		match = same(string(want), strings.TrimSpace(code)) && req.State == reqUnverified
+	}
+	var rcpt Receipt
+	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
+		out := outcome{action: action, target: req.Email}
+		if !match {
+			req.CodeTries++
+			out.result = ErrCode
+			if req.CodeTries >= CodeTries {
+				out.detail = map[string]string{"note": "too many wrong codes; the application is discarded"}
+				return out, tx.Delete(storage.BucketRequests, key)
+			}
+			return out, put(tx, storage.BucketRequests, key, req)
+		}
+		// The address is the applicant's: the code proved it. What follows
+		// can be said outright.
+		if tx.Get(storage.BucketAccounts, req.Email) != nil {
+			out.result = invalid("this address has an account already")
+			return out, tx.Delete(storage.BucketRequests, key)
+		}
+		waiting := false
+		if err := each(tx, storage.BucketRequests, "R-", func(_ string, o *request) error {
+			waiting = waiting || (o.State == ReqPending && o.Email == req.Email)
+			return nil
+		}); err != nil {
+			return outcome{}, err
+		}
+		if waiting {
+			out.result = invalid("an application for this address is waiting for approval already")
+			return out, tx.Delete(storage.BucketRequests, key)
+		}
+		n := 0
+		if c, err := get[int](tx, storage.BucketAcctAux, auxCounter); err == nil {
+			n = *c
+		} else if err != ErrNotFound {
+			return outcome{}, err
+		}
+		n++
+		if err := put(tx, storage.BucketAcctAux, auxCounter, n); err != nil {
+			return outcome{}, err
+		}
+		req.ID = fmt.Sprintf("R-%04d", n)
+		req.State, req.Received, req.Expires = ReqPending, now, now.Add(RequestTTL)
+		req.Code, req.CodeTries, req.CodeExpires = "", 0, time.Time{}
+		as, err := approvers(tx)
+		if err != nil {
+			return outcome{}, err
+		}
+		rcpt = Receipt{ID: req.ID, IP: req.IP, Expires: req.Expires, Need: NeedApprovals, Approvers: contacts(as)}
+		out.target = req.ID
+		out.detail = map[string]string{"account": req.Email, "role": req.Role, "ip": req.IP}
+		out.mails = append(out.mails, Mail{Kind: MailReceipt, To: req.Email, Name: req.Name, Account: req.Email, Request: req.ID,
+			Role: req.Role, At: now, Expires: req.Expires, Approvers: rcpt.Approvers})
+		for _, ap := range as {
+			out.mails = append(out.mails, Mail{Kind: MailApprovalRequest, To: ap.Email, Name: req.Name, Dept: req.Dept,
+				Request: req.ID, Role: req.Role, Reason: req.Reason, At: now})
+		}
+		if err := tx.Delete(storage.BucketRequests, key); err != nil {
+			return outcome{}, err
+		}
+		return out, put(tx, storage.BucketRequests, req.ID, req)
+	})
+	if err != nil {
+		return Receipt{}, err
+	}
+	return rcpt, nil
+}
+
+func (d *Directory) reqInfo(tx *storage.Tx, r *request) (RequestInfo, error) {
+	info := RequestInfo{ID: r.ID, Email: r.Email, Name: r.Name, Dept: r.Dept, Phone: r.Phone, IP: r.IP, Role: r.Role,
+		Reason: r.Reason, State: r.State, Received: r.Received, Expires: r.Expires, Closed: r.Closed,
+		Approvals: append([]Approval{}, r.Approvals...), RejectedBy: r.RejectedBy, RejectReason: r.RejectReason}
+	if r.State != ReqPending {
+		return info, nil
+	}
+	shared := false
+	if err := each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
+		shared = shared || a.IP == r.IP
+		return nil
+	}); err != nil {
+		return info, err
+	}
+	if shared {
+		info.Warnings = append(info.Warnings, WarnIPShared)
+	}
+	if ip, err := netip.ParseAddr(r.IP); err == nil && len(d.nets) > 0 {
+		inside := false
+		for _, n := range d.nets {
+			inside = inside || n.Contains(ip)
+		}
+		if !inside {
+			info.Warnings = append(info.Warnings, WarnIPOutside)
+		}
+	}
+	return info, nil
+}
+
+// Requests lists the applications that were received, newest first, and
+// counts those still waiting for their mail code. The approvers see only
+// that count: an application nobody has confirmed is not shown to them.
+func (d *Directory) Requests() (list []RequestInfo, unverified int, err error) {
+	err = d.store.View(func(tx *storage.Tx) error {
+		return each(tx, storage.BucketRequests, "", func(key string, r *request) error {
+			if strings.HasPrefix(key, "h/") {
+				if r.State == reqUnverified {
+					unverified++
+				}
+				return nil
+			}
+			info, err := d.reqInfo(tx, r)
+			list = append(list, info)
+			return err
+		})
+	})
+	sort.Slice(list, func(i, j int) bool { return list[i].ID > list[j].ID })
+	return list, unverified, err
+}
+
+// decide is the common part of Approve and Reject: the approver proves
+// who they are with a fresh OTP, and the application must be waiting.
+func (d *Directory) decide(a kms.Actor, id, approver, otp, action string, prepare func(email string) error, fn func(tx *storage.Tx, req *request, now time.Time, out *outcome) error) (RequestInfo, error) {
+	who, step, err := d.reauth(a, approver, otp, action, id, func(acct *account) bool { return acct.Approver })
+	if err != nil {
+		return RequestInfo{}, err
+	}
+	if prepare != nil && strings.HasPrefix(id, "R-") {
+		// Whatever needs the key node's keys is made ready here, before
+		// the store is locked for the change.
+		email := ""
+		err := d.store.View(func(tx *storage.Tx) error {
+			if req, err := get[request](tx, storage.BucketRequests, id); err == nil {
+				email = req.Email
+			} else if err != ErrNotFound {
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return RequestInfo{}, err
+		}
+		if email != "" {
+			if err := prepare(email); err != nil {
+				return RequestInfo{}, err
+			}
+		}
+	}
+	now := d.now().UTC()
+	var info RequestInfo
+	err = d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
+		out := outcome{action: action, target: id, detail: map[string]string{"by": who.Email}}
+		if err := accepted(tx, who.Email, step); err != nil {
+			return outcome{}, err
+		}
+		if !strings.HasPrefix(id, "R-") {
+			out.result = ErrNotFound
+			return out, nil
+		}
+		req, err := get[request](tx, storage.BucketRequests, id)
+		if err == ErrNotFound {
+			out.result = ErrNotFound
+			return out, nil
+		} else if err != nil {
+			return outcome{}, err
+		}
+		switch {
+		case req.State != ReqPending || !now.Before(req.Expires):
+			out.result = fmt.Errorf("%w: %s is not waiting for approval", ErrState, id)
+		default:
+			for _, ap := range req.Approvals {
+				if ap.By == who.Email {
+					out.result = fmt.Errorf("%w: %s gave an approval already", ErrDenied, who.Email)
+				}
+			}
+		}
+		if out.result != nil {
+			return out, nil
+		}
+		if err := fn(tx, req, now, &out); err != nil {
+			return outcome{}, err
+		}
+		if out.result != nil {
+			return out, nil
+		}
+		if err := put(tx, storage.BucketRequests, id, req); err != nil {
+			return outcome{}, err
+		}
+		info, err = d.reqInfo(tx, req)
+		return out, err
+	})
+	return info, err
+}
+
+// Approve records one approver's yes. With the second, from a different
+// approver, the account is created with the role that was asked for,
+// waiting for activation, and its activation code is mailed.
+func (d *Directory) Approve(a kms.Actor, id, approver, otp string) (RequestInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// The activation code is made ahead; it is used only if this turns
+	// out to be the approval that completes the request.
+	var is issued
+	prepare := func(email string) (err error) {
+		is, err = d.newActivation(a, email)
+		return err
+	}
+	return d.decide(a, id, approver, otp, "account.request.approve", prepare, func(tx *storage.Tx, req *request, now time.Time, out *outcome) error {
+		req.Approvals = append(req.Approvals, Approval{By: out.detail["by"], At: now})
+		out.detail["approvals"] = fmt.Sprintf("%d of %d", len(req.Approvals), NeedApprovals)
+		if len(req.Approvals) < NeedApprovals {
+			return nil
+		}
+		if tx.Get(storage.BucketAccounts, req.Email) != nil {
+			out.result = fmt.Errorf("%w: %s has an account already", ErrState, req.Email)
+			return nil
+		}
+		by := make([]string, 0, len(req.Approvals))
+		for _, ap := range req.Approvals {
+			by = append(by, ap.By)
+		}
+		acct := &account{Email: req.Email, Name: req.Name, Dept: req.Dept, Phone: req.Phone, IP: req.IP,
+			Roles: []string{req.Role}, State: StateActivating, Request: req.ID, ApprovedBy: by, Created: now}
+		if err := putActivation(tx, acct, is); err != nil {
+			return err
+		}
+		req.State, req.Closed = ReqApproved, now
+		out.mails = append(out.mails, Mail{Kind: MailApproved, To: req.Email, Name: req.Name, Account: req.Email, Request: req.ID,
+			Role: req.Role, Code: is.code, TTL: ActivationTTL, By: by, At: now})
+		return put(tx, storage.BucketAccounts, acct.Email, acct)
+	})
+}
+
+// Reject ends an application. One approver is enough, and a reason is
+// required: it is what the applicant is told.
+func (d *Directory) Reject(a kms.Actor, id, approver, otp, reason string) (RequestInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	reason, err := text("the reason", reason, 500, true)
+	if err != nil {
+		return RequestInfo{}, err
+	}
+	return d.decide(a, id, approver, otp, "account.request.reject", nil, func(tx *storage.Tx, req *request, now time.Time, out *outcome) error {
+		req.State, req.Closed, req.RejectedBy, req.RejectReason = ReqRejected, now, out.detail["by"], reason
+		out.mails = append(out.mails, Mail{Kind: MailRejected, To: req.Email, Name: req.Name, Account: req.Email, Request: req.ID,
+			Role: req.Role, Reason: reason, By: []string{req.RejectedBy}, At: now})
+		return nil
+	})
+}
+
+// Sweep does what time does: applications nobody confirmed are dropped
+// after a day, applications nobody decided expire after seven, accounts
+// nobody activated are removed after thirty, and used-up codes go.
+// It reports how many things it changed.
+func (d *Directory) Sweep(a kms.Actor) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now().UTC()
+	due := 0
+	scan := func(tx *storage.Tx, apply bool, out *outcome) error {
+		n := map[string]int{}
+		var as []*account
+		if apply {
+			var err error
+			if as, err = approvers(tx); err != nil {
+				return err
+			}
+		}
+		var del [][2]string
+		err := each(tx, storage.BucketRequests, "", func(key string, r *request) error {
+			switch {
+			case strings.HasPrefix(key, "h/") && now.Sub(r.Created) >= UnverifiedTTL:
+				n["unverified"]++
+				del = append(del, [2]string{storage.BucketRequests, key})
+			case r.State == ReqPending && !now.Before(r.Expires):
+				n["expired"]++
+				if apply {
+					r.State, r.Closed = ReqExpired, now
+					out.mails = append(out.mails, Mail{Kind: MailExpired, To: r.Email, Name: r.Name, Account: r.Email, Request: r.ID, At: now})
+					for _, ap := range as {
+						out.mails = append(out.mails, Mail{Kind: MailExpired, To: ap.Email, Name: r.Name, Account: r.Email, Request: r.ID, At: now})
+					}
+					return put(tx, storage.BucketRequests, key, r)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		err = each(tx, storage.BucketAccounts, "", func(key string, acct *account) error {
+			if acct.State == StateActivating && now.Sub(acct.Created) >= ActivationWindow {
+				n["not-activated"]++
+				del = append(del, [2]string{storage.BucketAccounts, key})
+				if acct.ActivationID != "" {
+					del = append(del, [2]string{storage.BucketAcctAux, auxActivation + acct.ActivationID})
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		err = each(tx, storage.BucketAcctAux, auxTicket, func(key string, t *ticket) error {
+			if !now.Before(t.CodeExpires) {
+				n["tickets"]++
+				del = append(del, [2]string{storage.BucketAcctAux, key})
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		err = each(tx, storage.BucketAcctAux, auxRate, func(key string, ts *[]time.Time) error {
+			for _, t := range *ts {
+				if now.Sub(t) < 24*time.Hour {
+					return nil
+				}
+			}
+			n["rates"]++
+			del = append(del, [2]string{storage.BucketAcctAux, key})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		due = 0
+		for k, v := range n {
+			due += v
+			if apply {
+				out.detail[k] = strconv.Itoa(v)
+			}
+		}
+		if apply {
+			for _, kv := range del {
+				if err := tx.Delete(kv[0], kv[1]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	// Most of the time there is nothing to do, and then nothing is
+	// written, to the store or to the audit log.
+	if err := d.store.View(func(tx *storage.Tx) error { return scan(tx, false, nil) }); err != nil || due == 0 {
+		return 0, err
+	}
+	err := d.change(a, func(tx *storage.Tx) (outcome, error) {
+		out := outcome{action: "account.sweep", detail: map[string]string{}}
+		err := scan(tx, true, &out)
+		return out, err
+	})
+	return due, err
+}

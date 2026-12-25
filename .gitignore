@@ -2,3 +2,12 @@ __pycache__/
 docs/guide/fonts/
 docs/guide/doc.html
 docs/guide/png/
+/kmsd
+/kmsd.json
+/kms-data/
+*.test
+/docs/all/.build/
+/dist/
+/dvc-upgrade
+/dvc-release
+/dvc-portal

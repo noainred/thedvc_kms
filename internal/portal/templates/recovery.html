@@ -1,0 +1,8 @@
+{{define "body"}}<div><h1>계정이 활성화됐습니다</h1><p class="lead">아래 복구 코드 {{len .Codes}}개를 지금 적어서 안전한 곳에 보관하세요. 이 화면을 닫으면 다시 볼 수 없습니다.</p></div>
+<div class="codes">{{range .Codes}}<div><span class="mono">{{.}}</span></div>{{end}}</div>
+<div class="warn">복구 코드는 메일을 받을 수 없을 때 로그인의 이메일 인증번호를 대신합니다. 하나에 한 번만 쓸 수 있고, OTP는 그대로 필요합니다. 메일이나 메신저로 보내지 말고, PC에 파일로 저장하지 마세요.</div>
+<form class="form" method="post" action="/activate/done">
+<label class="check"><input type="checkbox" name="noted" value="yes" required> 복구 코드를 적어 두었습니다</label>
+<button class="btn" type="submit">확인하고 로그인 화면으로</button>
+</form>
+<p class="note">로그인은 신청한 IP의 PC에서 역할에 맞는 화면(장비 접속 9443, 관리 콘솔 9444)으로 합니다. 복구 코드를 다 썼거나 잃어버렸다면 보안 관리자에게 알려 주세요.</p>{{end}}

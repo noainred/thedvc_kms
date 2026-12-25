@@ -1,0 +1,311 @@
+package mailer
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/noainred/thedvc_kms/internal/account"
+	"github.com/noainred/thedvc_kms/internal/audit"
+	"github.com/noainred/thedvc_kms/internal/mailer/mailtest"
+)
+
+type rig struct {
+	t      *testing.T
+	dir    string
+	caFile string
+	log    *audit.Log
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{t: t, dir: t.TempDir()}
+	var err error
+	if r.log, err = audit.Open(filepath.Join(r.dir, "audit.log")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.log.Close() })
+	return r
+}
+
+// start runs a mail server and keeps the file of its CA.
+func (r *rig) start(s *mailtest.Server) string {
+	r.t.Helper()
+	addr, ca := mailtest.Start(r.t, s)
+	r.caFile = ca
+	return addr
+}
+
+func (r *rig) mailer(server, mode string, change func(*Config)) *Mailer {
+	r.t.Helper()
+	cfg := Config{Server: server, TLS: mode, CAFile: r.caFile, From: "dvc-gate@corp.example", Contact: "보안팀(내선 1234)",
+		Audit: r.log, Wait: func(int) time.Duration { return time.Millisecond }, Logf: r.t.Logf}
+	if change != nil {
+		change(&cfg)
+	}
+	m, err := New(cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return m
+}
+
+func (r *rig) auditText() string {
+	raw, err := os.ReadFile(filepath.Join(r.dir, "audit.log"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(raw)
+}
+
+var loginMail = account.Mail{Kind: account.MailLoginCode, To: "han.dr@corp.example", Account: "han.dr@corp.example", Code: "402917", TTL: 5 * time.Minute, At: time.Now()}
+
+func read(t *testing.T, raw string) (map[string]string, string) {
+	t.Helper()
+	head, body, err := mailtest.Read(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head, body
+}
+
+func TestSendOverTLS(t *testing.T) {
+	for _, mode := range []string{TLSImplicit, TLSStart} {
+		r := newRig(t)
+		s := &mailtest.Server{Implicit: mode == TLSImplicit, StartTLS: mode == TLSStart}
+		m := r.mailer(r.start(s), mode, nil)
+		if err := m.Check(context.Background()); err != nil {
+			t.Fatalf("%s: check: %v", mode, err)
+		}
+		if err := m.SendNow(context.Background(), loginMail); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		got := s.Mails()
+		if len(got) != 1 {
+			t.Fatalf("%s: %d mails arrived", mode, len(got))
+		}
+		head, body := read(t, got[0])
+		if head["Subject"] != "[the DVC Gate KMS] 로그인 인증번호" {
+			t.Fatalf("%s: subject %q", mode, head["Subject"])
+		}
+		if head["From"] != "dvc-gate@corp.example" || head["To"] != loginMail.To || head["Content-Transfer-Encoding"] != "base64" || head["Message-ID"] == "" {
+			t.Fatalf("%s: headers %v", mode, head)
+		}
+		if !strings.Contains(body, "인증번호 · 402917 · 5분 동안 유효") || !strings.Contains(body, "보안팀(내선 1234)") {
+			t.Fatalf("%s: body %q", mode, body)
+		}
+		if len(s.Clear()) != 0 {
+			t.Fatalf("%s: sent without encryption: %q", mode, s.Clear())
+		}
+		// The record says who got which kind of mail, and nothing of what
+		// the mail said.
+		log := r.auditText()
+		for _, want := range []string{`"action":"mail.send"`, `"target":"han.dr@corp.example"`, `"kind":"login-code"`} {
+			if !strings.Contains(log, want) {
+				t.Errorf("%s: the audit log lacks %s", mode, want)
+			}
+		}
+		if strings.Contains(log, "402917") || strings.Contains(log, "인증번호") {
+			t.Errorf("%s: the audit log holds what the mail said", mode)
+		}
+	}
+}
+
+func TestNothingGoesOutUnprotected(t *testing.T) {
+	ctx := context.Background()
+	// A server without STARTTLS.
+	r := newRig(t)
+	plain := &mailtest.Server{}
+	m := r.mailer(r.start(plain), TLSStart, nil)
+	if err := m.SendNow(ctx, loginMail); err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("a server without STARTTLS: %v", err)
+	}
+	if len(plain.Mails()) != 0 || len(plain.Clear()) != 0 {
+		t.Fatalf("something went out in the clear: %q", plain.Clear())
+	}
+	if !strings.Contains(r.auditText(), `"action":"mail.failed"`) {
+		t.Fatal("the failure was not recorded")
+	}
+
+	// A certificate from a CA that is not trusted, and one for another name.
+	r = newRig(t)
+	s := &mailtest.Server{Implicit: true}
+	addr := r.start(s)
+	other := newRig(t)
+	other.start(&mailtest.Server{Implicit: true})
+	if err := r.mailer(addr, TLSImplicit, func(c *Config) { c.CAFile = other.caFile }).SendNow(ctx, loginMail); err == nil {
+		t.Fatal("a certificate from another CA was accepted")
+	}
+	if err := r.mailer(addr, TLSImplicit, func(c *Config) { c.CAFile = "" }).SendNow(ctx, loginMail); err == nil {
+		t.Fatal("a certificate from a CA nobody listed was accepted")
+	}
+	if err := r.mailer(strings.Replace(addr, "localhost", "127.0.0.1", 1), TLSImplicit, nil).SendNow(ctx, loginMail); err == nil {
+		t.Fatal("a certificate for another name was accepted")
+	}
+	if len(s.Mails()) != 0 {
+		t.Fatal("a mail arrived at a server that was not verified")
+	}
+
+	// An address that would add a header, and a mail kind without a text.
+	m = r.mailer(addr, TLSImplicit, nil)
+	bad := loginMail
+	bad.To = "han.dr@corp.example\r\nBcc: someone@elsewhere.example"
+	if err := m.SendNow(ctx, bad); err == nil {
+		t.Fatal("an address with a line break was accepted")
+	}
+	if err := m.SendNow(ctx, account.Mail{Kind: "surprise", To: loginMail.To}); err == nil {
+		t.Fatal("a mail kind without a text was sent")
+	}
+	if len(s.Mails()) != 0 {
+		t.Fatal("a refused mail arrived")
+	}
+
+	// Without the audit record nothing is sent.
+	r.log.Close()
+	if err := m.SendNow(ctx, loginMail); err == nil || len(s.Mails()) != 0 {
+		t.Fatalf("a mail went out without a record: %v", err)
+	}
+}
+
+func TestLogin(t *testing.T) {
+	r := newRig(t)
+	s := &mailtest.Server{StartTLS: true, Login: "\x00dvc-gate\x00Mail-Server-Pass-1!"}
+	addr := r.start(s)
+	asked := 0
+	password := func() (string, error) { asked++; return "Mail-Server-Pass-1!", nil }
+	m := r.mailer(addr, TLSStart, func(c *Config) { c.Username, c.Password = "dvc-gate", password })
+	if err := m.SendNow(context.Background(), loginMail); err != nil || len(s.Mails()) != 1 || asked != 1 {
+		t.Fatalf("login: %v, %d mails, password asked %d times", err, len(s.Mails()), asked)
+	}
+	if len(s.Clear()) != 0 {
+		t.Fatalf("the login went out without encryption: %q", s.Clear())
+	}
+	wrong := r.mailer(addr, TLSStart, func(c *Config) {
+		c.Username, c.Password = "dvc-gate", func() (string, error) { return "not-it", nil }
+	})
+	if err := wrong.SendNow(context.Background(), loginMail); err == nil || len(s.Mails()) != 1 {
+		t.Fatalf("a wrong password: %v", err)
+	}
+	if strings.Contains(r.auditText(), "Mail-Server-Pass") || strings.Contains(r.auditText(), "not-it") {
+		t.Fatal("the audit log holds a mail server password")
+	}
+}
+
+func TestThreeTries(t *testing.T) {
+	r := newRig(t)
+	s := &mailtest.Server{Implicit: true}
+	s.FailNext(2)
+	m := r.mailer(r.start(s), TLSImplicit, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for i := 0; i < 500; i++ {
+			if ok() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	// Two failures, then it arrives.
+	m.Send(loginMail)
+	wait("the third try", func() bool { return len(s.Mails()) == 1 })
+	if strings.Contains(r.auditText(), "mail.failed") {
+		t.Fatal("a mail that arrived was recorded as failed")
+	}
+	// Three failures: given up and recorded.
+	s.FailNext(3)
+	m.Send(loginMail)
+	wait("the record of the failure", func() bool { return strings.Contains(r.auditText(), `"action":"mail.failed"`) })
+	if len(s.Mails()) != 1 {
+		t.Fatal("a mail arrived after three failures")
+	}
+}
+
+func TestConfigIsChecked(t *testing.T) {
+	r := newRig(t)
+	base := Config{Server: "mail.corp.example:587", From: "dvc-gate@corp.example", Contact: "보안팀", Audit: r.log}
+	if _, err := New(base); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Config){
+		"no port":             func(c *Config) { c.Server = "mail.corp.example" },
+		"no encryption":       func(c *Config) { c.TLS = "none" },
+		"a named sender":      func(c *Config) { c.From = "DVC <dvc-gate@corp.example>" },
+		"no sender":           func(c *Config) { c.From = "" },
+		"no contact":          func(c *Config) { c.Contact = " " },
+		"no audit log":        func(c *Config) { c.Audit = nil },
+		"user, no password":   func(c *Config) { c.Username = "dvc-gate" },
+		"password, no user":   func(c *Config) { c.Password = func() (string, error) { return "x", nil } },
+		"a CA file not there": func(c *Config) { c.CAFile = filepath.Join(r.dir, "none.pem") },
+	} {
+		c := base
+		change(&c)
+		if _, err := New(c); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTexts(t *testing.T) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	approvers := []account.Contact{{Name: "정○○", Email: "jung.ciso@corp.example", Phone: "02-555-0101", Roles: []string{account.RoleAuditor}}}
+	base := account.Mail{To: "han.dr@corp.example", Name: "한○○", Dept: "스토리지운영팀", Account: "han.dr@corp.example", Request: "R-0031",
+		Role: account.RoleOperator, Reason: "DR 센터 노드 운영 담당 배정", By: []string{"jung.ciso@corp.example", "kim.storage@corp.example"},
+		At: at, Expires: at.Add(15 * time.Minute), Approvers: approvers}
+	withCode := map[string]bool{account.MailSignupCode: true, account.MailApproved: true, account.MailLoginCode: true, account.MailActivationCode: true}
+	kinds := []string{account.MailSignupCode, account.MailReceipt, account.MailApprovalRequest, account.MailApproved, account.MailRejected, account.MailLoginCode,
+		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest}
+	for _, kind := range kinds {
+		m := base
+		m.Kind = kind
+		if withCode[kind] {
+			m.Code, m.TTL = "CODE-7", 24*time.Hour
+		}
+		subject, body, err := compose(m, "보안팀", time.UTC)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if !strings.HasPrefix(subject, "[the DVC Gate KMS] ") || strings.ContainsAny(subject, "\r\n") || body == "" {
+			t.Errorf("%s: subject %q", kind, subject)
+		}
+		if withCode[kind] != strings.Contains(body, "CODE-7") {
+			t.Errorf("%s: code in the body: %v", kind, strings.Contains(body, "CODE-7"))
+		}
+		// No links, and nothing that names a machine.
+		for _, no := range []string{"http", "://", "10.20.", "8443", "9444"} {
+			if strings.Contains(body, no) || strings.Contains(subject, no) {
+				t.Errorf("%s: the mail holds %q", kind, no)
+			}
+		}
+		// A code where none belongs, or none where one does, is refused.
+		if withCode[kind] {
+			m.Code = ""
+		} else {
+			m.Code = "CODE-7"
+		}
+		if _, _, err := compose(m, "보안팀", time.UTC); err == nil {
+			t.Errorf("%s: composed with the code the wrong way round", kind)
+		}
+	}
+	m := base
+	m.Kind = account.MailReceipt
+	subject, body, _ := compose(m, "보안팀", time.UTC)
+	for _, want := range []string{"한○○ 님의 계정 신청을 접수했습니다.", "신청 역할: 운영자", "접수: 12-24 09:20", "결재자 중 2명", "7일 안에", "- 정○○ · 감사자 · jung.ciso@corp.example · 02-555-0101"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the receipt lacks %q:\n%s", want, body)
+		}
+	}
+	if subject != "[the DVC Gate KMS] 계정 신청이 접수됐습니다 (R-0031)" {
+		t.Errorf("receipt subject %q", subject)
+	}
+	m.Kind, m.Code, m.TTL = account.MailApproved, "ABCDE-FGHJK", 24*time.Hour
+	if _, body, _ = compose(m, "보안팀", time.UTC); !strings.Contains(body, "승인: jung.ciso, kim.storage · 12-24 09:20") || !strings.Contains(body, "24시간 안에") {
+		t.Errorf("the approval mail:\n%s", body)
+	}
+}
