@@ -664,6 +664,32 @@ func TestWhenTheKeyNodeDoesNotServe(t *testing.T) {
 	}
 }
 
+// A key node that is sealed answers, and says it cannot serve. Somebody
+// who was logged in before the seal sees nothing of the applications,
+// changes nothing, and is still logged in once the node is unsealed.
+func TestASealedKeyNodeShowsNothing(t *testing.T) {
+	r := newRig(t)
+	id := r.apply()
+	has(t, "before the seal", r.login(jung, jungPC), id, "02-555-0131")
+	r.node.Seal()
+	for what, p := range map[string]page{
+		"the list":         r.get("/requests"),
+		"the confirmation": r.get("/requests/" + id + "/approve"),
+		"an approval":      r.post("/requests/"+id+"/approve", url.Values{"confirm": {"1"}, "otp": {"123456"}}),
+		"a rejection":      r.post("/requests/"+id+"/reject", url.Values{"confirm": {"1"}, "otp": {"123456"}, "reason": {"x"}}),
+	} {
+		if p.status != http.StatusServiceUnavailable {
+			t.Errorf("%s with the key node sealed: %d at %s", what, p.status, p.path)
+		}
+		has(t, what, p, "지금은 처리할 수 없습니다")
+		lacks(t, what, p, han, "02-555-0131", "한사용", hanPC)
+	}
+	r.node.Unseal()
+	if p := r.get("/requests"); p.status != http.StatusOK || p.path != "/requests" {
+		t.Errorf("after the unseal: %d at %s", p.status, p.path)
+	}
+}
+
 func TestConfigIsChecked(t *testing.T) {
 	good := Config{Keys: down{}, PortalURL: portalURL, MailDomain: kmstest.Domain, Port: "9444"}
 	if _, err := New(good); err != nil {

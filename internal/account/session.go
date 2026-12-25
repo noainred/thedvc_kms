@@ -17,6 +17,9 @@ import (
 // its own. Locking an account ends its sessions at once, whichever node
 // they came in by.
 //
+// A sealed key node vouches for nobody. A session from before the seal is
+// good for nothing until the node is unsealed, like a login.
+//
 // The token is 32 random bytes. The store holds a hash of it, so that
 // reading the store does not give anyone a session.
 
@@ -113,6 +116,56 @@ func endSessions(tx *storage.Tx, match func(*session) bool) (int, error) {
 	return n, err
 }
 
+// endSession removes a session that is not good any more and records why,
+// in the name of the person it belonged to.
+func (d *Directory) endSession(a kms.Actor, key string, s *session, why string, denied bool) error {
+	return d.change(as(a, s.Email), func(tx *storage.Tx) (outcome, error) {
+		out := outcome{action: "account.session.end", target: s.Email, denied: denied,
+			detail: map[string]string{"door": s.Door, "from": s.Source, "reason": why}}
+		return out, tx.Delete(storage.BucketAcctAux, key)
+	})
+}
+
+// sweepSessions ends the sessions that ran out without being used again:
+// most of them, a browser that was closed asks nothing more. Each gets
+// its own record. It reports how many it ended.
+func (d *Directory) sweepSessions(a kms.Actor, now time.Time) (int, error) {
+	type due struct {
+		key, why string
+		s        *session
+	}
+	var over []due
+	err := d.store.View(func(tx *storage.Tx) error {
+		return each(tx, storage.BucketAcctAux, auxSession, func(key string, s *session) error {
+			if ended, why := s.ended(now); ended {
+				over = append(over, due{key, why, s})
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return 0, err
+	}
+	for i, o := range over {
+		if err := d.endSession(a, o.key, o.s, o.why, false); err != nil {
+			return i, err
+		}
+	}
+	return len(over), nil
+}
+
+// needUnsealed is the error of a key node that cannot use its keys, for
+// what would otherwise go on without one.
+func (d *Directory) needUnsealed() error {
+	switch st := d.keys.Status(); {
+	case !st.Initialized:
+		return kms.ErrNotInitialized
+	case st.Sealed:
+		return kms.ErrSealed
+	}
+	return nil
+}
+
 // Session checks a session and returns who it belongs to, with the roles
 // the account has now, not the ones it had at the login. It has to come
 // through the door and from the address of the login.
@@ -121,10 +174,15 @@ func endSessions(tx *storage.Tx, match func(*session) bool) (int, error) {
 // whose account can no longer log in, is removed and the removal is
 // recorded. A token nothing is known about is not recorded: browsers
 // send stale cookies all day.
+//
+// While the key node is sealed nothing is decided about a session: it is
+// neither good nor ended.
 func (d *Directory) Session(a kms.Actor, door, token, source string) (Identity, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	const action = "account.session.end"
+	if err := d.needUnsealed(); err != nil {
+		return Identity{}, err
+	}
 	if token == "" || len(token) > 128 {
 		return Identity{}, ErrNoSession
 	}
@@ -163,11 +221,7 @@ func (d *Directory) Session(a kms.Actor, door, token, source string) (Identity, 
 		why = "the account no longer has a role for the console"
 	}
 	if why != "" {
-		err := d.change(as(a, s.Email), func(tx *storage.Tx) (outcome, error) {
-			out := outcome{action: action, target: s.Email, denied: denied, detail: map[string]string{"door": s.Door, "from": s.Source, "reason": why}}
-			return out, tx.Delete(storage.BucketAcctAux, key)
-		})
-		if err != nil {
+		if err := d.endSession(a, key, s, why, denied); err != nil {
 			return Identity{}, err
 		}
 		return Identity{}, ErrNoSession
@@ -185,7 +239,8 @@ func (d *Directory) Session(a kms.Actor, door, token, source string) (Identity, 
 }
 
 // Logout ends a session. Ending one that is not there is no error: the
-// person is logged out either way.
+// person is logged out either way. It works on a sealed key node too:
+// closing something needs no key.
 func (d *Directory) Logout(a kms.Actor, door, token string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
