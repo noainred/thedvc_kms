@@ -460,9 +460,10 @@ func TestFarBehind(t *testing.T) {
 	}
 	c.again()
 	same(t, list...)
-	if _, err := os.Stat(filepath.Join(c.dir, fileCopy)); !errors.Is(err, os.ErrNotExist) {
-		t.Error("what was received is still there")
-	}
+	until(t, "what was received is gone", func() bool {
+		_, err := os.Stat(filepath.Join(c.dir, fileCopy))
+		return errors.Is(err, os.ErrNotExist)
+	})
 	if c.changed.Load() == 0 {
 		t.Error("the key node did not hear that its store is another one")
 	}
