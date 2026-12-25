@@ -4,7 +4,7 @@
   part 1  the process guide          (docs/the_DVC_Gate_KMS_process_guide.pdf, as is)
   part 2  the design specification   (written here, from what the code and the mockup say)
   part 3  every mockup screen        (design/mockup/project, one page per screen)
-  part 4  the documents in the repository (README.md, CLAUDE.md, example configurations)
+  part 4  the documents in the repository (README.md, CLAUDE.md, docs/, example configurations)
 
 Needs Python 3 with pypdf, Node.js and Playwright's Chromium, and the fonts
 that docs/guide/fetch_fonts.sh downloads.
@@ -256,7 +256,7 @@ def design():
         ['백업과 복원', '매일 그리고 키가 바뀔 때마다 암호화한 전체 사본(age 형식)을 만들고 다시 읽어 확인. 여는 데는 봉인 해제와 같은 조각 3개. ' + c('kmsd restore') + '로 새 서버에 되살리고, ' + c('-check') + '로 아무것도 바꾸지 않고 시험', Y],
         ['복구 저장 서버', '모든 변경과 감사 기록을 일어나는 대로 암호화해 다른 서버로 보냄. 새 키는 그쪽에 닿았다는 답을 받은 뒤에만 만들어짐. 한 번 쓰는 코드로 잇고 서로의 공개 키를 기억함. 읽거나 지우는 통로가 없음. 30일 안의 어느 시점으로도 되살림. 보내는 형식은 직접 만든 것으로 독립 검토 전', Y],
         ['노드 인증서', '회사나 오프라인 루트 CA가 서명한 노드 CA를 키 노드 안에 두고(' + c('node-ca') + ', ECDSA P-256), 게이트 노드와 포털의 인증서를 한 번 쓰는 코드로 발급. 수명 24시간, 8시간마다 스스로 갱신. 지금 유효하다고 적힌 인증서만 받으므로 폐기는 바로 듣고, 복제된 인증서가 쓰이면 그 노드를 막음', Y],
-        ['3중화 · 대기 복제본', '키 노드 3대가 같은 데이터를 갖고, 다른 리전에 대기 복제본을 둡니다', N],
+        ['3중화 · 대기 복제본', '키 노드 3대가 같은 데이터를 갖고, 다른 리전에 대기 복제본을 둡니다. 과반의 디스크에 적힌 뒤에만 답하고, 한 대가 죽으면 다른 노드가 이어받음. 마지막 한 대의 승격은 키 조각 3개로. 컨테이너 세 대로 확인했고, 실제 서버와 리전 사이에서는 확인하지 못함', Y],
         ['자동 회전', '비밀번호 30일, 키 90일 (가정)', N],
         ['HSM', '', N],
     ]))
@@ -332,7 +332,7 @@ def design():
 
     a('<h2>8. 개발 단계와 지금 상태</h2>')
     a(table(['단계', '범위', '상태'], [
-        ['1. 키 노드', '키, 금고, 감사 로그, 봉인 해제, 키 API', Y + ' (한 대로 동작. 백업, 복구 저장 서버, 노드 인증서 있음. 3중화는 없음)'],
+        ['1. 키 노드', '키, 금고, 감사 로그, 봉인 해제, 키 API', Y + ' (한 대로도, 세 대로도 동작. 백업, 복구 저장 서버, 노드 인증서 있음. 여러 키 노드의 자동 업그레이드는 없음)'],
         ['2. 포털 · 로그인', '계정 신청과 결재, OTP와 이메일 인증, 방화벽 허용', '<span class="st-n">일부 코드</span> (포털, 관리 콘솔의 로그인 · 결재 · 사용자 · 방화벽 · 인증서 · 복구, 비상 복구. 설치 화면과 보안키는 없음)'],
         ['3. SSH 세션', '대신 접속, 금고 주입, 녹화, 접근 정책', N],
         ['4. 결재 · 명령 통제', '민감 접속과 삭제 명령의 결재, 모니터링', N],
@@ -342,12 +342,13 @@ def design():
         ['서버 설치', 'Rocky Linux 9 · 10용 rpm: 서비스 계정, 권한을 줄인 서비스 등록, 디렉터리 권한, 설치 도구', Y + ' (키 노드 · 게이트 노드 · 포털 · 복구 저장 서버. 패키지 서명은 없음)'],
     ]))
     a('<p><b>확인한 것.</b> ' + c('gofmt') + ', ' + c('go vet') + ', ' + c('go test -race') + '가 모두 통과합니다. 키 노드, 서명 도구, 설치 도구는 실행 파일로 직접 돌려 초기화, 봉인 해제, 암호화, 금고, 감사 로그 검증, 서명 키 만들기, 서명, 설치, 자동 되돌림, 수동 되돌리기를 확인했습니다. 정적 분석(staticcheck)과 퍼즈 테스트 24개도 통과합니다. 설치 패키지는 Rocky Linux 9.9와 10.3 컨테이너에서 네트워크 없이 빌드하고, systemd를 띄운 컨테이너에 설치해 서명된 릴리스 설치, 봉인 해제, 업그레이드, 되돌리기, 패키지 제거까지 확인했습니다.</p>')
-    a('<p><b>확인하지 못한 것.</b> 컨테이너가 아닌 실제 서버에서의 설치(SELinux 적용 상태, 재부팅, 여러 대), 실제 게이트 노드에서의 키 API 호출, 시안 화면의 버튼 동작, 보안 토큰으로 하는 서명. <b>외부 보안 검토는 아직 받지 않았습니다.</b> 실제 장비의 비밀번호를 넣어 운영하기 전에 검토와 3중화가 먼저 필요합니다.</p>')
+    a('<p><b>확인하지 못한 것.</b> 컨테이너가 아닌 실제 서버에서의 설치와 운전(SELinux 적용 상태, 재부팅, 키 노드 여러 대, 며칠 동안의 운전), 시안 화면의 버튼 동작, 보안 토큰으로 하는 서명. <b>외부 보안 검토는 아직 받지 않았습니다.</b> 실제 장비의 비밀번호를 넣어 운영하기 전에 검토가 먼저 필요합니다. 키 노드 여러 대(3중화)는 컨테이너 세 대로만 확인했습니다.</p>')
     return '\n'.join(h)
 
 
 def docs_part():
     files = [('README.md', '저장소 안내'), ('CLAUDE.md', '개발 원칙'),
+             ('docs/decisions.md', '확인이 필요한 결정'), ('docs/design/cluster.md', '키 노드 여러 대의 설계'),
              ('configs/kmsd.example.json', '키 노드 설정 예시'), ('configs/upgrade.example.json', '설치 도구 설정 예시'),
              ('configs/dvc-release.example.json', '서명 정책 예시'),
              ('packaging/systemd/dvc-kmsd.service', '키 노드 서비스 등록 파일'),
