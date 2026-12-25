@@ -1,0 +1,32 @@
+{{define "body"}}<div>
+<h1>내 보안 설정</h1>
+<p class="lead"><span class="mono">{{.Who}}</span> · 인증 수단을 바꾸려면 현재 OTP로 먼저 재인증해야 합니다.</p>
+</div>
+{{template "alert" .}}
+<section class="sec"><div class="split bare"><h2>등록된 인증 수단</h2><span class="abtn off" aria-disabled="true" title="보안 키(FIDO2)는 아직 만들지 않았습니다">인증 수단 추가</span></div>
+<div class="tbox"><table class="t w880"><thead><tr><th scope="col">수단</th><th scope="col">상세</th><th scope="col">마지막 사용</th><th scope="col">상태</th><th scope="col" class="act">동작</th></tr></thead><tbody>
+{{range .Methods}}<tr><th scope="row">{{.Name}}</th><td>{{.Detail}}</td><td>{{if .UsedMono}}<span class="mono">{{.Used}}</span>{{else}}{{.Used}}{{end}}</td><td><span class="chip{{if .Kind}} {{.Kind}}{{end}}">{{.State}}</span></td><td class="act"><a class="abtn" href="{{.Href}}">{{.Action}}</a></td></tr>
+{{end}}</tbody></table></div>
+</section>
+<section class="sec"><h2>최근 인증 기록</h2>
+<div class="tbox"><table class="t w880"><thead><tr><th scope="col">시각</th><th scope="col">용도</th><th scope="col">수단</th><th scope="col">IP</th><th scope="col">결과</th></tr></thead><tbody>
+{{range .Events}}<tr><td><span class="mono">{{.At}}</span></td><td>{{.What}}</td><td>{{.How}}</td><td><span class="mono">{{.From}}</span></td><td><span class="chip {{.Kind}}">{{.Result}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="5">기록이 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">마지막 10건입니다. 본인이 하지 않은 인증 시도가 보이면 즉시 보안 관리자에게 알려 주세요. 연락처는 {{.Contact}}입니다.</p>
+</section>
+<section class="sec"><h2>접속 IP</h2>
+<div class="cards">
+<div class="panel p6"><div class="s">허용된 내 접속 IP</div><div class="b mono">{{.IP}}</div><div class="s">장비 접속과 관리 콘솔에 들어올 수 있는 PC</div></div>
+<div class="panel p6"><div class="s">변경하려면</div><div class="b">신청 → 결재자 1명 승인</div><div class="s">승인되면 이전 IP를 빼고 새 IP를 넣습니다 · 접수 메일에 결재자 연락처 표시</div></div>
+<div class="panel p6"><div class="s">로그인 방식</div><div class="b">OTP + 이메일 인증번호</div><div class="s">둘 다 맞아야 로그인됩니다</div></div>
+</div>
+<div>{{if .IPPending}}<span class="chip a">{{.IPPending}} · 결재를 기다리는 중</span>{{else}}<a class="abtn" href="/me/ip">접속 IP 변경 신청</a>{{end}}</div>
+</section>
+{{if .Changes}}<section class="sec"><h2>내 변경 요청</h2>
+<div class="tbox"><table class="t w880"><thead><tr><th scope="col">번호</th><th scope="col">종류</th><th scope="col">내용</th><th scope="col">요청 시각</th><th scope="col">상태</th><th scope="col">비고</th></tr></thead><tbody>
+{{range .Changes}}<tr><th scope="row"><span class="mono">{{.ID}}</span></th><td>{{.Kind}}</td><td>{{.What}}</td><td><span class="mono">{{.At}}</span></td><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td>{{.Note}}</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">내가 올린 요청과, 다른 사람이 내 계정에 대해 올린 요청입니다.</p>
+</section>
+{{end}}{{end}}

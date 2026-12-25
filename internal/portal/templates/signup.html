@@ -10,4 +10,4 @@
 <div class="fld"><label for="why">신청 사유</label><textarea class="in" id="why" name="reason" rows="3" maxlength="500" placeholder="담당 업무와 필요한 이유를 적어 주세요" required{{if eq .Bad "reason"}} aria-invalid="true"{{end}}>{{.Form.Reason}}</textarea></div>
 <button class="btn" type="submit">인증번호 받기</button>
 </form>
-<a class="linkbtn" href="{{.LoginURL}}">로그인으로 돌아가기</a>{{end}}
+<div class="split"><span class="q">계정이 있나요?</span><span class="links"><a href="/me">내 보안 설정</a><a href="{{.LoginURL}}">로그인으로 돌아가기</a></span></div>{{end}}

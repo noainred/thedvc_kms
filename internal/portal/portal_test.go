@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/kmstest"
@@ -58,6 +59,14 @@ func (s *spy) Signup(ctx context.Context, app keyclient.Application) (string, er
 func (s *spy) ActivationStart(ctx context.Context, code string) (keyclient.Activation, error) {
 	s.note()
 	act, err := s.Keys.ActivationStart(ctx, code)
+	s.mu.Lock()
+	s.uri = act.OTPURI
+	s.mu.Unlock()
+	return act, err
+}
+
+func (s *spy) OTPStart(ctx context.Context, p keyclient.Person, otp string) (keyclient.Activation, error) {
+	act, err := s.Keys.OTPStart(ctx, p, otp)
 	s.mu.Lock()
 	s.uri = act.OTPURI
 	s.mu.Unlock()
@@ -107,7 +116,7 @@ func newRig(t *testing.T, caller string) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: time.Now()}
 	r.node = kmstest.Start(t,
-		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}},
+		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin, api.PermAccountsSelf}, Door: account.DoorPortal},
 		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"})
 	cert, key := r.node.ClientCert(caller)
 	kc, err := keyclient.New(keyclient.Config{Address: r.node.Addr, CAFile: r.node.CAFile, CertFile: cert, KeyFile: key})
@@ -488,7 +497,7 @@ func TestWhatIsRefused(t *testing.T) {
 		"another method":                    {"PUT", "/signup", form, body, nil, 405},
 		"DELETE":                            {"DELETE", "/activate", "", "", nil, 405},
 		"a page that does not exist":        {"GET", "/admin", "", "", nil, 404},
-		"a posted page that does not exist": {"POST", "/login", form, "email=x", nil, 404},
+		"a posted page that does not exist": {"POST", "/logon", form, "email=x", nil, 404},
 		"a listing of the static files":     {"GET", "/static/", "", "", nil, 404},
 		"a listing of the fonts":            {"GET", "/static/fonts/", "", "", nil, 404},
 		"a file next to the static files":   {"GET", "/static/fonts/build.sh", "", "", nil, 404},

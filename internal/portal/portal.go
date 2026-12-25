@@ -1,6 +1,7 @@
 // Package portal serves the account pages people on the company network
-// reach before they have an account: applying for one, proving the mail
-// address, and activating the account once it is approved.
+// reach: before they have an account, applying for one, proving the mail
+// address and activating it once it is approved; and after a login, what
+// concerns their own account and no other.
 //
 // The portal decides nothing and keeps nothing. What a person types goes
 // to the key node, which checks it and answers; passwords, OTP seeds and
@@ -8,7 +9,8 @@
 // the request that carries them. Between two pages of one flow the state
 // travels in a cookie only this process can read.
 //
-// The pages follow design/mockup (Signup, Activate, RecoveryCodes).
+// The pages follow design/mockup (Signup, Activate, RecoveryCodes,
+// Login, MfaSettings, MfaEnroll).
 // They use no scripts, and everything they load comes from this server.
 package portal
 
@@ -28,7 +30,9 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
+	"github.com/noainred/thedvc_kms/internal/signin"
 	"github.com/noainred/thedvc_kms/internal/web"
+	"github.com/noainred/thedvc_kms/internal/wording"
 )
 
 //go:embed templates/*.html
@@ -36,18 +40,25 @@ var templateFS embed.FS
 
 // Keys is what the portal asks of the key node.
 type Keys interface {
+	signin.Keys
 	Signup(ctx context.Context, app keyclient.Application) (string, error)
 	SignupResend(ctx context.Context, handle string) error
 	SignupVerify(ctx context.Context, handle, code string) (keyclient.Receipt, error)
 	ActivationStart(ctx context.Context, code string) (keyclient.Activation, error)
 	ActivationFinish(ctx context.Context, code, password, otp string) ([]string, error)
+	Self(ctx context.Context, p keyclient.Person) (keyclient.Self, error)
+	OTPStart(ctx context.Context, p keyclient.Person, otp string) (keyclient.Activation, error)
+	OTPFinish(ctx context.Context, p keyclient.Person, otp string) error
+	NewRecoveryCodes(ctx context.Context, p keyclient.Person, otp string) ([]string, error)
+	AskChange(ctx context.Context, p keyclient.Person, otp string, in keyclient.Change) (keyclient.ChangeReceipt, error)
 }
 
 // Config is what a portal needs.
 type Config struct {
 	Keys Keys
-	// LoginURL is the login screen the pages link to. It is an https
-	// address on another port or host; the portal has no login itself.
+	// LoginURL is the login screen of the devices the pages link to. It
+	// is an https address on another port or host. The portal's own login
+	// is for a person's own settings and opens nothing else.
 	LoginURL string
 	// Contact is who to ask when mail does not arrive, as the pages
 	// name it: "보안팀(내선 1234)".
@@ -71,17 +82,20 @@ type Config struct {
 const (
 	signupFlowTime   = 15 * time.Minute
 	activateFlowTime = 15 * time.Minute
+	otpFlowTime      = 10 * time.Minute
 )
 
 const (
 	cookieSignup   = "__Host-dvc-signup"
 	cookieActivate = "__Host-dvc-activate"
+	cookieOTP      = "__Host-dvc-otp"
 )
 
 // Portal serves the pages.
 type Portal struct {
 	cfg   Config
 	web   *web.Server
+	in    *signin.Server
 	pages map[string]*template.Template
 }
 
@@ -118,8 +132,22 @@ func New(cfg Config) (*Portal, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"signup", "code", "receipt", "activate", "recovery", "notice"} {
-		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
+	p.in, err = signin.New(signin.Config{Keys: cfg.Keys, Web: p.web, Name: "portal", Home: "/me", Render: p.loginPage, Refuse: p.notice})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{signin.PageLogin, signin.PageCode} {
+		t, err := template.ParseFS(templateFS, "templates/layout.html")
+		if err != nil {
+			return nil, err
+		}
+		if p.pages[name], err = signin.Parse(t, name); err != nil {
+			return nil, err
+		}
+	}
+	for name, layout := range map[string]string{"signup": "layout", "code": "layout", "receipt": "layout", "activate": "layout", "recovery": "layout", "notice": "layout",
+		"confirm": "layout", "newotp": "layout", "asked": "layout", "me": "frame"} {
+		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
 		}
@@ -140,6 +168,15 @@ func (p *Portal) Handler() http.Handler {
 	mux.HandleFunc("GET /activate", p.activateForm)
 	mux.HandleFunc("POST /activate", p.activatePost)
 	mux.HandleFunc("POST /activate/done", p.activateDone)
+	p.in.Routes(mux)
+	mux.HandleFunc("GET /me", p.in.Page(p.me))
+	mux.HandleFunc("GET /me/otp", p.in.Page(p.otpForm))
+	mux.HandleFunc("POST /me/otp", p.in.Page(p.otpPost))
+	mux.HandleFunc("GET /me/recovery", p.in.Page(p.recoveryForm))
+	mux.HandleFunc("POST /me/recovery", p.in.Page(p.recoveryPost))
+	mux.HandleFunc("POST /me/recovery/done", p.in.Page(p.recoveryDone))
+	mux.HandleFunc("GET /me/ip", p.in.Page(p.ipForm))
+	mux.HandleFunc("POST /me/ip", p.in.Page(p.ipPost))
 	mux.HandleFunc("GET /static/", p.web.Static)
 	return p.web.Handler(mux)
 }
@@ -156,6 +193,7 @@ func clearFlow(w http.ResponseWriter, name string) { web.ClearState(w, name) }
 
 type view struct {
 	Title, Zone, LoginURL, Contact, Domain string
+	Narrow                                 bool
 	Error, Notice                          string
 	Bad                                    string // the field the error is about
 }
@@ -188,16 +226,18 @@ func (p *Portal) notice(w http.ResponseWriter, status int, head, text string) {
 // form reads a posted form. A body that is not a form, or is too long,
 // is refused.
 func (p *Portal) form(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
-	form, status := web.Form(r)
-	switch status {
-	case 0:
-		return form, true
-	case http.StatusUnsupportedMediaType:
-		p.notice(w, status, "요청을 받을 수 없습니다", "화면의 양식으로 보낸 요청만 받습니다.")
-	default:
-		p.notice(w, status, "요청을 받을 수 없습니다", "보낸 내용을 읽을 수 없습니다. 처음부터 다시 시도해 주세요.")
-	}
-	return nil, false
+	return signin.Form(w, r, p.notice)
+}
+
+// loginPage puts a page of the login into the portal's frame.
+func (p *Portal) loginPage(w http.ResponseWriter, status int, page string, v signin.View) {
+	d := struct {
+		view
+		PortalURL, LoginNote string
+		Recovery             bool
+	}{p.view(v.Title), "", "포털 로그인은 내 보안 설정을 보고 바꾸는 데만 씁니다. 장비 접속(9443)과 관리 콘솔(9444)은 그 화면에서 따로 로그인합니다. 로그인은 모두 기록됩니다.", v.Recovery}
+	d.Narrow, d.Error, d.Notice = true, v.Error, v.Notice
+	p.render(w, status, page, d)
 }
 
 // What the key node's names for a mistake mean on a page, and the field
@@ -217,6 +257,7 @@ var faults = map[string][2]string{
 	"reason.required":       {"reason", "신청 사유를 입력해 주세요."},
 	"reason.long":           {"reason", "신청 사유가 너무 깁니다. 500자 안으로 적어 주세요."},
 	"reason.characters":     {"reason", "신청 사유에 쓸 수 없는 문자가 있습니다."},
+	"approvers":             {"", "결재할 사람이 모자라 지금은 신청할 수 없습니다. 보안 관리자에게 알려 주세요."},
 	"password":              {"password", "비밀번호는 12자 이상이고 영문, 숫자, 기호를 모두 포함해야 합니다."},
 }
 
@@ -252,8 +293,6 @@ var roleOptions = []roleOption{
 	{"key-admin", "키 관리자 · 키와 호출자 정책"},
 	{"auditor", "감사자 · 기록 열람과 검증"},
 }
-
-var roleNames = map[string]string{"user": "장비 사용자", "operator": "운영자", "security": "보안 관리자", "key-admin": "키 관리자", "auditor": "감사자"}
 
 type signupView struct {
 	view
@@ -313,6 +352,14 @@ func (p *Portal) codeForm(w http.ResponseWriter, r *http.Request) {
 
 type approverView struct{ Name, Roles, Email, Phone string }
 
+func approvers(list []keyclient.Contact) []approverView {
+	var out []approverView
+	for _, c := range list {
+		out = append(out, approverView{c.Name, wording.Roles(c.Roles), c.Email, c.Phone})
+	}
+	return out
+}
+
 func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 	f, ok := p.form(w, r)
 	if !ok {
@@ -350,16 +397,7 @@ func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 			Need            int
 			Approvers       []approverView
 		}{view: p.view("계정 신청"), ID: rc.ID, IP: rc.IP, Need: rc.Need, Expires: p.until(rc.Expires)}
-		for _, c := range rc.Approvers {
-			var roles []string
-			for _, role := range c.Roles {
-				if n, ok := roleNames[role]; ok {
-					role = n
-				}
-				roles = append(roles, role)
-			}
-			v.Approvers = append(v.Approvers, approverView{c.Name, strings.Join(roles, " · "), c.Email, c.Phone})
-		}
+		v.Approvers = approvers(rc.Approvers)
 		p.render(w, http.StatusOK, "receipt", v)
 	default:
 		p.notice(w, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
@@ -482,13 +520,20 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		clearFlow(w, cookieActivate)
-		p.render(w, http.StatusOK, "recovery", struct {
-			view
-			Codes []string
-		}{p.view("복구 코드"), codes})
+		p.recoveryPage(w, codes, true)
 	default:
 		p.notice(w, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
 	}
+}
+
+// recoveryPage shows recovery codes, this once: those of an account just
+// activated, or new ones.
+func (p *Portal) recoveryPage(w http.ResponseWriter, codes []string, first bool) {
+	p.render(w, http.StatusOK, "recovery", struct {
+		view
+		Codes []string
+		First bool
+	}{p.view("복구 코드"), codes, first})
 }
 
 // activateDone leaves the recovery codes page for the login screen.

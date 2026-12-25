@@ -48,7 +48,7 @@ func goodConfig(t *testing.T, n *kmstest.Node) map[string]any {
 // The portal as it is started: from a configuration file, over TLS 1.3,
 // asking a real key node.
 func TestServe(t *testing.T) {
-	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}})
+	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin, api.PermAccountsSelf}, Door: "portal"})
 	raw := goodConfig(t, n)
 	// The port is free to choose here; a real configuration names one.
 	raw["listen"] = "127.0.0.1:18443"
@@ -126,7 +126,7 @@ func TestServe(t *testing.T) {
 }
 
 func TestConfigIsChecked(t *testing.T) {
-	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}})
+	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin, api.PermAccountsSelf}, Door: "portal"})
 	if _, err := loadConfig(writeConfig(t, goodConfig(t, n))); err == nil || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("a configuration that leaves the port open: %v", err)
 	}

@@ -20,7 +20,8 @@
     },
     {
       "name": "portal-kr-01",
-      "allow": ["accounts.apply"]
+      "allow": ["accounts.apply", "accounts.login", "accounts.self"],
+      "door": "portal"
     },
     {
       "name": "monitor",

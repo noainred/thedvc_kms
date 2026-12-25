@@ -1,0 +1,11 @@
+{{define "body"}}<div><h1>{{.Head}}</h1><p class="lead">{{.Lead}}</p></div>
+{{template "alert" .}}
+{{if .Warn}}<div class="warn">{{.Warn}}</div>{{end}}
+<form class="form" method="post" action="{{.Action}}">
+{{if .IPForm}}<div class="sum"><div class="line"><span class="k">지금 IP</span><span class="v mono">{{.NowIP}}</span></div></div>
+<div class="fld"><label for="ip">새 접속 IP</label><input class="in" id="ip" name="ip" type="text" value="{{.IP}}" placeholder="10.20.2.31" maxlength="45" autocomplete="off" spellcheck="false" required{{if eq .Bad "ip"}} aria-invalid="true"{{end}}><span class="hint">고정 IP 1개. 범위(10.20.2.0/24)는 받지 않습니다</span></div>
+<div class="fld"><label for="why">사유</label><textarea class="in" id="why" name="reason" rows="3" maxlength="200" placeholder="자리 이동, PC 교체 등" required{{if eq .Bad "reason"}} aria-invalid="true"{{end}}>{{.Reason}}</textarea><span class="hint">결재자에게 보이고 감사 로그에 남습니다</span></div>
+{{end}}<div class="fld"><label for="otp">OTP 6자리</label><input class="in" id="otp" name="otp" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required{{if not .IPForm}} autofocus{{end}}{{if eq .Bad "otp"}} aria-invalid="true"{{end}}><span class="hint">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<button class="btn" type="submit" name="action" value="start">{{.Button}}</button>
+</form>
+<a class="linkbtn" href="/me">내 보안 설정으로 돌아가기</a>{{end}}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 )
@@ -28,6 +29,37 @@ func (refuser) ActivationStart(context.Context, string) (keyclient.Activation, e
 func (refuser) ActivationFinish(context.Context, string, string, string) ([]string, error) {
 	return nil, errors.New("no answer")
 }
+func (refuser) LoginStart(context.Context, string, string, string) (string, error) { return "tk", nil }
+func (refuser) LoginResend(context.Context, string, string) error                  { return errRefused }
+func (refuser) LoginFinish(context.Context, string, string, string, string, string) (keyclient.Identity, error) {
+	return keyclient.Identity{}, errRefused
+}
+func (refuser) Session(_ context.Context, p keyclient.Person) (keyclient.Identity, error) {
+	if p.Session != stubSession {
+		return keyclient.Identity{}, &keyclient.Error{Status: http.StatusUnauthorized}
+	}
+	return keyclient.Identity{Email: "han.dr@corp.example", Name: "<b>한</b>", IP: "10.20.2.31"}, nil
+}
+func (refuser) Logout(context.Context, string) error { return nil }
+func (refuser) Self(context.Context, keyclient.Person) (keyclient.Self, error) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	return keyclient.Self{Account: keyclient.Account{Email: "<b>@corp.example", IP: "<i>", Roles: []string{"<u>"}},
+		Recent: []keyclient.AuthEvent{{At: at, What: "<script>", How: "\"><svg onload=x>", From: "<img>"}},
+		Changes: []keyclient.ChangeRequest{{ID: "C-0001", Kind: "ip", IP: "<b>", OldIP: "<b>", State: "pending", Created: at, Expires: at},
+			{ID: "C-0002", Kind: "roles", Subject: "<b>", Roles: []string{"<b>"}, State: "rejected", RejectReason: "<script>alert(1)</script>", Created: at}}}, nil
+}
+func (refuser) OTPStart(context.Context, keyclient.Person, string) (keyclient.Activation, error) {
+	return keyclient.Activation{OTPURI: "otpauth://totp/x?secret=AAAA"}, nil
+}
+func (refuser) OTPFinish(context.Context, keyclient.Person, string) error { return errRefused }
+func (refuser) NewRecoveryCodes(context.Context, keyclient.Person, string) ([]string, error) {
+	return []string{"<b>", "AAAAA-BBBBB"}, nil
+}
+func (refuser) AskChange(context.Context, keyclient.Person, string, keyclient.Change) (keyclient.ChangeReceipt, error) {
+	return keyclient.ChangeReceipt{}, errRefused
+}
+
+const stubSession = "c3R1Yi1zZXNzaW9u"
 
 // Whatever is sent, the portal answers with a page of its own: it does
 // not fall over, does not answer 500, sends its headers every time, and
@@ -56,6 +88,16 @@ func FuzzRequest(f *testing.F) {
 	f.Add("POST", "/signup", "name=<script>alert(1)</script>&email=\"><svg onload=x>", "", "")
 	f.Add("GET", "/static/../templates/layout.html", "", "", "")
 	f.Add("POST", "/activate/done", "%zz", "x", "y")
+	for _, path := range []string{"/me", "/me/otp", "/me/recovery", "/me/ip", "/login", "/login/code?with=recovery"} {
+		f.Add("GET", path, "", cookieSession, stubSession)
+	}
+	f.Add("GET", "/me", "", cookieSession, "x")
+	f.Add("POST", "/login", "email=a@corp.example&password=x", "", "")
+	f.Add("POST", "/me/otp", "action=start&otp=123456", cookieSession, stubSession)
+	f.Add("POST", "/me/otp", "action=finish&otp=123456", cookieSession, stubSession)
+	f.Add("POST", "/me/recovery", "otp=123456", cookieSession, stubSession)
+	f.Add("POST", "/me/ip", "otp=1&ip=<b>&reason=\"><svg onload=x>", cookieSession, stubSession)
+	f.Add("POST", "/logout", "", cookieSession, stubSession)
 	f.Fuzz(func(t *testing.T, method, path, body, cookieName, cookieValue string) {
 		if !strings.HasPrefix(path, "/") || strings.ContainsAny(method+path, " \r\n\x00") || method == "" {
 			return

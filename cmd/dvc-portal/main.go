@@ -1,6 +1,8 @@
 // Command dvc-portal serves the account portal of the DVC Gate KMS: the
 // pages people on the company network use to apply for an account, prove
-// their mail address and activate the account once it is approved.
+// their mail address, activate the account once it is approved, and
+// later look after their own authenticator app, recovery codes and
+// address.
 //
 // It holds no accounts and checks nothing itself. Everything a person
 // types is handed to the key node over the key API, under this node's
