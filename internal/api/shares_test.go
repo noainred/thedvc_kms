@@ -11,11 +11,14 @@ import (
 )
 
 // Key shares are shown at the key node itself. A caller on the network
-// gets none, not even one that was given every permission there is.
+// gets none, not even one that was given every permission there is (but
+// that of a firewall, which goes with no other).
 func TestSharesStayAtTheKeyNode(t *testing.T) {
 	var all []string
 	for p := range knownPerms {
-		all = append(all, p)
+		if p != PermAccountsIPs {
+			all = append(all, p)
+		}
 	}
 	f := newFixture(t, []Client{{Name: "gate-kr-01", Allow: all, Keys: []string{"vault-cred-kr"}, Door: "console"}})
 	net := f.srv.NetworkHandler()
