@@ -719,7 +719,7 @@ dvc-release keygen -out release-key.json
 dvc-release trust -required 1 -out release-keys.json release-key.json.pub
 ```
 
-묶음은 맨 위에 버전을 적은 `VERSION` 파일, 함께 들어간 공개 라이브러리와 글꼴의 라이선스를 모은 `LICENSES` 파일, `bin/`에 네 프로그램(`kmsd`, `dvc-gate`, `dvc-portal`, `dvc-recovery`)이 있는 tar.gz입니다. 서버 종류마다 묶음을 나누지 않고, 각 서버는 자기 것만 실행합니다. 스크립트가 커밋된 코드로 빌드해 `dist/`에 만듭니다. 같은 커밋, 같은 버전, 같은 Go로 만들면 파일이 바이트까지 같아서, 다른 사람이 직접 만들어 SHA-256을 비교할 수 있습니다.
+묶음은 맨 위에 버전을 적은 `VERSION` 파일, 이 제품의 `LICENSE` 파일, 함께 들어간 공개 라이브러리와 글꼴의 라이선스를 모은 `LICENSES` 파일, `bin/`에 네 프로그램(`kmsd`, `dvc-gate`, `dvc-portal`, `dvc-recovery`)이 있는 tar.gz입니다. 서버 종류마다 묶음을 나누지 않고, 각 서버는 자기 것만 실행합니다. 스크립트가 커밋된 코드로 빌드해 `dist/`에 만듭니다. 같은 커밋, 같은 버전, 같은 Go로 만들면 파일이 바이트까지 같아서, 다른 사람이 직접 만들어 SHA-256을 비교할 수 있습니다.
 
 ```bash
 scripts/bundle.sh 1.5.0
@@ -1101,6 +1101,10 @@ node docs/guide/render.js docs/the_DVC_Gate_KMS_process_guide.pdf
 ```bash
 python3 docs/all/build.py
 ```
+
+## 라이선스
+
+저장소는 공개되어 있지만 **사용을 허락하지 않습니다.** 저작권자의 서면 허락 없이는 사용, 복제, 수정, 배포할 수 없습니다. 자세한 내용은 [`LICENSE`](LICENSE)에 있습니다. 함께 들어간 공개 라이브러리와 글꼴에는 각각의 라이선스가 적용되고, 그 원문은 릴리스 묶음과 설치 패키지의 `LICENSES` 파일에 들어 있습니다.
 
 ## 읽을 때 알아 둘 점
 

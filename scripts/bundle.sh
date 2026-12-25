@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the release bundle that dvc-release signs and dvc-upgrade installs:
-# a tar.gz with VERSION, the LICENSES of what is linked in, and in bin the
+# a tar.gz with VERSION, LICENSE, the LICENSES of what is linked in, and in bin the
 # programs of the four kinds of server: kmsd, dvc-gate, dvc-portal and
 # dvc-recovery. A server runs the one it is set up for.
 #
@@ -36,11 +36,12 @@ for program in kmsd dvc-gate dvc-portal dvc-recovery; do
 done
 printf '%s\n' "$version" > "$work/VERSION"
 GOARCH=$arch "$top/scripts/licenses.sh" kmsd dvc-gate dvc-portal dvc-recovery > "$work/LICENSES"
+cp "$top/LICENSE" "$work/LICENSE"
 chmod 0755 "$work/bin"
-chmod 0644 "$work/VERSION" "$work/LICENSES"
+chmod 0644 "$work/VERSION" "$work/LICENSE" "$work/LICENSES"
 
 file=$out/dvc-gate-kms-$version-linux-$arch.tar.gz
 tar -C "$work" --sort=name --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@$when" \
-	-cf - VERSION LICENSES bin | gzip -n -9 > "$file"
+	-cf - VERSION LICENSE LICENSES bin | gzip -n -9 > "$file"
 echo "$file"
 sha256sum "$file" | cut -d' ' -f1

@@ -19,7 +19,8 @@ Name:           dvc-gate-kms
 Version:        %{dvc_version}
 Release:        1%{?dist}
 Summary:        the DVC Gate KMS
-# The repository carries no licence text yet. Not for redistribution.
+# See LICENSE: not for use or redistribution without permission. LICENSES has
+# the terms of the works of others that are linked in.
 License:        LicenseRef-Proprietary
 URL:            https://github.com/noainred/thedvc_kms
 Source0:        %{name}-%{version}.tar.gz
@@ -140,6 +141,7 @@ export CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath -buildvcs=false" GOTOOLCHAIN
 go build -buildmode=pie -o _build/dvc-upgrade ./cmd/dvc-upgrade
 go build -buildmode=pie -o _build/dvc-release ./cmd/dvc-release
 go build -buildmode=pie -o _build/dvc-ca ./cmd/dvc-ca
+scripts/licenses.sh kmsd dvc-gate dvc-portal dvc-recovery dvc-upgrade dvc-release dvc-ca > LICENSES
 
 %check
 export CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath -buildvcs=false" GOTOOLCHAIN=local GOPROXY=off
@@ -237,11 +239,13 @@ fi
 %systemd_postun dvc-recovery.service
 
 %files upgrade
+%license LICENSE LICENSES
 %doc README.md
 %{_sbindir}/dvc-upgrade
 %dir %attr(0700,root,root) %{_localstatedir}/log/dvc-upgrade
 
 %files keynode
+%license LICENSE LICENSES
 %doc configs/kmsd.example.json
 %{_sbindir}/kmsd
 %{_unitdir}/dvc-kmsd.service
@@ -260,6 +264,7 @@ fi
 %dir %attr(0700,dvc-kms,dvc-kms) %{_sharedstatedir}/dvc-kms-backup
 
 %files gate
+%license LICENSE LICENSES
 %doc configs/dvc-gate.example.json
 %{_sbindir}/dvc-gate
 %{_unitdir}/dvc-gate.service
@@ -277,6 +282,7 @@ fi
 %dir %attr(0700,dvc-gate-fw,dvc-gate-fw) %{_sharedstatedir}/dvc-gate-fw
 
 %files portal
+%license LICENSE LICENSES
 %doc configs/dvc-portal.example.json
 %{_sbindir}/dvc-portal
 %{_unitdir}/dvc-portal.service
@@ -288,6 +294,7 @@ fi
 %dir %attr(0700,dvc-portal,dvc-portal) %{_sharedstatedir}/dvc-portal
 
 %files recovery
+%license LICENSE LICENSES
 %doc configs/dvc-recovery.example.json
 %{_sbindir}/dvc-recovery
 %{_unitdir}/dvc-recovery.service
@@ -300,10 +307,12 @@ fi
 %dir %attr(0700,dvc-recovery,dvc-recovery) %{_sharedstatedir}/dvc-recovery
 
 %files release-tools
+%license LICENSE LICENSES
 %doc configs/dvc-release.example.json
 %{_bindir}/dvc-release
 
 %files ca-tools
+%license LICENSE LICENSES
 %{_bindir}/dvc-ca
 
 %changelog

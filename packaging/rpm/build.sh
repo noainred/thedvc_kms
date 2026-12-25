@@ -34,7 +34,8 @@ sources() {
 	git -C "$top" archive --format=tar --prefix="$name/" HEAD | tar -x -C "$work"
 	git -C "$top" archive --format=tar.gz --prefix="$name/" -o "$dir/$name.tar.gz" HEAD
 	(cd "$work/$name" && go mod vendor)
-	tar -czf "$dir/$name-vendor.tar.gz" -C "$work/$name" vendor
+	"$top/scripts/licenses.sh" --go > "$work/$name/LICENSE-golang"
+	tar -czf "$dir/$name-vendor.tar.gz" -C "$work/$name" vendor LICENSE-golang
 	cp "$top"/packaging/systemd/*.sysusers "$dir/"
 	cp "$top/packaging/rpm/dvc-gate-kms.spec" "$dir/"
 	echo "sources for $version are in $dir"
