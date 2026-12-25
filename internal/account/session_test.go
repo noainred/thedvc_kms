@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
 // login takes an account through both steps of a login and returns who
@@ -226,16 +229,103 @@ func TestTheConsoleNeedsARole(t *testing.T) {
 	}
 }
 
-func TestSweepRemovesEndedSessions(t *testing.T) {
+// A session that time ended is recorded like one that was ended by a
+// request: in the name of its person, with the reason. Most sessions end
+// this way, a browser that was closed asks nothing more.
+func TestSweepRecordsEachEndedSession(t *testing.T) {
 	r := ready(t)
 	r.account()
 	id := r.login(DoorConsole, han, hanIP)
+	other := r.login(DoorConsole, park, "10.20.1.30")
+	n := r.records(func() {
+		if n, err := r.d.Sweep(kms.System); err != nil || n != 0 {
+			t.Fatalf("a sweep with every session alive: %d %v", n, err)
+		}
+	})
+	if len(n) != 0 {
+		t.Fatalf("a sweep with nothing to do wrote %v", n)
+	}
 	r.tick(SessionIdle + time.Minute)
-	if _, err := r.d.Sweep(portal); err != nil {
+	n = r.records(func() {
+		if n, err := r.d.Sweep(kms.System); err != nil || n != 2 {
+			t.Fatalf("the sweep: %d %v", n, err)
+		}
+	})
+	if n["account.session.end"] != 2 || len(n) != 1 {
+		t.Fatalf("two sessions ran out, and the log got %v", n)
+	}
+	for _, who := range []string{han, park} {
+		r.audited(`"actor":"` + who + `","source":"via system","action":"account.session.end","target":"` + who + `","outcome":"ok"`)
+	}
+	r.audited(`"reason":"unused too long"`)
+	// They are gone, and their end is not recorded twice.
+	n = r.records(func() {
+		for _, s := range []struct{ token, ip string }{{id.Session, hanIP}, {other.Session, "10.20.1.30"}} {
+			if _, err := r.d.Session(portal, DoorConsole, s.token, s.ip); err != ErrNoSession {
+				t.Fatalf("the sweep left a session: %v", err)
+			}
+		}
+	})
+	if len(n) != 0 {
+		t.Fatalf("recorded again: %v", n)
+	}
+}
+
+// Without the record the session is not removed: the next sweep does it.
+func TestSweepWithoutTheAuditLogKeepsSessions(t *testing.T) {
+	r := ready(t)
+	r.account()
+	r.login(DoorConsole, han, hanIP)
+	r.tick(SessionIdle + time.Minute)
+	r.log.Close()
+	if n, err := r.d.Sweep(kms.System); err == nil || n != 0 {
+		t.Fatalf("a sweep without a record: %d %v", n, err)
+	}
+	left := 0
+	err := r.store.View(func(tx *storage.Tx) error {
+		return each(tx, storage.BucketAcctAux, auxSession, func(string, *session) error { left++; return nil })
+	})
+	if err != nil || left != 1 {
+		t.Fatalf("%d sessions left, %v", left, err)
+	}
+}
+
+// A sealed key node vouches for nobody: a session from before the seal
+// opens nothing until the node is unsealed, and it is not ended either.
+func TestASealedKeyNodeKnowsNoSession(t *testing.T) {
+	r := ready(t)
+	r.account()
+	id := r.login(DoorConsole, han, hanIP)
+	if err := r.core.Seal(kms.System); err != nil {
 		t.Fatal(err)
 	}
-	r.audited(`"sessions":"1"`)
-	if n := r.records(func() { r.d.Session(portal, DoorConsole, id.Session, hanIP) }); n["account.session.end"] != 0 {
-		t.Fatalf("the sweep left the session: %v", n)
+	n := r.records(func() {
+		// From another address too: nothing is decided about a session
+		// while the node is sealed.
+		for _, ip := range []string{hanIP, "10.20.9.9"} {
+			who, err := r.d.Session(portal, DoorConsole, id.Session, ip)
+			want(t, err, kms.ErrSealed)
+			if who.Email != "" {
+				t.Fatalf("a sealed key node named %s", who.Email)
+			}
+		}
+	})
+	if len(n) != 0 {
+		t.Fatalf("a sealed key node wrote %v", n)
+	}
+	r.unseal()
+	if who, err := r.d.Session(portal, DoorConsole, id.Session, hanIP); err != nil || who.Email != han {
+		t.Fatalf("after the unseal: %+v %v", who, err)
+	}
+	// Logging out closes something. That works sealed as well.
+	if err := r.core.Seal(kms.System); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Logout(portal, DoorConsole, id.Session); err != nil {
+		t.Fatal(err)
+	}
+	r.unseal()
+	if _, err := r.d.Session(portal, DoorConsole, id.Session, hanIP); err != ErrNoSession {
+		t.Fatalf("logged out while sealed and still logged in: %v", err)
 	}
 }

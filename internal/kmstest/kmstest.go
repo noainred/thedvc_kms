@@ -62,10 +62,30 @@ type Node struct {
 	uris   map[string]string // the OTP address of each activated account
 	pass   map[string]string // and its password
 	read   int               // how many mails WaitMail has gone past
+	shares [][]byte          // enough key shares to unseal
 }
 
 // Admin is the actor of what a test does at the key node itself.
 var Admin = kms.Actor{Name: "local-admin", Source: "test"}
+
+// Seal seals the key node, as a restart does.
+func (n *Node) Seal() {
+	n.t.Helper()
+	if err := n.Core.Seal(Admin); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// Unseal enters the key shares.
+func (n *Node) Unseal() {
+	n.t.Helper()
+	for _, s := range n.shares {
+		// The key node wipes what it is given.
+		if _, err := n.Core.Unseal(Admin, append([]byte(nil), s...)); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+}
 
 // Start runs a key node that lists the given callers. It is initialized
 // and unsealed, and has no accounts yet.
@@ -89,11 +109,8 @@ func Start(t *testing.T, clients ...api.Client) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range shares[:3] {
-		if _, err := n.Core.Unseal(Admin, s); err != nil {
-			t.Fatal(err)
-		}
-	}
+	n.shares = shares[:3]
+	n.Unseal()
 
 	n.Mail = &mailtest.Server{StartTLS: true}
 	mailAddr, mailCA := mailtest.Start(t, n.Mail)

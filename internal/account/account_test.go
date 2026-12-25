@@ -38,6 +38,7 @@ type rig struct {
 	store    *storage.Store
 	log      *audit.Log
 	core     *kms.Core
+	shares   [][]byte // enough of them to unseal
 	d        *Directory
 	clock    time.Time
 	mails    []Mail
@@ -69,11 +70,8 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range shares[:3] {
-		if _, err := r.core.Unseal(kms.System, s); err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.shares = shares[:3]
+	r.unseal()
 	r.d, err = New(Config{Store: r.store, Audit: r.log, Keys: r.core, Mail: r, Domains: []string{"corp.example"},
 		ManagementNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}, Now: now})
 	if err != nil {
@@ -87,6 +85,16 @@ func newRig(t *testing.T) *rig {
 		return sum[:]
 	}
 	return r
+}
+
+func (r *rig) unseal() {
+	r.t.Helper()
+	for _, s := range r.shares {
+		// The key node wipes what it is given.
+		if _, err := r.core.Unseal(kms.System, append([]byte(nil), s...)); err != nil {
+			r.t.Fatal(err)
+		}
+	}
 }
 
 func (r *rig) tick(d time.Duration) { r.clock = r.clock.Add(d) }

@@ -142,6 +142,7 @@ func Reason(err error) string {
 type Keys interface {
 	Encrypt(a kms.Actor, name string, plaintext []byte, ctx map[string]string) (string, error)
 	Decrypt(a kms.Actor, name, ciphertext string, ctx map[string]string) ([]byte, error)
+	Status() kms.Status
 }
 
 // Mailer takes the mails the directory wants sent. Send must not block

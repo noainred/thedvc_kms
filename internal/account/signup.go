@@ -592,12 +592,17 @@ func (d *Directory) Reject(a kms.Actor, id, approver, otp, reason string) (Reque
 
 // Sweep does what time does: applications nobody confirmed are dropped
 // after a day, applications nobody decided expire after seven, accounts
-// nobody activated are removed after thirty, and used-up codes go.
+// nobody activated are removed after thirty, sessions that ran out end,
+// and used-up codes go.
 // It reports how many things it changed.
 func (d *Directory) Sweep(a kms.Actor) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now().UTC()
+	sessions, err := d.sweepSessions(a, now)
+	if err != nil {
+		return sessions, err
+	}
 	due := 0
 	scan := func(tx *storage.Tx, apply bool, out *outcome) error {
 		n := map[string]int{}
@@ -653,16 +658,6 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 		if err != nil {
 			return err
 		}
-		err = each(tx, storage.BucketAcctAux, auxSession, func(key string, s *session) error {
-			if over, _ := s.ended(now); over {
-				n["sessions"]++
-				del = append(del, [2]string{storage.BucketAcctAux, key})
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
 		err = each(tx, storage.BucketAcctAux, auxRate, func(key string, ts *[]time.Time) error {
 			for _, t := range *ts {
 				if now.Sub(t) < 24*time.Hour {
@@ -695,12 +690,15 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 	// Most of the time there is nothing to do, and then nothing is
 	// written, to the store or to the audit log.
 	if err := d.store.View(func(tx *storage.Tx) error { return scan(tx, false, nil) }); err != nil || due == 0 {
-		return 0, err
+		return sessions, err
 	}
-	err := d.change(a, func(tx *storage.Tx) (outcome, error) {
+	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: "account.sweep", detail: map[string]string{}}
 		err := scan(tx, true, &out)
 		return out, err
 	})
-	return due, err
+	if err != nil {
+		return sessions, err
+	}
+	return sessions + due, nil
 }
