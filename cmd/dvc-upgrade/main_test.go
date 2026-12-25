@@ -146,6 +146,24 @@ func TestRefusesTrustedKeysOthersCanWrite(t *testing.T) {
 	}
 }
 
+// The settings say where the trusted keys are and what is run as root:
+// they are as good as the keys. So is the directory they are in.
+func TestRefusesSettingsOthersCanChange(t *testing.T) {
+	for what, spoil := range map[string]func(s *site){
+		"the settings":                  func(s *site) { os.Chmod(s.config, 0o620) },
+		"the directory of the settings": func(s *site) { os.Chmod(s.dir, 0o775) },
+	} {
+		s, _ := newSite(t)
+		if out, err := s.run("status"); err != nil {
+			t.Fatalf("before: %v %s", err, out)
+		}
+		spoil(s)
+		if _, err := s.run("status"); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
 // An expired release is refused by the installed program too, with the
 // real clock, and changes nothing.
 func TestInstallRefusesAnExpiredRelease(t *testing.T) {

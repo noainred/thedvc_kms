@@ -169,7 +169,10 @@ func checkOwned(root string) error {
 	if fi.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("upgrade: %s is writable by group or others", root)
 	}
-	return ownedByCaller(fi, root)
+	if err := ownedByCaller(fi, root); err != nil {
+		return err
+	}
+	return Trusted(root)
 }
 
 func (i *Installer) readState() (*State, error) {

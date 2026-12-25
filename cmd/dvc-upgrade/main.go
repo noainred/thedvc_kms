@@ -136,19 +136,6 @@ func loadConfig(file string) (*config, error) {
 	return &c, nil
 }
 
-// notWritableByOthers refuses a file that accounts other than its owner
-// could change. The trusted keys decide what may be installed.
-func notWritableByOthers(file string) error {
-	fi, err := os.Stat(file)
-	if err != nil {
-		return err
-	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is writable by group or others", file)
-	}
-	return nil
-}
-
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: dvc-upgrade <command> [flags]
 
@@ -191,12 +178,23 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	}
-	cfg, err := loadConfig(*configPath)
+	// Whoever can change these files, or the program that restarts the
+	// service, decides what runs here. Nobody but root may.
+	file, err := filepath.Abs(*configPath)
 	if err != nil {
 		return err
 	}
-	if err := notWritableByOthers(cfg.TrustedKeys); err != nil {
+	if err := upgrade.Trusted(file); err != nil {
 		return err
+	}
+	cfg, err := loadConfig(file)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{cfg.TrustedKeys, cfg.Restart[0]} {
+		if err := upgrade.Trusted(p); err != nil {
+			return err
+		}
 	}
 	trust, err := release.LoadTrust(cfg.TrustedKeys)
 	if err != nil {
