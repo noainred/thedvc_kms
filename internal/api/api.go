@@ -314,7 +314,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 				key = r.PathValue("name")
 			}
 			if !c.allows(perm, key) {
-				if err := s.core.Denied(c.actor, "api.denied", r.Method+" "+r.URL.Path, perm); err != nil {
+				if err := s.core.Denied(c.actor, "api.denied", r.Method+" "+r.URL.EscapedPath(), perm); err != nil {
 					s.logf("api: could not record a denied request: %v", err)
 				}
 				writeError(w, http.StatusForbidden, "not allowed")
@@ -325,7 +325,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 			if err != nil {
 				status, msg := classify(err)
 				if status == http.StatusInternalServerError {
-					s.logf("api: %s %s: %v", r.Method, r.URL.Path, err)
+					s.logf("api: %s %s: %v", r.Method, r.URL.EscapedPath(), err)
 				}
 				writeFault(w, status, msg, account.Reason(err))
 				return

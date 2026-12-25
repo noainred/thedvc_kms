@@ -24,7 +24,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -70,11 +69,11 @@ type Config struct {
 	// Port is the port people reach the portal on, shown on the pages.
 	Port string
 
-	Location *time.Location        // for dates on the pages; nil means time.Local
-	Now      func() time.Time      // nil means time.Now
-	Rand     io.Reader             // nil means crypto/rand
-	Logf     func(string, ...any)  // nil means log.Printf
-	Limit    func(netip.Addr) bool // nil means the built-in limit per address
+	Location *time.Location       // for dates on the pages; nil means time.Local
+	Now      func() time.Time     // nil means time.Now
+	Rand     io.Reader            // nil means crypto/rand
+	Logf     func(string, ...any) // nil means log.Printf
+	Limit    web.Limit            // nil means the built-in limit per address
 }
 
 // How long the state of a flow is good for. The key node's own limits
@@ -285,7 +284,7 @@ func (p *Portal) say(r *http.Request, err error, mismatch string) (text, field s
 	}
 	// The key node is sealed or away, or refuses this portal. The cause
 	// is for the log; it holds nothing a person typed.
-	p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+	p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 	return "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요. 계속되면 " + p.cfg.Contact + "로 문의해 주세요.", "", http.StatusServiceUnavailable
 }
 
@@ -343,7 +342,7 @@ func (p *Portal) signupPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := p.setFlow(w, r, cookieSignup, signupState{Handle: handle}, signupFlowTime); err != nil {
-		p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+		p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 		p.signupPage(w, http.StatusInternalServerError, app, "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", "")
 		return
 	}
@@ -502,7 +501,7 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := p.setFlow(w, r, cookieActivate, activateState{Code: code, URI: act.OTPURI}, activateFlowTime); err != nil {
-			p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+			p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 			p.activatePage(w, http.StatusInternalServerError, nil, "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", "")
 			return
 		}

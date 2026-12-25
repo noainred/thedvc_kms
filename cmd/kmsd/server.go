@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/backup"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/listen"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/mailer"
 	"github.com/noainred/thedvc_kms/internal/storage"
@@ -149,10 +151,15 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		if err != nil {
 			return err
 		}
-		ln, err := tls.Listen("tcp", cfg.Listen, tlsCfg)
+		raw, err := net.Listen("tcp", cfg.Listen)
 		if err != nil {
 			return err
 		}
+		// A page server has 32 requests here at the most, and a gate node
+		// has two services: twice that from one address, and room for it
+		// in what is counted before anyone has shown a certificate.
+		door := &listen.Door{PerAddr: 2 * listen.PerAddr, Logf: func(f string, a ...any) { log.Printf("key API: "+f, a...) }}
+		ln := tls.NewListener(door.Wrap(raw), tlsCfg)
 		hs := newHTTPServer(srv.NetworkHandler())
 		servers = append(servers, hs)
 		go func() { errc <- hs.Serve(ln) }()

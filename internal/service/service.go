@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
+	"github.com/noainred/thedvc_kms/internal/listen"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/web"
 )
@@ -120,6 +122,9 @@ type Pages struct {
 	Listen  string
 	Handler http.Handler
 	TLS     *tls.Config
+	// Admit, if there is one, is asked about the address of every new
+	// connection. An error is a no: nothing is read from it.
+	Admit func(ctx context.Context, from netip.Addr) error
 	// Status is a local socket on which the installer asks which version
 	// is running. Empty means none.
 	Status string
@@ -136,10 +141,13 @@ func (p Pages) Serve(ctx context.Context) error {
 	if !noCore {
 		log.Print("warning: core dumps are not disabled for this process")
 	}
-	ln, err := tls.Listen("tcp", p.Listen, p.TLS)
+	raw, err := net.Listen("tcp", p.Listen)
 	if err != nil {
 		return err
 	}
+	// Who may connect is settled first, then TLS, then the pages.
+	door := &listen.Door{Admit: p.Admit, Logf: func(f string, a ...any) { log.Printf(p.Name+": "+f, a...) }}
+	ln := tls.NewListener(door.Wrap(raw), p.TLS)
 	servers := map[*http.Server]net.Listener{{
 		Handler:           p.Handler,
 		ReadHeaderTimeout: 5 * time.Second,

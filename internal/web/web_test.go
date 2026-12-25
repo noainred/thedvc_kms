@@ -20,6 +20,10 @@ type rig struct {
 	limit bool
 }
 
+func (r *rig) Form(netip.Addr) bool            { return r.limit }
+func (r *rig) Page(netip.Addr) bool            { return true }
+func (r *rig) Begin(netip.Addr) (func(), bool) { return func() {}, true }
+
 type flow struct {
 	Handle string `json:"h"`
 }
@@ -41,7 +45,7 @@ func newRig(t *testing.T, o Options) *rig {
 		r.logs = append(r.logs, fmt.Sprintf(format, args...))
 		r.mu.Unlock()
 	}
-	o.Limit = func(netip.Addr) bool { return r.limit }
+	o.Limit = r
 	s, err := New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -346,28 +350,194 @@ func TestLimiter(t *testing.T) {
 	l := NewLimiter(func() time.Time { return now })
 	a, b := netip.MustParseAddr("10.20.2.31"), netip.MustParseAddr("10.20.2.32")
 	for i := 0; i < LimitBurst; i++ {
-		if !l.Allow(a) {
+		if !l.Form(a) {
 			t.Fatalf("form %d was refused", i+1)
 		}
 	}
-	if l.Allow(a) {
+	if l.Form(a) || l.Form(netip.MustParseAddr("::ffff:10.20.2.31")) {
 		t.Fatal("one form too many was let through")
 	}
-	if !l.Allow(b) {
+	if !l.Form(b) {
 		t.Fatal("another address pays for the first")
 	}
+	if !l.Page(a) {
+		t.Fatal("forms are counted as pages")
+	}
 	now = now.Add(LimitRefill)
-	if !l.Allow(a) || l.Allow(a) {
+	if !l.Form(a) || l.Form(a) {
 		t.Fatal("after one refill time exactly one more form goes through")
 	}
-	// Addresses of one IPv6 network count as one.
-	for i := 0; i < LimitBurst; i++ {
-		l.Allow(netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2::%x", i+1)))
+	for i := 1; i < PageBurst; i++ {
+		if !l.Page(b) {
+			t.Fatalf("page %d was refused", i)
+		}
 	}
-	if l.Allow(netip.MustParseAddr("2001:db8:1:2::ffff")) {
-		t.Fatal("a new address of the same IPv6 network was let through")
+	if !l.Page(b) || l.Page(b) {
+		t.Fatal("the pages are not counted")
 	}
-	if !l.Allow(netip.MustParseAddr("2001:db8:1:3::1")) {
+}
+
+// PCs next to each other in an IPv6 network do not pay for one another,
+// and one PC cannot help itself to more with a new address each time.
+func TestLimiterOfANetwork(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	l := NewLimiter(func() time.Time { return now })
+	in := func(net, i int) netip.Addr {
+		return netip.MustParseAddr(fmt.Sprintf("2001:db8:1:%d::%x", net, i+1))
+	}
+	for i := 0; i < LimitBurst+5; i++ {
+		if ok := l.Form(in(2, 0)); ok != (i < LimitBurst) {
+			t.Fatalf("form %d of one address: %v", i+1, ok)
+		}
+	}
+	if !l.Form(in(2, 1)) {
+		t.Fatal("the PC next to it pays for the first")
+	}
+	through := 0
+	for i := 2; i < 1000; i++ {
+		if l.Form(in(2, i)) {
+			through++
+		}
+	}
+	if most := LimitBurst * networkShare; through > most {
+		t.Fatalf("%d forms went through with a new address each", through)
+	}
+	if len(l.seen) > LimitBurst*networkShare+5 {
+		t.Errorf("%d addresses are remembered for one PC that makes them up", len(l.seen))
+	}
+	if !l.Form(in(3, 0)) {
 		t.Fatal("another IPv6 network pays for the first")
+	}
+	// The same for what is being worked on.
+	var done []func()
+	for i := 0; i < 1000; i++ {
+		if d, ok := l.Begin(in(4, i/2)); ok {
+			done = append(done, d)
+		}
+	}
+	if len(done) != AtOnce*networkShare {
+		t.Errorf("%d requests of one network at a time", len(done))
+	}
+	for _, d := range done {
+		d()
+	}
+	for p := range l.seen {
+		if p.kind == working {
+			t.Fatalf("%v is remembered though nothing is being worked on", p)
+		}
+	}
+}
+
+func TestLimiterAtOnce(t *testing.T) {
+	l := NewLimiter(time.Now)
+	a, b := netip.MustParseAddr("10.20.2.31"), netip.MustParseAddr("10.20.2.32")
+	var done []func()
+	for i := 0; i < AtOnce; i++ {
+		d, ok := l.Begin(a)
+		if !ok {
+			t.Fatalf("request %d was refused", i+1)
+		}
+		done = append(done, d)
+	}
+	if _, ok := l.Begin(a); ok {
+		t.Fatal("one address has more being worked on than it may")
+	}
+	if d, ok := l.Begin(b); !ok {
+		t.Fatal("another address waits for the first")
+	} else {
+		d()
+	}
+	done[0]()
+	if _, ok := l.Begin(a); !ok {
+		t.Fatal("a request that is done still counts")
+	}
+}
+
+// Too many addresses to keep count of: those not seen before are
+// refused, not let by without a count.
+func TestLimiterFull(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	l := NewLimiter(func() time.Time { return now })
+	first := netip.MustParseAddr("10.0.0.1")
+	a := first
+	for i := 0; i < limitEntries; i++ {
+		if !l.Form(a) {
+			t.Fatalf("address %d was refused", i+1)
+		}
+		a = a.Next()
+	}
+	if l.Form(a) {
+		t.Fatal("an address was let by without a count")
+	}
+	if _, ok := l.Begin(a); ok {
+		t.Fatal("a request was let by without a count")
+	}
+	if !l.Form(first) {
+		t.Fatal("an address that is counted was refused")
+	}
+	now = now.Add(2 * LimitRefill)
+	if !l.Form(a) || len(l.seen) > 10 {
+		t.Fatalf("addresses that are quiet again are still remembered: %d", len(l.seen))
+	}
+}
+
+// What one person can do to another through this server.
+func TestLimitsInFrontOfThePages(t *testing.T) {
+	r := newRig(t, Options{})
+	limits := NewLimiter(r.s.Now)
+	r.s.o.Limit = limits
+	// Another site sends forms from this person's browser. They are
+	// refused, and they cost the person nothing.
+	for i := 0; i < 3*LimitBurst; i++ {
+		if w := r.do("POST", "/form", "a=1", pc, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != http.StatusForbidden {
+			t.Fatalf("a form from another site: %d", w.Code)
+		}
+	}
+	if w := r.do("POST", "/form", "a=1", pc, nil); w.Code != 200 {
+		t.Fatalf("the person's own form after that: %d", w.Code)
+	}
+	// Loading without end stops, and the files of a page do not count.
+	for i := 0; i < PageBurst; i++ {
+		if w := r.do("GET", "/page", "", pc, nil); w.Code != 200 {
+			t.Fatalf("page %d: %d", i+1, w.Code)
+		}
+		r.do("GET", "/static/ui.css", "", pc, nil)
+	}
+	if w := r.do("GET", "/page", "", pc, nil); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("a page over the count: %d", w.Code)
+	}
+	if w := r.do("GET", "/static/ui.css", "", pc, nil); w.Code != 200 {
+		t.Errorf("a style sheet over the count: %d", w.Code)
+	}
+	// What a page never loads is not one of its files.
+	if w := r.do("GET", "/static/none.css", "", pc, nil); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a file that is not there is loaded without a count: %d", w.Code)
+	}
+	if w := r.do("GET", "/page", "", "10.20.2.32:50000", nil); w.Code != 200 {
+		t.Errorf("another PC's page: %d", w.Code)
+	}
+	// Six at a time.
+	other := netip.MustParseAddr("10.20.2.33")
+	for i := 0; i < AtOnce; i++ {
+		limits.Begin(other)
+	}
+	if w := r.do("GET", "/page", "", other.String()+":50000", nil); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a request too many at a time: %d", w.Code)
+	}
+}
+
+// A request cannot write a line of its own in the log.
+func TestTheLogHasOneLineForEachRequest(t *testing.T) {
+	r := newRig(t, Options{})
+	r.do("GET", "/x%0A2026/12/24%2009:00:00%20test:%2010.20.1.11%20POST%20/login%20303", "", pc, nil)
+	r.do("GET", "/x%1b[2J%E2%80%AE", "", pc, nil)
+	r.do("GET", "/"+strings.Repeat("y", 5000), "", pc, nil)
+	if len(r.logs) != 3 {
+		t.Fatalf("%d lines", len(r.logs))
+	}
+	for _, line := range r.logs {
+		if strings.ContainsFunc(line, func(c rune) bool { return c < ' ' || c > '~' }) || len(line) > 300 {
+			t.Errorf("the log: %q", line)
+		}
 	}
 }

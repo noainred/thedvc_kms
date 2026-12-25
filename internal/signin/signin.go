@@ -319,7 +319,7 @@ func (s *Server) codePost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) clearSession(w http.ResponseWriter) { web.ClearState(w, s.SessionCookie()) }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if ck, err := r.Cookie(s.SessionCookie()); err == nil && ck.Value != "" {
+	if ck, err := r.Cookie(s.SessionCookie()); err == nil && keyclient.SessionLike(ck.Value) {
 		if err := s.cfg.Keys.Logout(r.Context(), ck.Value); err != nil {
 			// The browser forgets the session either way; the key node
 			// ends it by itself after a quarter of an hour.
@@ -345,6 +345,10 @@ func (s *Server) Page(h func(w http.ResponseWriter, r *http.Request, me Person))
 		ck, err := r.Cookie(s.SessionCookie())
 		if err != nil || ck.Value == "" {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		if !keyclient.SessionLike(ck.Value) {
+			s.Again(w, r)
 			return
 		}
 		src, _ := web.Source(r)

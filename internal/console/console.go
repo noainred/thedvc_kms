@@ -25,7 +25,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -78,7 +77,7 @@ type Config struct {
 	Now   func() time.Time
 	Rand  io.Reader
 	Logf  func(format string, args ...any)
-	Limit func(netip.Addr) bool
+	Limit web.Limit
 }
 
 // Console serves the pages.

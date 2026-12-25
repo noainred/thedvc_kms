@@ -46,7 +46,7 @@ func (c *Client) LoginStart(ctx context.Context, email, password, source string)
 	var out struct {
 		Ticket string `json:"ticket"`
 	}
-	err = c.post(ctx, "/v1/accounts/login/start", map[string]string{"email": email, "password": password, "source": source}, &out)
+	err = c.post(ctx, pathLogin, map[string]string{"email": email, "password": password, "source": source}, &out)
 	return out.Ticket, err
 }
 

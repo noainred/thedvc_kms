@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,9 +36,41 @@ type Config struct {
 
 // Client asks one key node.
 type Client struct {
-	base string
-	http *http.Client
+	base  string
+	http  *http.Client
+	turns turns
 }
+
+// turns holds one place for each request at the key node.
+type turns struct{ login, other chan struct{} }
+
+func newTurns() turns {
+	return turns{login: make(chan struct{}, logins), other: make(chan struct{}, atOnce-logins)}
+}
+
+func (t turns) of(path string) chan struct{} {
+	if path == pathLogin {
+		return t.login
+	}
+	return t.other
+}
+
+// How many requests one page server has at the key node at a time, and
+// how long one more waits for its turn. Without a bound, anyone who can
+// load a page could open connections to the key node without end; with
+// one, the pages of this server get slower and the key node goes on
+// serving the others. Assumed values.
+//
+// Logins have turns of their own. Anyone can begin one, and each costs
+// the key node a tenth of a second of work: however many are sent, the
+// pages of those who are logged in already do not wait behind them.
+const (
+	atOnce   = 32
+	logins   = atOnce / 2
+	waitTurn = 3 * time.Second
+
+	pathLogin = "/v1/accounts/login/start"
+)
 
 // maxAnswer bounds what is read of an answer.
 const maxAnswer = 1 << 20
@@ -76,12 +109,14 @@ func New(cfg Config) (*Client, error) {
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: timeout,
-		MaxIdleConnsPerHost:   4,
+		MaxConnsPerHost:       atOnce,
+		MaxIdleConnsPerHost:   atOnce / 2,
 		IdleConnTimeout:       60 * time.Second,
 		ForceAttemptHTTP2:     true,
 	}
 	return &Client{
-		base: "https://" + net.JoinHostPort(host, port),
+		turns: newTurns(),
+		base:  "https://" + net.JoinHostPort(host, port),
 		http: &http.Client{
 			Transport: tr,
 			Timeout:   timeout,
@@ -110,6 +145,18 @@ func (e *Error) Error() string {
 
 // ErrUnreachable is returned when no answer came from the key node.
 var ErrUnreachable = errors.New("keyclient: the key node did not answer")
+
+// errBusy is a request that did not get its turn. To whoever is waiting
+// for a page it is the same as no answer.
+var errBusy = fmt.Errorf("%w: too many requests are waiting for it already", ErrUnreachable)
+
+// SessionLike reports whether a value has the form of a session's token.
+// A browser can send anything; what cannot be one is not worth asking
+// the key node about.
+func SessionLike(token string) bool {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	return err == nil && len(raw) == 32
+}
 
 // What kind of refusal it was, for a caller that shows it to a person.
 func refused(err error, status int) bool {
@@ -176,6 +223,16 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 }
 
 func (c *Client) do(req *http.Request, out any) error {
+	turns, wait := c.turns.of(req.URL.Path), time.NewTimer(waitTurn)
+	defer wait.Stop()
+	select {
+	case turns <- struct{}{}:
+		defer func() { <-turns }()
+	case <-wait.C:
+		return errBusy
+	case <-req.Context().Done():
+		return fmt.Errorf("%w: %v", ErrUnreachable, req.Context().Err())
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		// The error of a failed request can quote the address; it never

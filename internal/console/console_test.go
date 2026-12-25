@@ -663,7 +663,7 @@ func TestWhenTheKeyNodeDoesNotServe(t *testing.T) {
 		req.RemoteAddr = jungPC + ":50000"
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.AddCookie(&http.Cookie{Name: cookieSession, Value: "x"})
+		req.AddCookie(&http.Cookie{Name: cookieSession, Value: strings.Repeat("A", 43)})
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "지금은 처리할 수 없습니다") {
@@ -672,6 +672,17 @@ func TestWhenTheKeyNodeDoesNotServe(t *testing.T) {
 		// Nobody is logged out because the key node was away.
 		if strings.Contains(w.Header().Get("Set-Cookie"), cookieSession) {
 			t.Errorf("%s %s: the session cookie was touched", req.Method, req.URL.Path)
+		}
+	}
+	// The key node is not asked about what cannot be a session.
+	for _, junk := range []string{"x", strings.Repeat("A", 42), strings.Repeat("A", 200), "-- drop"} {
+		req := httptest.NewRequest("GET", "https://gate.corp.example:9444/requests", nil)
+		req.RemoteAddr = jungPC + ":50000"
+		req.AddCookie(&http.Cookie{Name: cookieSession, Value: junk})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" {
+			t.Errorf("the cookie %q: %d", junk, w.Code)
 		}
 	}
 }

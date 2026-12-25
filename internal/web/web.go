@@ -60,7 +60,14 @@ type Options struct {
 	Now   func() time.Time
 	Rand  io.Reader
 	Logf  func(format string, args ...any)
-	Limit func(netip.Addr) bool // nil: the limiter of this package
+	Limit Limit // nil: the limiter of this package
+}
+
+// Limit is what bounds how much one address may ask for. See Limiter.
+type Limit interface {
+	Form(netip.Addr) bool
+	Page(netip.Addr) bool
+	Begin(netip.Addr) (done func(), ok bool)
 }
 
 // Server is the common part of a page server.
@@ -93,7 +100,7 @@ func New(o Options) (*Server, error) {
 		o.Logf = log.Printf
 	}
 	if o.Limit == nil {
-		o.Limit = NewLimiter(o.Now).Allow
+		o.Limit = NewLimiter(o.Now)
 	}
 	s := &Server{o: o, static: map[string]asset{}}
 	key := make([]byte, 32)
@@ -167,10 +174,10 @@ func (s *Server) Static(w http.ResponseWriter, r *http.Request) {
 // over TLS, directly.
 func (s *Server) Handler(pages http.Handler) http.Handler {
 	guard := http.NewCrossOriginProtection()
-	guard.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.o.Refuse(w, http.StatusForbidden, "요청을 받을 수 없습니다", "이 화면에서 직접 보낸 요청만 받습니다. 주소창에 주소를 넣고 다시 시작해 주세요.")
-	}))
-	inner := guard.Handler(pages)
+	tooMany := func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "60")
+		s.o.Refuse(w, http.StatusTooManyRequests, "요청이 너무 많습니다", "같은 PC에서 보낸 요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.")
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := s.o.Now()
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
@@ -192,16 +199,46 @@ func (s *Server) Handler(pages http.Handler) http.Handler {
 		case r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost:
 			h.Set("Allow", "GET, HEAD, POST")
 			http.Error(rec, "method not allowed", http.StatusMethodNotAllowed)
-		case r.Method == http.MethodPost && !s.o.Limit(src):
-			h.Set("Retry-After", "60")
-			s.o.Refuse(rec, http.StatusTooManyRequests, "요청이 너무 많습니다", "같은 PC에서 보낸 요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.")
+		case guard.Check(r) != nil:
+			// Before anything is counted: a page on another site must not
+			// be able to use up what the person at this PC may send.
+			s.o.Refuse(rec, http.StatusForbidden, "요청을 받을 수 없습니다", "이 화면에서 직접 보낸 요청만 받습니다. 주소창에 주소를 넣고 다시 시작해 주세요.")
+		case s.isStatic(r):
+			pages.ServeHTTP(rec, r)
+		case r.Method == http.MethodPost && !s.o.Limit.Form(src), r.Method != http.MethodPost && !s.o.Limit.Page(src):
+			tooMany(rec)
 		default:
+			done, ok := s.o.Limit.Begin(src)
+			if !ok {
+				tooMany(rec)
+				break
+			}
+			defer done()
 			r.Body = http.MaxBytesReader(rec, r.Body, MaxForm)
-			inner.ServeHTTP(rec, r)
+			pages.ServeHTTP(rec, r)
 		}
-		// The path only: a query or a body is never written down.
-		s.Logf("%s %s %s %d %s", src, r.Method, r.URL.Path, rec.status, s.o.Now().Sub(start).Round(time.Millisecond))
+		s.Logf("%s %s %s %d %s", src, r.Method, Path(r), rec.status, s.o.Now().Sub(start).Round(time.Millisecond))
 	})
+}
+
+// isStatic reports a request for a file that comes with the program: it
+// asks nothing of anybody.
+func (s *Server) isStatic(r *http.Request) bool {
+	_, ok := s.static[r.URL.Path]
+	return ok && r.Method != http.MethodPost
+}
+
+// Path is the path of a request as a log can hold it: in the form it was
+// sent, where a line break is %0A and not the start of a line somebody
+// made up, and not longer than any page's. A query or a body is never
+// written down.
+func Path(r *http.Request) string {
+	const most = 200
+	p := r.URL.EscapedPath()
+	if len(p) > most {
+		p = p[:most] + "..."
+	}
+	return p
 }
 
 type recorder struct {

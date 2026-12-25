@@ -11,6 +11,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/signin"
+	"github.com/noainred/thedvc_kms/internal/web"
 	"github.com/noainred/thedvc_kms/internal/wording"
 )
 
@@ -256,7 +257,7 @@ func (p *Portal) otpPost(w http.ResponseWriter, r *http.Request, me signin.Perso
 			return
 		}
 		if err := p.setFlow(w, r, cookieOTP, otpState{act.OTPURI, loginOf(me)}, otpFlowTime); err != nil {
-			p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+			p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 			p.confirm(w, http.StatusInternalServerError, otpConfirm, "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", "")
 			return
 		}
