@@ -50,6 +50,11 @@ func nodeText(m account.Mail, contact, at, until string, add func(format string,
 		subject = "노드 CA의 인증서가 바뀌었습니다"
 		add("키 노드에 노드 CA의 새 인증서를 넣었습니다. %s까지 쓸 수 있습니다. 노드들은 새 인증서를 스스로 받아 갑니다.", until)
 		who()
+	case account.NodeCARoot:
+		subject = "루트 CA가 바뀌어 모든 노드를 차단했습니다"
+		add("키 노드에 다른 루트 CA가 서명한 노드 CA 인증서를 넣었습니다. %s까지 쓸 수 있습니다. 그 전에 발급한 노드 인증서는 모두 막았습니다.", until)
+		add("게이트 노드와 포털마다 등록 코드를 새로 만들어 다시 등록해야 합니다. 그때까지 그 노드들은 키 노드에 들어오지 못합니다.")
+		who()
 	case account.NodeCAEnding:
 		subject = "노드 CA의 인증서가 곧 끝납니다"
 		add("노드 CA의 인증서가 %s에 끝납니다. 끝나면 모든 노드가 키 노드에 들어오지 못합니다.", until)

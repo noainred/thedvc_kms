@@ -73,6 +73,7 @@ const (
 	NodeUnknown  = "unknown"   // a certificate of the node CA is in use that the key node did not issue
 	NodeEnding   = "ending"    // it did not renew its certificate
 	NodeCA       = "ca"        // the node CA has got another certificate
+	NodeCARoot   = "ca-root"   // and one of another root CA
 	NodeCAEnding = "ca-ending" // that of the node CA ends soon
 )
 

@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -106,22 +107,48 @@ func (d *Directory) Install(a kms.Actor, certPEM, rootPEM []byte, newRoot bool, 
 	if err != nil {
 		return nil, err
 	}
+	before, err := d.authorities()
+	if err != nil {
+		return nil, err
+	}
+	// Under another root CA the nodes stop trusting this key node by
+	// themselves. Whoever holds a copy of a node's certificate would not,
+	// and would be the only one left: so no certificate of before is good
+	// here either.
+	other := len(before) > 0 && !slices.Equal(before[0].Anchor, next.Anchor)
 	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
 		detail := map[string]string{"serial": serialOf(next.cert), "until": next.cert.NotAfter.UTC().Format(time.RFC3339), "key_version": strconv.Itoa(next.Version),
 			"root": printOf(next.Anchor)}
 		if by != "" {
 			detail["approved_by"] = by
 		}
+		what, out := NoticeCA, 0
+		err := each(tx, keyNode, func(n *node) error {
+			switch {
+			case other && (n.Cert != nil || n.Code != nil || len(n.Fresh) > 0):
+				n.shut(next.At, "the key node", "the root CA was replaced: every node is enrolled again")
+				out++
+			case n.Code != nil:
+				// It names the node CA of before, and leads nowhere now.
+				n.Code = nil
+			default:
+				return nil
+			}
+			return put(tx, keyNode+n.Name, n)
+		})
+		if other {
+			what, detail["shut_out"] = NoticeRoot, strconv.Itoa(out)
+		}
 		return outcome{action: "node.ca.install", target: next.cert.Subject.String(), detail: detail,
-				notice: &Notice{What: NoticeCA, By: by, At: next.At, Until: next.cert.NotAfter}},
-			put(tx, fmt.Sprintf("%s%06d", keyCA, next.Version), next)
+				notice: &Notice{What: what, By: by, At: next.At, Until: next.cert.NotAfter}},
+			errors.Join(err, put(tx, fmt.Sprintf("%s%06d", keyCA, next.Version), next))
 	})
 	if err != nil {
 		return nil, err
 	}
-	d.self = self{}
+	d.self, d.tried = self{}, time.Time{}
 	// The new certificate counts from here on, whether or not the old key
-	// can be destroyed right now.
+	// can be destroyed right now. If not, Tick tries again.
 	if err := d.keys.RetireNodeCA(a, next.Version); err != nil {
 		return next.info(), fmt.Errorf("the certificate is installed, but the key it replaces could not be destroyed: %w", err)
 	}

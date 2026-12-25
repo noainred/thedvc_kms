@@ -61,14 +61,28 @@ type Issued struct {
 const MaxMessage = 16 << 10
 
 // Code is an enrolment code: a secret good for one node once, and which
-// CA the key node has. The second part is why a node can tell the key
+// CAs the key node has. The second part is why a node can tell the key
 // node from anybody else before it has a certificate of any kind.
 type Code struct {
 	Secret [16]byte
-	Anchor [32]byte // SHA-256 of the certificate of the CA above the node CA
+	CAs    [32]byte // see PrintCAs
 }
 
-const codeVersion = 1
+// PrintCAs stands for the node CA and the CA above it. The latter alone
+// would not do: a node CA whose key was stolen and that was replaced for it
+// is still one of that CA, and a new node cannot know that there is a newer
+// one.
+func PrintCAs(ca, anchor []byte) [32]byte {
+	h := sha256.New()
+	h.Write([]byte("dvc-kms/node-cas/v1\x00"))
+	for _, der := range [][]byte{anchor, ca} {
+		sum := sha256.Sum256(der)
+		h.Write(sum[:])
+	}
+	return [32]byte(h.Sum(nil))
+}
+
+const codeVersion = 2
 
 var codeText = base32.StdEncoding.WithPadding(base32.NoPadding)
 
@@ -76,7 +90,7 @@ var codeText = base32.StdEncoding.WithPadding(base32.NoPadding)
 // letters and digits.
 func (c Code) String() string {
 	b := append([]byte{codeVersion}, c.Secret[:]...)
-	b = append(b, c.Anchor[:]...)
+	b = append(b, c.CAs[:]...)
 	sum := sha256.Sum256(b)
 	text := codeText.EncodeToString(append(b, sum[:3]...))
 	// In groups, because people read it from one screen and type it at
@@ -105,7 +119,7 @@ func ParseCode(s string) (Code, error) {
 	}
 	var c Code
 	copy(c.Secret[:], b[1:17])
-	copy(c.Anchor[:], b[17:49])
+	copy(c.CAs[:], b[17:49])
 	return c, nil
 }
 
@@ -225,6 +239,17 @@ func (s *state) save(path string) error {
 	return dir.Sync()
 }
 
+// leftovers removes what a save left behind that was killed halfway: a file
+// with a private key in it. One that is new may be of a save under way.
+func leftovers(path string) {
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".node-*"))
+	for _, f := range files {
+		if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > 10*time.Minute {
+			os.Remove(f)
+		}
+	}
+}
+
 func load(path string) (*state, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -277,12 +302,14 @@ type Identity struct {
 	newer atomic.Bool
 	said  string    // last trouble logged
 	due   time.Time // when to ask the key node again at the earliest
+	rest  time.Time // and when to renew the last certificate at the earliest
 }
 
 // Open reads the file. That there is none yet is not an error: the node
 // is not enrolled, and Run waits for it.
 func Open(path string) (*Identity, error) {
 	id := &Identity{path: path, now: time.Now}
+	leftovers(path)
 	s, err := load(path)
 	switch {
 	case err == nil:
@@ -407,33 +434,35 @@ func (e Enrolment) Do(ctx context.Context) (name string, until time.Time, err er
 	if err != nil || host == "" {
 		return "", none, fmt.Errorf("the key API address must be host:port, not %q", address)
 	}
-	// Whether the file can be written is known before the code is used up.
+	// Whether the file can be written is known before the code is used up,
+	// and the service that may be running here does not write it meanwhile.
 	if err := writable(path); err != nil {
 		return "", none, err
 	}
+	release, err := lock(path)
+	if err != nil {
+		return "", none, err
+	}
+	defer release()
 	key, csr, err := request()
 	if err != nil {
 		return "", none, err
 	}
-	var anchor *x509.Certificate
 	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{
 		MinVersion: tls.VersionTLS13, ServerName: host, NextProtos: []string{EnrolProto},
-		// There is no CA to go by yet, but the code says which one it has
-		// to be: see VerifyConnection.
+		// There is no CA to go by yet, but the code says which ones it has
+		// to be: the key node's certificate, that of the node CA and that of
+		// the CA above it, and nothing else.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			for _, c := range cs.PeerCertificates {
-				if sha256.Sum256(c.Raw) == code.Anchor {
-					anchor = c
-				}
-			}
-			if anchor == nil {
-				return errors.New("the code is not from this key node")
+			c := cs.PeerCertificates
+			if len(c) != 3 || PrintCAs(c[1].Raw, c[2].Raw) != code.CAs {
+				return errors.New("the code is not from this key node, or its node CA was replaced since; make another code")
 			}
 			if cs.NegotiatedProtocol != EnrolProto {
 				return errors.New("the key node does not take enrolments now")
 			}
-			_, err := verifyServer(cs, host, anchor, now())
+			_, err := verifyServer(cs, host, c[2], now())
 			return err
 		},
 	}}
@@ -455,12 +484,15 @@ func (e Enrolment) Do(ctx context.Context) (name string, until time.Time, err er
 	if ans.Error != "" {
 		return "", none, errors.New(ans.Error)
 	}
-	if sha256.Sum256(ans.Anchor) != code.Anchor {
-		return "", none, errors.New("the answer names another root CA than the code")
+	if PrintCAs(ans.CA, ans.Anchor) != code.CAs {
+		return "", none, errors.New("the answer names other CAs than the code")
 	}
 	s, err := newState(key, ans.Issued)
 	if err != nil {
 		return "", none, err
+	}
+	if err := s.cert.CheckSignatureFrom(s.ca); err != nil {
+		return "", none, fmt.Errorf("the certificate is not signed by the node CA: %w", err)
 	}
 	if err := s.save(path); err != nil {
 		return "", none, fmt.Errorf("the certificate was issued and could not be kept: %w; make another code", err)
@@ -529,7 +561,7 @@ func (id *Identity) step(ctx context.Context, renew Renewer, logf func(string, .
 			say("the node's certificate: %v", err)
 			break
 		}
-		s, next = read, time.Time{}
+		s, next, id.rest = read, time.Time{}, time.Time{}
 		id.use(s)
 		say("the node's certificate: %s, until %s", s.cert.Subject.CommonName, s.cert.NotAfter.UTC().Format(time.DateTime))
 	}
@@ -538,10 +570,21 @@ func (id *Identity) step(ctx context.Context, renew Renewer, logf func(string, .
 	}
 	now := id.now()
 	life := s.cert.NotAfter.Sub(s.cert.NotBefore)
-	if now.Before(next) || now.Before(s.cert.NotBefore.Add(life/3)) && !id.newer.Load() {
+	if early := now.Before(s.cert.NotBefore.Add(life/3)) || now.Before(id.rest); now.Before(next) || early && !id.newer.Load() {
 		return next
 	}
 	next = now.Add(again)
+	// Not while somebody enrolls this node: what they get counts, and the
+	// next Step takes it up.
+	release, err := lock(id.path)
+	if err != nil {
+		say("the node's certificate: %v", err)
+		return next
+	}
+	defer release()
+	if fi, err := os.Stat(id.path); err != nil || !fi.ModTime().Equal(s.stamp) {
+		return time.Time{}
+	}
 	key, csr, err := request()
 	if err != nil {
 		say("the node's certificate: making a key: %v", err)
@@ -564,6 +607,9 @@ func (id *Identity) step(ctx context.Context, renew Renewer, logf func(string, .
 	}
 	id.use(fresh)
 	say("the node's certificate: renewed, until %s", fresh.cert.NotAfter.UTC().Format(time.DateTime))
+	// Not again before some time has passed here, whatever the clock says:
+	// one that is hours ahead finds every new certificate old.
+	id.rest = now.Add(fresh.cert.NotAfter.Sub(fresh.cert.NotBefore) / 12)
 	return time.Time{}
 }
 

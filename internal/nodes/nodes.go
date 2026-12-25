@@ -61,6 +61,26 @@ const (
 	warnCA     = 30 * 24 * time.Hour
 	freshKept  = 4  // certificates issued and not used yet
 	wrongCodes = 20 // recorded one by one while a code is open
+
+	// How often a node may renew its certificate. Three times a day is what
+	// it takes; more is a node whose clock is wrong, or one in other hands.
+	renewGap  = time.Minute
+	renewSpan = 12 * time.Hour // of the 24 a certificate lasts: it can never run out over this
+	renewMost = 12             // in that time
+
+	// How long a certificate that was replaced is remembered, so that
+	// whoever comes with it is known to hold a copy.
+	pastFor  = 30 * 24 * time.Hour
+	pastKept = 100
+
+	// Records an hour of certificates that are not good. A stolen key of
+	// the node CA makes them without end.
+	strayAlarms = 20
+	strayOthers = 100
+
+	restless  = time.Minute      // between two tries to make the key node's own certificate
+	pause     = 5 * time.Minute  // without a Tick: the key node was away
+	retryStep = 10 * time.Minute // between two tries to destroy a replaced key of the node CA
 )
 
 var (
@@ -97,6 +117,7 @@ const (
 	NoticeUnknown  = "unknown"  // a certificate the CA signed and the key node has no record of
 	NoticeEnding   = "ending"   // a node has not renewed its certificate, which ends soon
 	NoticeCA       = "ca"       // the node CA got a certificate
+	NoticeRoot     = "ca-root"  // and one of another root CA: every node is shut out
 	NoticeCAEnding = "ca-ending"
 )
 
@@ -141,10 +162,21 @@ type Directory struct {
 	logf   func(string, ...any)
 	now    func() time.Time
 
-	self  self
-	back  absence              // the last time the key node was away
-	told  map[string]time.Time // what was last said about a stray certificate, by node
-	wrong int                  // wrong codes since the last one was made
+	self    self
+	tried   time.Time // when making the certificate in self failed
+	why     error
+	back    absence   // the last time the key node was away
+	strays  strays    // what was said about certificates that are not good
+	wrong   int       // wrong codes since the last one was made
+	retired time.Time // when destroying a replaced key failed
+}
+
+// strays counts, for an hour, what was put on record about certificates
+// that are not good: each once, by node and reason.
+type strays struct {
+	since          time.Time
+	told           map[string]bool
+	alarms, others int
 }
 
 // New opens the directory on the key node's store.
@@ -155,8 +187,7 @@ func New(cfg Config) (*Directory, error) {
 	if len(cfg.Names) == 0 || !nameRE.MatchString(cfg.Names[0]) {
 		return nil, errors.New("nodes: the key node needs a name: lower-case letters, digits, dots and hyphens")
 	}
-	d := &Directory{store: cfg.Store, log: cfg.Audit, keys: cfg.Keys, names: cfg.Names, listed: cfg.Listed, tell: cfg.Tell, logf: cfg.Logf, now: cfg.Now,
-		told: map[string]time.Time{}}
+	d := &Directory{store: cfg.Store, log: cfg.Audit, keys: cfg.Keys, names: cfg.Names, listed: cfg.Listed, tell: cfg.Tell, logf: cfg.Logf, now: cfg.Now}
 	if d.tell == nil {
 		d.tell = func(kms.Actor, Notice) {}
 	}
@@ -190,7 +221,7 @@ type node struct {
 	// first one used takes the place of all others.
 	Cert  *cert  `json:"cert,omitempty"`
 	Fresh []cert `json:"fresh,omitempty"`
-	// Past are those that were replaced and have not ended yet.
+	// Past are those that were replaced, kept to tell a copy by.
 	Past    []cert   `json:"past,omitempty"`
 	Revoked *revoked `json:"revoked,omitempty"`
 	Warned  string   `json:"warned,omitempty"` // serial of the certificate whose end was announced

@@ -438,7 +438,7 @@ func TestCodes(t *testing.T) {
 	}
 
 	var never identity.Code
-	never.Anchor = [32]byte{1}
+	never.CAs = [32]byte{1}
 	closed("nobody made a code", never.String())
 	first := made()
 	second := made()
@@ -447,7 +447,7 @@ func TestCodes(t *testing.T) {
 	wrong.Secret[0] ^= 1
 	closed("a wrong secret", wrong.String())
 	other := second
-	other.Anchor[0] ^= 1
+	other.CAs[0] ^= 1
 	if err := join(other.String()); err == nil || !strings.Contains(err.Error(), "not from this key node") {
 		t.Fatalf("a code that names another CA: %v", err)
 	}
@@ -660,6 +660,7 @@ func TestLostAnswers(t *testing.T) {
 		t.Fatalf("%d fresh, %d past: %v", len(n.Fresh), len(n.Past), err)
 	}
 	// Two requests in a row are one too many.
+	r.tick(renewGap)
 	w := Who{Name: "gate-kr-01", print: n.Cert.Print}
 	_, csr := csrFor(t)
 	if _, err := r.d.Renew(admin, w, csr); err != nil {
@@ -779,7 +780,8 @@ func TestACertificateThatIsNotOnRecord(t *testing.T) {
 	if n := strings.Count(r.audit(), `"action":"node.refused"`); n != 4 {
 		t.Fatalf("%d records of 12 tries", n)
 	}
-	// Not signed by the node CA, not for a caller, or ended: TLS ends it.
+	// Not signed by the node CA, or not for a caller: TLS ends it. One that
+	// has ended gets as far as Check, which has nothing on record of it.
 	mine := newRoot(t, "mine", r.now())
 	server, err := r.d.issue(admin, ca, "gate-kr-01", &key.PublicKey, true)
 	if err != nil {
@@ -789,11 +791,15 @@ func TestACertificateThatIsNotOnRecord(t *testing.T) {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, mine.cert, &key.PublicKey, mine.key)
 	late, _ := r.d.issue(admin, ca, "gate-kr-01", &key.PublicKey, false)
 	r.tick(CertFor + time.Second)
-	for what, c := range map[string]*x509.Certificate{"another CA's": foreign, "the key node's own": server, "one that ended": late, "that of the CA": ca.cert} {
+	for what, c := range map[string]*x509.Certificate{"another CA's": foreign, "the key node's own": server, "that of the CA": ca.cert} {
 		if err := r.d.signed(c); err == nil {
 			t.Errorf("%s was taken", what)
 		}
 	}
+	r.forget()
+	_, err = r.d.Check(kms.Actor{}, late)
+	want(t, err, ErrRefused)
+	r.quiet()
 }
 
 // The key node was away longer than a certificate lasts.

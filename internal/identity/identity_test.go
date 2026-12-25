@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -81,7 +80,7 @@ func issued(cert *x509.Certificate, node, root *ca) Issued {
 func TestCodes(t *testing.T) {
 	var c Code
 	rand.Read(c.Secret[:])
-	rand.Read(c.Anchor[:])
+	rand.Read(c.CAs[:])
 	s := c.String()
 	for _, in := range []string{s, strings.ToLower(s), " " + s[:20] + " " + s[20:50] + "\n" + s[50:] + "\r\n"} {
 		if got, err := ParseCode(in); err != nil || got != c {
@@ -332,7 +331,7 @@ func TestStep(t *testing.T) {
 	at = at.Add(8*time.Hour + time.Minute)
 	os.Rename(filepath.Dir(path), filepath.Dir(path)+".away")
 	step()
-	if changed != 2 || !strings.Contains(said[len(said)-1], "cannot be used") {
+	if changed != 2 || !strings.Contains(said[len(said)-1], "no such file") {
 		t.Fatalf("a certificate that could not be kept is in use: %q", said[len(said)-1])
 	}
 	os.Rename(filepath.Dir(path)+".away", filepath.Dir(path))
@@ -345,6 +344,103 @@ func TestStep(t *testing.T) {
 	}
 }
 
+// A clock that is hours ahead finds every new certificate old. The node
+// does not ask for the next one again and again for it.
+func TestAClockThatIsAhead(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	at := now.Add(9 * time.Hour)
+	root := newCA(t, "root", nil, now.AddDate(-1, 0, 0))
+	node, newer := newCA(t, "node", root, now.AddDate(0, -1, 0)), newCA(t, "node", root, now)
+	path := filepath.Join(t.TempDir(), "node.pem")
+	k := newKey(t)
+	s, _ := newState(k, issued(node.node("gate", &k.PublicKey, now), node, root))
+	if err := s.save(path); err != nil {
+		t.Fatal(err)
+	}
+	id, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.SetClock(func() time.Time { return at })
+	asked := 0
+	step := func() {
+		id.Step(t.Context(), func(_ context.Context, csr []byte) (Issued, error) {
+			asked++
+			req, _ := x509.ParseCertificateRequest(csr)
+			return issued(node.node("gate", req.PublicKey.(*ecdsa.PublicKey), at.Add(-9*time.Hour)), node, root), nil
+		}, t.Logf)
+	}
+	for range 24 * 60 {
+		step()
+		at = at.Add(time.Minute)
+	}
+	if asked < 3 || asked > 13 {
+		t.Fatalf("asked %d times in a day", asked)
+	}
+	// A new node CA is not waited with.
+	step()
+	was := asked
+	at = at.Add(time.Minute)
+	step()
+	if asked != was {
+		t.Fatal("this test does not wait")
+	}
+	id.newer.Store(true)
+	node = newer
+	step()
+	if asked != was+1 {
+		t.Fatal("a new node CA had to wait")
+	}
+}
+
+// What a save that was killed halfway leaves behind holds a private key.
+func TestLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	old, young := filepath.Join(dir, ".node-1"), filepath.Join(dir, ".node-2")
+	for _, f := range []string{old, young} {
+		if err := os.WriteFile(f, []byte("key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-time.Hour)
+	os.Chtimes(old, past, past)
+	if _, err := Open(filepath.Join(dir, "node.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Error("it is still there")
+	}
+	if _, err := os.Stat(young); err != nil {
+		t.Errorf("one that may be under way: %v", err)
+	}
+}
+
+// An enrolment and a renewal at the same time: one after the other.
+func TestOneWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.pem")
+	release, err := lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error)
+	go func() {
+		r, err := lock(path)
+		if err == nil {
+			r()
+		}
+		got <- err
+	}()
+	select {
+	case <-got:
+		t.Fatal("two at once")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // What a new node believes, and that it does not waste its code.
 func TestEnrolment(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
@@ -354,7 +450,7 @@ func TestEnrolment(t *testing.T) {
 	srv := node.server(&k.PublicKey, now)
 	var c Code
 	rand.Read(c.Secret[:])
-	c.Anchor = sha256.Sum256(root.cert.Raw)
+	c.CAs = PrintCAs(node.cert.Raw, root.cert.Raw)
 
 	type side struct {
 		certs  []*x509.Certificate
@@ -409,12 +505,15 @@ func TestEnrolment(t *testing.T) {
 
 	evil := newCA(t, "root", nil, now.AddDate(-1, 0, 0))
 	evilNode := newCA(t, "node", evil, now)
+	older := newCA(t, "node", root, now.AddDate(0, -2, 0))
 	for name, s := range map[string]side{
-		"another CA":                 {[]*x509.Certificate{evilNode.server(&k.PublicKey, now), evilNode.cert, evil.cert}, EnrolProto, good},
-		"the right CA beside it":     {[]*x509.Certificate{evilNode.server(&k.PublicKey, now), evilNode.cert, evil.cert, root.cert}, EnrolProto, good},
-		"no root shown":              {[]*x509.Certificate{srv, node.cert}, EnrolProto, good},
-		"a node of the same company": {[]*x509.Certificate{node.node("gate-2", &k.PublicKey, now), node.cert, root.cert}, EnrolProto, good},
-		"another protocol":           {chain, "", good},
+		"another CA":                  {[]*x509.Certificate{evilNode.server(&k.PublicKey, now), evilNode.cert, evil.cert}, EnrolProto, good},
+		"the right CA beside it":      {[]*x509.Certificate{evilNode.server(&k.PublicKey, now), evilNode.cert, evil.cert, root.cert}, EnrolProto, good},
+		"a node CA that was replaced": {[]*x509.Certificate{older.server(&k.PublicKey, now), older.cert, root.cert}, EnrolProto, good},
+		"and the new one beside it":   {[]*x509.Certificate{older.server(&k.PublicKey, now), older.cert, root.cert, node.cert}, EnrolProto, good},
+		"no root shown":               {[]*x509.Certificate{srv, node.cert}, EnrolProto, good},
+		"a node of the same company":  {[]*x509.Certificate{node.node("gate-2", &k.PublicKey, now), node.cert, root.cert}, EnrolProto, good},
+		"another protocol":            {chain, "", good},
 	} {
 		if err := try(s, c, path); err == nil {
 			t.Errorf("%s was taken for the key node", name)
@@ -424,10 +523,15 @@ func TestEnrolment(t *testing.T) {
 		t.Fatal("the code was given to somebody who is not the key node")
 	}
 	for name, answer := range map[string]func(EnrolRequest) any{
-		"a refusal":  func(EnrolRequest) any { return EnrolAnswer{Error: "the enrolment code is not good"} },
-		"nothing":    func(EnrolRequest) any { return EnrolAnswer{} },
-		"noise":      func(EnrolRequest) any { return "x" },
-		"other root": func(in EnrolRequest) any { a := good(in).(EnrolAnswer); a.Anchor = evil.cert.Raw; return a },
+		"a refusal":     func(EnrolRequest) any { return EnrolAnswer{Error: "the enrolment code is not good"} },
+		"nothing":       func(EnrolRequest) any { return EnrolAnswer{} },
+		"noise":         func(EnrolRequest) any { return "x" },
+		"other root":    func(in EnrolRequest) any { a := good(in).(EnrolAnswer); a.Anchor = evil.cert.Raw; return a },
+		"other node CA": func(in EnrolRequest) any { a := good(in).(EnrolAnswer); a.CA = older.cert.Raw; return a },
+		"not signed by the node CA": func(in EnrolRequest) any {
+			req, _ := x509.ParseCertificateRequest(in.CSR)
+			return EnrolAnswer{Issued: issued(older.node("gate", req.PublicKey.(*ecdsa.PublicKey), now), node, root)}
+		},
 		"other key": func(EnrolRequest) any {
 			return EnrolAnswer{Issued: issued(node.node("gate", &newKey(t).PublicKey, now), node, root)}
 		},

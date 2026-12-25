@@ -328,7 +328,7 @@ func TestTextsAboutNodes(t *testing.T) {
 	seen := map[string]string{}
 	for what, want := range map[string]string{
 		account.NodeCode: "gate-kr-01", account.NodeEnrolled: "gate-kr-01", account.NodeRevoked: "서버 반납", account.NodeCopied: "둘 다 막았습니다",
-		account.NodeUnknown: "발급 기록이 없는", account.NodeEnding: "12-24 21:20", account.NodeCA: "12-24 21:20", account.NodeCAEnding: "12-24 21:20",
+		account.NodeUnknown: "발급 기록이 없는", account.NodeEnding: "12-24 21:20", account.NodeCA: "12-24 21:20", account.NodeCARoot: "모두 막았습니다", account.NodeCAEnding: "12-24 21:20",
 	} {
 		m := account.Mail{Kind: account.MailNode, Account: "gate-kr-01", Result: what, Reason: "서버 반납", By: []string{"jung.ciso@corp.example"}, At: at, Expires: at.Add(12 * time.Hour)}
 		subject, body, err := compose(m, "보안팀", time.UTC)

@@ -189,22 +189,25 @@ ok "and back" until_ok 20 active dvc-gate
 ok "the port is shut" shut
 
 say "when one of the two stops"
-old=$(pid dvc-gate)
 # Whoever clears the rules and kills what guards them in one go finds the
-# port shut all the same, before the service is back.
-killed=$(pid dvc-gate-firewall)
-started() { systemctl show -p ExecMainStartTimestampMonotonic --value dvc-gate-firewall; }
-before=$(started)
-# On a busy machine two seconds are over before the next line has run.
+# port shut all the same, without the service. Here nothing starts it again:
+# not systemd, and not the console, which needs it.
+systemctl stop dvc-gate
 mkdir -p /run/systemd/system/dvc-gate-firewall.service.d
-printf '[Service]\nRestartSec=6s\n' > /run/systemd/system/dvc-gate-firewall.service.d/test.conf
+printf '[Service]\nRestart=no\n' > /run/systemd/system/dvc-gate-firewall.service.d/test.conf
 systemctl daemon-reload
+killed=$(pid dvc-gate-firewall)
 kill -STOP "$killed"; nft delete table inet dvc_gate; kill -KILL "$killed"
-ok "killed, the port is shut at once" until_ok 1 table
-is "and not by the service, which has not come back yet" "$before" "$(started)"
-ok "the firewall service comes back" until_ok 15 active dvc-gate-firewall
+ok "killed, the port is shut at once" until_ok 2 table
+is "without the service" 0 "$(pid dvc-gate-firewall)"
 rm -r /run/systemd/system/dvc-gate-firewall.service.d
 systemctl daemon-reload
+systemctl reset-failed dvc-gate-firewall
+systemctl start dvc-gate
+ok "started again" until_ok 15 active dvc-gate
+old=$(pid dvc-gate)
+kill -9 "$(pid dvc-gate-firewall)"
+ok "killed, the firewall service comes back" until_ok 15 active dvc-gate-firewall
 ok "and the console with it" until_ok 15 active dvc-gate
 no "the console was started again" [ "$old" = "$(pid dvc-gate)" ]
 ok "the port is shut" shut

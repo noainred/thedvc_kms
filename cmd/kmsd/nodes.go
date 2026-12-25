@@ -175,7 +175,8 @@ func installCA(a *admin, cert, root string, newRoot bool, in *lines, out io.Writ
 	fmt.Fprintf(w, "root CA\t%s, until %s\n", next.Root, day(next.RootUntil))
 	fmt.Fprintf(w, "SHA-256 of the root CA\t%s\n", groups(next.RootPrint))
 	w.Flush()
-	if newRoot {
+	other := list.CA != nil && list.CA.RootPrint != next.RootPrint
+	if other {
 		fmt.Fprint(out, "\nThis is another root CA. Every node is shut out until it is enrolled again.\n")
 	}
 	fmt.Fprint(out, "\nCompare the SHA-256 with the one the root CA was made with: whoever holds that\nroot CA can make a key node that the other nodes trust.\n")
@@ -186,7 +187,11 @@ func installCA(a *admin, cert, root string, newRoot bool, in *lines, out io.Writ
 	if err := a.do("POST", "/v1/nodes/ca/install", req, &next); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Installed. Nodes that are enrolled get certificates of it by themselves.")
+	if other {
+		fmt.Fprintln(out, "Installed. No certificate of before is good any more: enroll every node again (kmsd node enroll NAME).")
+		return nil
+	}
+	fmt.Fprintln(out, "Installed. Nodes that are enrolled get certificates of it by themselves. Enrolment codes made before are void.")
 	return nil
 }
 

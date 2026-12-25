@@ -19,10 +19,8 @@ import (
 )
 
 // ErrTooSoon is the answer to a node that asks for certificates without
-// end.
-var ErrTooSoon = errors.New("nodes: a certificate was issued to this node a moment ago")
-
-const tooSoon = 10 * time.Second
+// end. The one it has stays good.
+var ErrTooSoon = errors.New("nodes: this node renews its certificate too often; look at its clock")
 
 func newCert(line int, c *x509.Certificate) cert {
 	return cert{Line: line, Serial: serialOf(c), Print: printOf(c.Raw), From: c.NotBefore, Until: c.NotAfter}
@@ -39,8 +37,26 @@ func (n *node) line() int {
 	return line
 }
 
-// replace moves every certificate the node has to the past, and forgets
-// those whose end is behind them.
+// often reports whether the node got more certificates lately than it can
+// need, used or not. Those dated ahead of now are from before the clock
+// was put back; how long ago that was, nobody knows.
+func (n *node) often(now time.Time) bool {
+	count, close := 0, false
+	all := append(append([]cert{}, n.Fresh...), n.Past...)
+	if n.Cert != nil {
+		all = append(all, *n.Cert)
+	}
+	for _, c := range all {
+		if age := now.Sub(c.From.Add(backdate)); c.Line == n.line() && age >= 0 && age < renewSpan {
+			count++
+			close = close || age < renewGap
+		}
+	}
+	// The first one is that of the enrolment. A node may renew it at once.
+	return count > renewMost || close && count > 1
+}
+
+// replace moves every certificate the node has to the past.
 func (n *node) replace(now time.Time) {
 	if n.Cert != nil {
 		n.Fresh = append(n.Fresh, *n.Cert)
@@ -57,11 +73,11 @@ func (n *node) replace(now time.Time) {
 func (n *node) prune(now time.Time) {
 	kept := n.Past[:0]
 	for _, c := range n.Past {
-		if now.Before(c.Until.Add(CertFor)) {
+		if now.Before(c.Until.Add(pastFor)) {
 			kept = append(kept, c)
 		}
 	}
-	n.Past = kept
+	n.Past = kept[max(0, len(kept)-pastKept):]
 }
 
 // NewCode makes an enrolment code for a node: a new one, one whose
@@ -79,7 +95,7 @@ func (d *Directory) NewCode(a kms.Actor, name, reason, by string) (identity.Code
 	if _, err := rand.Read(c.Secret[:]); err != nil {
 		return c, time.Time{}, err
 	}
-	c.Anchor = sha256.Sum256(ca.Anchor)
+	c.CAs = identity.PrintCAs(ca.Cert, ca.Anchor)
 	now := d.now().UTC()
 	until := now.Add(CodeFor)
 	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
@@ -199,7 +215,11 @@ func (d *Directory) enroll(a kms.Actor, secret, csr []byte) (identity.Issued, er
 	if err != nil {
 		return none, err
 	}
-	delete(d.told, name)
+	for key := range d.strays.told {
+		if strings.HasPrefix(key, name+"\x00") {
+			delete(d.strays.told, key)
+		}
+	}
 	return identity.Issued{Name: name, Cert: leaf.Raw, CA: ca.Cert, Anchor: ca.Anchor}, nil
 }
 
@@ -282,12 +302,18 @@ func (d *Directory) look(a kms.Actor, c *x509.Certificate, w Who, now time.Time)
 			continue
 		}
 		if n.Cert != nil && p.Line == n.Cert.Line {
-			if now.Sub(p.Replaced) < overlap {
+			switch since := now.Sub(p.Replaced); {
+			case since >= overlap:
+				return Who{}, d.copied(a, w, now)
+			case since > -overlap:
 				// Under way when the node took up the next one. It is not
 				// good for renewing: see Renew.
 				return w, nil
 			}
-			return Who{}, d.copied(a, w, now)
+			// The clock was put back since, and how long ago it was
+			// replaced cannot be told. It is not good, but the node is not
+			// shut out for it.
+			return Who{}, d.stray(a, c, "replaced, at a time that is still to come: the key node's clock was put back", false, now)
 		}
 		// An enrolment ends all that was before it, with no overlap: it can
 		// be there because the one before was in other hands.
@@ -350,25 +376,35 @@ func (n *node) shut(now time.Time, by, reason string) {
 }
 
 // stray refuses a certificate and puts it on record, once an hour for each
-// node. alarm is for one that the node CA signed and the key node knows
-// nothing of: nobody should have it.
+// node and reason. alarm is for one that the node CA signed and the key
+// node knows nothing of: nobody should have it. Those are counted on their
+// own, so that nothing harmless keeps one from being told.
 func (d *Directory) stray(a kms.Actor, c *x509.Certificate, why string, alarm bool, now time.Time) error {
-	key := c.Subject.CommonName
-	if last, ok := d.told[key]; ok && now.Sub(last) < time.Hour {
+	s, name := &d.strays, c.Subject.CommonName
+	if age := now.Sub(s.since); s.told == nil || age >= time.Hour || age < 0 {
+		*s = strays{since: now, told: map[string]bool{}}
+	}
+	count, most := &s.others, strayOthers
+	if alarm {
+		count, most = &s.alarms, strayAlarms
+	}
+	key := name + "\x00" + why
+	if s.told[key] || *count >= most {
 		return ErrRefused
 	}
-	if len(d.told) > 1000 {
-		clear(d.told)
-	}
 	err := d.change(a, func(*storage.Tx) (outcome, error) {
-		out := outcome{action: "node.refused", target: key, detail: map[string]string{"reason": why, "serial": serialOf(c)}, result: ErrRefused}
+		out := outcome{action: "node.refused", target: name, detail: map[string]string{"reason": why, "serial": serialOf(c)}, result: ErrRefused}
+		if *count+1 == most {
+			out.detail["more"] = "further ones are not recorded before " + s.since.Add(time.Hour).Format(time.RFC3339)
+		}
 		if alarm {
-			out.notice = &Notice{What: NoticeUnknown, Node: key, From: a.Source, Reason: why, At: now}
+			out.notice = &Notice{What: NoticeUnknown, Node: name, From: a.Source, Reason: why, At: now}
 		}
 		return out, nil
 	})
 	if errors.Is(err, ErrRefused) {
-		d.told[key] = now
+		s.told[key] = true
+		*count++
 	}
 	return err
 }
@@ -395,7 +431,7 @@ func (d *Directory) Renew(a kms.Actor, w Who, csr []byte) (identity.Issued, erro
 	case !d.listed(w.Name):
 		return none, invalid("%q is no longer a caller in the key node's configuration", w.Name)
 	}
-	if k := len(n.Fresh); k > 0 && now.Sub(n.Fresh[k-1].From.Add(backdate)) < tooSoon {
+	if n.often(now) {
 		return none, ErrTooSoon
 	}
 	ca, err := d.authority()
@@ -561,12 +597,14 @@ func (d *Directory) Tick(up bool) bool {
 		}
 		return nil
 	})
-	if err == nil && !up {
+	// Sealed, not running, or halted together with the machine it runs on:
+	// that shows in the time since it last wrote that it was there.
+	if away := now.Sub(last); err == nil && (!up || away >= pause) {
 		d.mu.Lock()
 		d.back = absence{from: last, until: now.Add(backFor)}
 		d.mu.Unlock()
 	}
-	if now.Sub(last) >= time.Minute {
+	if away := now.Sub(last); away >= time.Minute || away < 0 {
 		if err := d.store.Update(func(tx *storage.Tx) error { return put(tx, keyAlive, now) }); err != nil {
 			d.logf("nodes: %v", err)
 		}
@@ -574,8 +612,23 @@ func (d *Directory) Tick(up bool) bool {
 	if _, err := d.own(); err != nil {
 		d.logf("nodes: the key node's own certificate: %v", err)
 	}
+	d.retire(ca, now)
 	d.warn(ca, now)
 	return true
+}
+
+// retire destroys the keys the node CA had before the one in use, if that
+// could not be done when it was replaced.
+func (d *Directory) retire(ca *authority, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if since := now.Sub(d.retired); since >= 0 && since < retryStep {
+		return
+	}
+	if err := d.keys.RetireNodeCA(kms.System, ca.Version); err != nil {
+		d.retired = now
+		d.logf("nodes: a replaced key of the node CA could not be destroyed yet: %v", err)
+	}
 }
 
 // warn tells people of a certificate that is about to end, once for each.

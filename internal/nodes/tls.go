@@ -57,15 +57,24 @@ func (d *Directory) own() (self, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
-	if d.self.leaf != nil && now.Before(d.self.renew) {
+	// One that is not good yet was made while the clock was ahead.
+	has := d.self.leaf != nil && !now.Before(d.self.leaf.NotBefore)
+	if has && now.Before(d.self.renew) {
 		return d.self, nil
 	}
-	s, err := d.newSelf()
-	if err == nil {
-		d.self = s
-		return s, nil
+	var err error
+	if since := now.Sub(d.tried); d.why != nil && since >= 0 && since < restless {
+		// Every connection asks for this. A signature that is refused goes
+		// on record, and anybody can open connections.
+		err = d.why
+	} else {
+		var s self
+		if s, err = d.newSelf(); err == nil {
+			d.self, d.why = s, nil
+			return s, nil
+		}
 	}
-	if d.self.leaf != nil && now.Before(d.self.leaf.NotAfter) {
+	if has && now.Before(d.self.leaf.NotAfter) {
 		return d.self, nil
 	}
 	return self{}, err
@@ -85,6 +94,7 @@ func (d *Directory) newSelf() (self, error) {
 	}
 	leaf, err := d.issue(kms.System, ca, d.names[0], &key.PublicKey, true)
 	if err != nil {
+		d.tried, d.why = d.now(), err
 		return self{}, err
 	}
 	return self{leaf: leaf, ca: ca, renew: d.now().Add(RenewAfter),
@@ -118,8 +128,8 @@ func (d *Directory) TLS() *tls.Config {
 			cfg.Certificates[0].Certificate = append(slices.Clone(own.cert.Certificate), own.ca.Anchor)
 			return cfg, nil
 		}
-		// The library would refuse a certificate that ended while the key
-		// node was away. All else it would check is checked in caller.
+		// The library would refuse a certificate that ended, and with it
+		// whoever shows that there are two of it. See signed and Check.
 		cfg.ClientAuth = tls.RequireAnyClientCert
 		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
@@ -131,35 +141,38 @@ func (d *Directory) TLS() *tls.Config {
 	}}
 }
 
-// signed checks that the node CA signed a certificate for a caller, and
-// that it has not ended, or ended while the key node was away. That the
-// caller holds its key is not known at this point of a connection, so
-// nothing is concluded from it but this.
+// signed lets those through that Check has something to say to: a
+// certificate that is on record, or one that the node CA signed for a
+// caller. A node CA that was replaced counts for nothing: what it signed
+// for the nodes is on record. Neither does it matter here whether the
+// certificate has ended. That the caller holds its key is not known at
+// this point of a connection, so nothing is concluded from it but this.
 func (d *Directory) signed(c *x509.Certificate) error {
 	if c.IsCA {
 		return errors.New("nodes: a CA is not a caller")
 	}
-	all, err := d.authorities()
+	n, err := d.find(c.Subject.CommonName)
 	if err != nil {
 		return err
 	}
-	now := d.now()
-	opts := x509.VerifyOptions{Roots: x509.NewCertPool(), CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-	for _, v := range all {
-		opts.Roots.AddCert(v.cert)
+	if n != nil && n.has(printOf(c.Raw)) {
+		return nil
 	}
-	if now.After(c.NotAfter) {
-		d.mu.Lock()
-		away := d.back.covers(c.NotAfter, now)
-		d.mu.Unlock()
-		if away {
-			opts.CurrentTime = c.NotAfter
-		}
+	ca, err := d.authority()
+	if err != nil {
+		return err
 	}
+	opts := x509.VerifyOptions{Roots: x509.NewCertPool(), CurrentTime: c.NotAfter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	opts.Roots.AddCert(ca.cert)
 	if _, err := c.Verify(opts); err != nil {
 		return fmt.Errorf("nodes: %w", err)
 	}
 	return nil
+}
+
+func (n *node) has(print string) bool {
+	is := func(c cert) bool { return c.Print == print }
+	return n.Cert != nil && is(*n.Cert) || slices.ContainsFunc(n.Fresh, is) || slices.ContainsFunc(n.Past, is)
 }
 
 // enrolling reports whether there is a code to enroll with.
