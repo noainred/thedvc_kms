@@ -2,7 +2,7 @@
 
 스토리지와 SAN 스위치 같은 관리 대상 장비에 들어가는 길을 하나로 모으고(접속 통제), 그 장비 비밀번호를 지키는 키를 따로 관리하는(키 관리) 제품입니다.
 
-지금 저장소에는 **화면 시안, 설명 문서, 개발 1단계인 키 노드의 첫 부분, 릴리스에 서명하는 도구와 서명된 릴리스를 설치하는 도구, 키 노드 서버용 설치 패키지(Rocky Linux 9 · 10), 포털(계정 신청 · 이메일 인증 · 계정 활성화, 로그인과 내 보안 설정), 그리고 관리 콘솔의 첫 부분(로그인, 계정 · 권한 결재, 사용자 · 역할)**이 있습니다. 게이트 노드의 장비 접속 기능은 아직 코드가 없습니다. 시안에 나오는 계정, IP, 장비 이름, 숫자는 모두 예시입니다.
+지금 저장소에는 **화면 시안, 설명 문서, 개발 1단계인 키 노드의 첫 부분, 릴리스에 서명하는 도구와 서명된 릴리스를 설치하는 도구, 키 노드 · 게이트 노드 · 포털 서버용 설치 패키지(Rocky Linux 9 · 10), 포털(계정 신청 · 이메일 인증 · 계정 활성화, 로그인과 내 보안 설정), 그리고 관리 콘솔의 첫 부분(로그인, 계정 · 권한 결재, 사용자 · 역할, 방화벽)과 승인된 IP에만 콘솔을 여는 방화벽**이 있습니다. 게이트 노드의 장비 접속 기능은 아직 코드가 없습니다. 시안에 나오는 계정, IP, 장비 이름, 숫자는 모두 예시입니다.
 
 > 키 노드, 포털, 서명 도구, 설치 도구의 코드는 아직 외부 보안 검토를 받지 않았고, 키 노드는 한 대로만 동작합니다. 실제 장비의 비밀번호를 넣어 운영하기 전에 검토와 3중화가 먼저 필요합니다.
 
@@ -17,18 +17,18 @@
 | `design/mockup/gw/` | 장비 접속 화면의 바탕이 된 이전 시안. `gen.py`가 읽어서 씁니다 |
 | `cmd/kmsd/` | 키 노드 실행 파일 (Go) |
 | `cmd/dvc-portal/` | 포털 실행 파일. 계정 신청, 이메일 인증, 계정 활성화와 로그인 뒤의 내 보안 설정 화면을 내보냅니다 |
-| `cmd/dvc-gate/` | 게이트 노드 실행 파일. 지금은 관리 콘솔(로그인, 계정 · 권한 결재, 사용자 · 역할)만 내보냅니다. 장비 접속은 아직 없습니다 |
+| `cmd/dvc-gate/` | 게이트 노드 실행 파일. 관리 콘솔을 내보내고(`server`), 따로 도는 서비스로 콘솔 포트를 승인된 IP에만 엽니다(`firewall`). 장비 접속은 아직 없습니다 |
 | `cmd/dvc-release/` | 릴리스에 서명하는 도구. 릴리스를 만드는 사람의 PC에서 씁니다 |
 | `cmd/dvc-upgrade/` | 서명된 릴리스를 확인해 설치하고, 올라오지 않으면 되돌리는 설치 도구. 서버에서 씁니다 |
-| `internal/` | 키 노드를 이루는 부분: `shamir`(키 조각), `kms`(키 계층 · 금고), `audit`(감사 로그), `storage`(저장), `api`(키 API), `account`(계정 디렉터리), `mailer`(메일 발송). 포털과 관리 콘솔: `portal` · `console`(화면), `web`(두 화면 서버가 함께 쓰는 보안 헤더 · 암호화 쿠키 · 횟수 제한 · 글꼴), `signin`(두 화면 서버가 함께 쓰는 2단계 로그인 · 세션 확인 · 로그아웃), `wording`(역할과 요청을 부르는 말), `keyclient`(키 API를 부르는 쪽). 업그레이드: `release`(릴리스 서명 확인), `signing`(서명 정책 · 서명 키 파일), `upgrade`(설치 · 되돌리기) |
+| `internal/` | 키 노드를 이루는 부분: `shamir`(키 조각), `kms`(키 계층 · 금고), `audit`(감사 로그), `storage`(저장), `api`(키 API), `account`(계정 디렉터리), `mailer`(메일 발송). 포털과 관리 콘솔: `portal` · `console`(화면), `web`(두 화면 서버가 함께 쓰는 보안 헤더 · 암호화 쿠키 · 횟수 제한 · 글꼴), `signin`(두 화면 서버가 함께 쓰는 2단계 로그인 · 세션 확인 · 로그아웃), `wording`(역할과 요청을 부르는 말), `keyclient`(키 API를 부르는 쪽), `firewall`(nftables 규칙을 넣고 지키는 부분), `service`(두 서버 프로그램의 공통 부분: 설정 읽기, TLS로 내보내기, systemd와 상태 소켓), `localsock`(서버 안에서만 열리는 소켓). 업그레이드: `release`(릴리스 서명 확인), `signing`(서명 정책 · 서명 키 파일), `upgrade`(설치 · 되돌리기) |
 | `configs/kmsd.example.json` | 키 노드 설정 파일 예시 |
 | `configs/dvc-portal.example.json` | 포털 설정 파일 예시 |
 | `configs/dvc-gate.example.json` | 게이트 노드 설정 파일 예시 |
-| `configs/upgrade.example.json` | 설치 도구 설정 파일 예시 |
+| `configs/upgrade.example.json`, `upgrade-gate.example.json`, `upgrade-portal.example.json` | 설치 도구 설정 파일 예시(키 노드, 게이트 노드, 포털) |
 | `configs/dvc-release.example.json` | 서명 정책 파일 예시 |
 | `.github/workflows/ci.yml`, `scripts/fuzz.sh` | 자동 검사와 퍼즈 테스트 |
 | `scripts/bundle.sh` | 릴리스 묶음을 만드는 스크립트 |
-| `packaging/` | 키 노드 서버용 설치 패키지: 서비스 등록 파일(`systemd/`), rpm 명세와 빌드 스크립트(`rpm/`), 설치 시험(`rpm/test/`) |
+| `packaging/` | 키 노드 · 게이트 노드 · 포털 서버용 설치 패키지: 서비스 등록 파일(`systemd/`), rpm 명세와 빌드 스크립트(`rpm/`), 설치 시험(`rpm/test/`) |
 | `docs/the_DVC_Gate_KMS_all.pdf` | 안내서, 설계 내용, 시안 화면 전체, 저장소 문서를 한 파일로 묶은 것. `docs/all/`의 스크립트로 만듭니다 |
 
 ## 키 노드
@@ -231,7 +231,6 @@ go build -o dvc-portal ./cmd/dvc-portal
 ### 아직 없는 것
 
 - 보안 키(FIDO2) 등록
-- 포털의 설치 패키지와 서비스 파일
 - 포털이 여러 대일 때 화면 사이의 상태를 나누는 방법. 지금은 한 대가 준 쿠키를 다른 대가 읽지 못합니다
 
 ## 관리 콘솔
@@ -311,7 +310,7 @@ sudo ./dvc-gate firewall -config configs/dvc-gate.example.json
 | 손으로 고친 규칙 | 5초마다 자기 표를 읽어 넣은 것과 다르거나 사라졌으면 되돌리고, 감사 로그에 남기고, 보안 관리자에게 메일을 보냅니다(노드마다 한 시간에 한 번까지) |
 | 거절한 접속 | 커널 로그에 `dvc-gate refused 9444:`로 남습니다(1분에 30건까지) |
 
-자동 테스트는 별도 네트워크를 만들어 실제 커널의 nftables에 규칙을 넣고, 목록에 있는 주소와 없는 주소로 직접 접속해 봅니다. Rocky Linux 9(nftables 1.0.9)와 10(1.1.5)의 nft 프로그램으로도 같은 테스트를 돌렸습니다. **확인하지 못한 것**: IPv6 규칙(시험한 커널에 IPv6가 없습니다), firewalld와 함께 도는 실제 서버. 5초, 30초, 10분, 한 시간, 1분 30건은 가정한 값입니다.
+자동 테스트는 별도 네트워크를 만들어 실제 커널의 nftables에 규칙을 넣고, 목록에 있는 주소와 없는 주소로 직접 접속해 봅니다. Rocky Linux 9(nftables 1.0.9)와 10(1.1.5)의 nft 프로그램으로도 같은 테스트를 돌렸습니다. firewalld가 그 포트를 열어도 닫혀 있고 firewalld를 다시 읽어도 규칙이 남는 것은 두 OS의 컨테이너에서 확인했습니다. **확인하지 못한 것**: IPv6 규칙(시험한 커널에 IPv6가 없습니다), 실제 서버. 5초, 30초, 10분, 한 시간, 1분 30건은 가정한 값입니다.
 
 모든 결재자의 IP가 잘못되어 아무도 콘솔에 들어올 수 없게 됐을 때의 복구 절차는 아직 없습니다.
 
@@ -334,7 +333,6 @@ sudo ./dvc-gate firewall -config configs/dvc-gate.example.json
 
 - 접속 통제의 나머지 메뉴 일곱 개와 키 관리 · 시스템 영역 전체
 - 장비 접속(포트 9443)과 그 문. 게이트 노드는 지금 관리 콘솔만 내보냅니다
-- 게이트 노드의 설치 패키지와 서비스 파일
 - 보안 키(FIDO2)
 
 ## 업그레이드
@@ -353,7 +351,7 @@ sudo ./dvc-gate firewall -config configs/dvc-gate.example.json
 | 풀기 | 일반 파일과 디렉터리만 받습니다. 링크, 장치 파일, 설치 디렉터리 밖을 가리키는 경로가 하나라도 있으면 전체를 거부합니다 |
 | 더 높은 버전만 | 설치된 버전과 같거나 낮은 릴리스는 서명이 맞아도 거부합니다 |
 | 서명 키 폐기 | 서명된 목록이 폐기한다고 적은 키는 그 뒤로 계속 거부합니다. 목록이 폐기하는 키의 서명은 그 목록의 서명 수에 넣지 않습니다. 폐기로 남은 키가 필요한 서명 수보다 적어지면, 신뢰 공개키 파일을 바꾸기 전까지 어떤 릴리스도 설치되지 않습니다 |
-| 교체와 확인 | 링크 하나를 바꿔 한 번에 교체하고 서비스를 재시작한 뒤, 키 노드가 **새 버전이라고 스스로 답할 때까지** 기다립니다 |
+| 교체와 확인 | 링크 하나를 바꿔 한 번에 교체하고 서비스를 재시작한 뒤, 그 서비스(키 노드, 게이트 노드, 포털)가 **새 버전이라고 스스로 답할 때까지** 기다립니다 |
 | 자동 되돌림 | 정해 둔 시간 안에 새 버전으로 올라오지 않으면 이전 버전으로 돌리고 다시 확인합니다 |
 | 되돌리기 | 이전 버전을 2개까지 남겨 두고, `rollback`으로 바로 앞 버전으로 돌아갑니다 |
 | 중단된 작업 | 교체 도중에 멈췄으면 다음 실행은 거부하고, `recover`가 교체 전 버전으로 되돌립니다 |
@@ -375,7 +373,7 @@ sudo ./dvc-gate firewall -config configs/dvc-gate.example.json
 
 ### 써 보기
 
-릴리스를 만들 때 버전을 넣어 빌드합니다. 설치 도구는 키 노드가 답하는 버전을 이 값과 비교합니다.
+릴리스를 만들 때 버전을 넣어 빌드합니다. 설치 도구는 서비스가 답하는 버전을 이 값과 비교합니다.
 
 ```bash
 go build -ldflags "-X main.version=1.5.0" -o kmsd ./cmd/kmsd
@@ -401,7 +399,7 @@ dvc-release keygen -out release-key.json
 dvc-release trust -required 1 -out release-keys.json release-key.json.pub
 ```
 
-묶음은 맨 위에 버전을 적은 `VERSION` 파일과 `bin/kmsd`가 있는 tar.gz입니다. 스크립트가 커밋된 코드로 빌드해 `dist/`에 만듭니다. 같은 커밋, 같은 버전, 같은 Go로 만들면 파일이 바이트까지 같아서, 다른 사람이 직접 만들어 SHA-256을 비교할 수 있습니다.
+묶음은 맨 위에 버전을 적은 `VERSION` 파일과 `bin/`에 세 프로그램(`kmsd`, `dvc-gate`, `dvc-portal`)이 있는 tar.gz입니다. 서버 종류마다 묶음을 나누지 않고, 각 서버는 자기 것만 실행합니다. 스크립트가 커밋된 코드로 빌드해 `dist/`에 만듭니다. 같은 커밋, 같은 버전, 같은 Go로 만들면 파일이 바이트까지 같아서, 다른 사람이 직접 만들어 SHA-256을 비교할 수 있습니다.
 
 ```bash
 scripts/bundle.sh 1.5.0
@@ -455,21 +453,26 @@ dvc-upgrade status
 | `trusted_keys` | 믿는 릴리스 서명 공개키와 필요한 서명 수(`required`)를 적은 파일. 지문(`SHA256:…`)과 키가 맞아야 읽습니다 |
 | `audit_log` | 설치 도구의 감사 로그 |
 | `restart` | 서비스를 재시작하는 명령. 절대 경로여야 하고 셸을 거치지 않습니다 |
-| `admin_socket` | 키 노드의 로컬 관리 소켓. 여기로 실행 중인 버전을 묻습니다 |
+| `admin_socket` | 서비스의 로컬 소켓(키 노드의 관리 소켓, 게이트 노드와 포털의 상태 소켓). 여기로 실행 중인 버전을 묻습니다 |
 | `health_timeout_seconds` | 새 버전이 올라올 때까지 기다리는 시간. 기본 60초 |
 | `keep` | 남겨 둘 이전 버전 수. 기본 2 |
 | `max_validity_days` | 받아들이는 서명 유효 기간의 상한. 7 ~ 365일, 기본 90일 |
 
+`-config`를 적지 않으면 그 서버에 설치된 노드의 설정(`/etc/dvc-kms`, `/etc/dvc-gate`, `/etc/dvc-portal`의 `upgrade.json`)을 씁니다. 한 서버에 둘 이상 있으면 짐작하지 않고 어느 것인지 적으라고 합니다.
+
 ## 서버에 설치하기 (Rocky Linux 9 · 10)
 
-키 노드 서버용 rpm 패키지가 있습니다. 포털은 실행 파일까지만 있고 패키지와 서비스 파일은 아직 없습니다. 게이트 노드도 관리 콘솔을 내보내는 실행 파일까지만 있습니다.
+키 노드, 게이트 노드, 포털의 rpm 패키지가 있습니다. 세 가지는 **서로 다른 서버**에 설치합니다. 한 서버에 함께 두어도 파일은 겹치지 않지만, 포털이 뚫렸을 때 키 노드까지 닿지 않게 하려는 구성이 무너집니다.
 
 | 패키지 | 내용 |
 | --- | --- |
-| `dvc-gate-kms-keynode` | 서비스 계정 `dvc-kms`, 서비스 `dvc-kmsd`, 디렉터리와 권한, 설치 도구 `dvc-upgrade` |
+| `dvc-gate-kms-upgrade` | 설치 도구 `dvc-upgrade`. 아래 세 패키지가 모두 필요로 합니다 |
+| `dvc-gate-kms-keynode` | 키 노드: 서비스 계정 `dvc-kms`, 서비스 `dvc-kmsd`, 디렉터리와 권한 |
+| `dvc-gate-kms-gate` | 게이트 노드: 서비스 계정 `dvc-gate`와 `dvc-gate-fw`, 서비스 `dvc-gate`(관리 콘솔)와 `dvc-gate-firewall`(콘솔 포트의 방화벽), 디렉터리와 권한 |
+| `dvc-gate-kms-portal` | 포털: 서비스 계정 `dvc-portal`, 서비스 `dvc-portal`, 디렉터리와 권한 |
 | `dvc-gate-kms-release-tools` | 서명 도구 `dvc-release`. 릴리스를 만드는 PC에 설치합니다. 서버에는 필요 없습니다 |
 
-**키 노드 프로그램은 패키지에 들어 있지 않습니다.** 첫 버전도 그 뒤의 버전과 똑같이, 서명된 릴리스를 `dvc-upgrade`가 확인해서 설치합니다. 서명 없이 프로그램이 서버에 들어가는 길을 두지 않기 위해서입니다.
+**서비스를 하는 프로그램은 패키지에 들어 있지 않습니다.** 첫 버전도 그 뒤의 버전과 똑같이, 서명된 릴리스를 `dvc-upgrade`가 확인해서 설치합니다. 서명 없이 프로그램이 서버에 들어가는 길을 두지 않기 위해서입니다.
 
 ### 패키지 만들기
 
@@ -481,10 +484,10 @@ packaging/rpm/build.sh all 0.1.0 dist/rpm
 
 패키지에는 서명이 없습니다. 저장소에 올리기 전에 회사의 키로 서명해야 합니다(`rpmsign`).
 
-### 설치 순서
+### 키 노드 설치 순서
 
 ```bash
-sudo dnf install ./dvc-gate-kms-keynode-0.1.0-1.el9.x86_64.rpm
+sudo dnf install ./dvc-gate-kms-upgrade-0.1.0-1.el9.x86_64.rpm ./dvc-gate-kms-keynode-0.1.0-1.el9.x86_64.rpm
 ```
 
 키 노드 설정 파일을 씁니다. `configs/kmsd.example.json`이 예시입니다. 서비스 계정이 읽을 수 있어야 합니다.
@@ -549,6 +552,94 @@ sudo kmsd accounts-setup admins.json
 ]
 ```
 
+### 게이트 노드 설치 순서
+
+키 노드가 먼저 떠 있어야 합니다. 키 노드의 `clients`에 이 게이트 노드의 이름 둘(화면용, 방화벽용)이 `configs/kmsd.example.json`처럼 올라 있어야 하고, 이름마다 인증서가 따로 있어야 합니다.
+
+```bash
+sudo dnf install ./dvc-gate-kms-upgrade-0.1.0-1.el9.x86_64.rpm ./dvc-gate-kms-gate-0.1.0-1.el9.x86_64.rpm
+```
+
+설정 파일을 씁니다. `configs/dvc-gate.example.json`이 예시입니다. 이 파일에는 비밀 값이 없습니다.
+
+```bash
+sudo install -m 0644 dvc-gate.json /etc/dvc-gate/dvc-gate.json
+```
+
+인증서는 누구나 읽어도 되지만, 개인 키는 그 키를 쓰는 계정만 읽어야 합니다. 화면 서비스의 키와 방화벽 서비스의 키는 주인이 다릅니다. 남이 읽을 수 있는 키는 서비스가 거부합니다.
+
+```bash
+sudo install -m 0644 console.pem gate-node.pem gate-fw.pem node-ca.pem /etc/dvc-gate/tls/
+```
+
+```bash
+sudo install -m 0400 -o dvc-gate console.key gate-node.key /etc/dvc-gate/tls/
+```
+
+```bash
+sudo install -m 0400 -o dvc-gate-fw gate-fw.key /etc/dvc-gate/tls/
+```
+
+신뢰 공개키 파일을 두고, 서명된 릴리스를 설치합니다.
+
+```bash
+sudo install -m 0644 release-keys.json /etc/dvc-gate/release-keys.json
+```
+
+```bash
+sudo dvc-upgrade install -manifest manifest.json -sig manifest.json.sig -bundle dvc-gate-kms-1.5.0-linux-amd64.tar.gz
+```
+
+서버의 방화벽(firewalld)에서도 콘솔 포트를 엽니다. 이 제품의 규칙은 막기만 하므로, 여기서 열어도 허용 목록에 없는 PC는 들어오지 못합니다.
+
+```bash
+sudo firewall-cmd --permanent --add-port=9444/tcp
+```
+
+```bash
+sudo firewall-cmd --reload
+```
+
+```bash
+sudo systemctl enable dvc-gate-firewall
+```
+
+하나만 켜도 둘 다 켜집니다. 방화벽 서비스가 포트를 닫은 뒤에야 콘솔이 뜨고, 방화벽 서비스가 멈추면 콘솔도 멈춥니다. 게이트 노드를 내리려면 `dvc-gate-firewall`을 멈춥니다. 이때 포트는 닫힌 채로 남습니다. `dvc-gate`만 멈추면 방화벽 서비스가 다시 올립니다.
+
+콘솔에 들어갈 수 있는 PC는 활성화를 마친 계정의 IP뿐입니다. 그래서 최초 관리자들이 포털에서 계정을 활성화하기 전에는 누구도 콘솔을 열 수 없습니다.
+
+### 포털 설치 순서
+
+```bash
+sudo dnf install ./dvc-gate-kms-upgrade-0.1.0-1.el9.x86_64.rpm ./dvc-gate-kms-portal-0.1.0-1.el9.x86_64.rpm
+```
+
+```bash
+sudo install -m 0644 dvc-portal.json /etc/dvc-portal/dvc-portal.json
+```
+
+```bash
+sudo install -m 0644 portal.pem portal-node.pem node-ca.pem /etc/dvc-portal/tls/
+```
+
+```bash
+sudo install -m 0400 -o dvc-portal portal.key portal-node.key /etc/dvc-portal/tls/
+```
+
+```bash
+sudo install -m 0644 release-keys.json /etc/dvc-portal/release-keys.json
+```
+
+```bash
+sudo dvc-upgrade install -manifest manifest.json -sig manifest.json.sig -bundle dvc-gate-kms-1.5.0-linux-amd64.tar.gz
+```
+
+```bash
+sudo systemctl enable dvc-portal
+```
+
+firewalld에서 8443을 사내망에 엽니다.
+
 ### 설치되는 것
 
 | 위치 | 소유 · 권한 | 내용 |
@@ -560,9 +651,12 @@ sudo kmsd accounts-setup admins.json
 | `/var/log/dvc-kms/` | dvc-kms 700 | 키 감사 로그 |
 | `/var/log/dvc-upgrade/` | root 700 | 설치 도구의 감사 로그 |
 | `/run/dvc-kms/admin.sock` | dvc-kms 600 | 로컬 관리 소켓. root만 닿을 수 있어 `kmsd` 명령은 `sudo`로 실행합니다 |
-| `/usr/sbin/kmsd` | 링크 | 지금 설치된 릴리스의 `kmsd`를 가리킵니다 |
+| `/usr/sbin/kmsd` | 링크 | 지금 설치된 릴리스의 `kmsd`를 가리킵니다. 게이트 노드와 포털은 `dvc-gate`, `dvc-portal` |
+| `/etc/dvc-gate/`, `/etc/dvc-portal/` | root 755 | 설정. `tls/`의 개인 키는 쓰는 계정만 읽습니다(400) |
+| `/opt/dvc-gate/`, `/opt/dvc-portal/` | root 755 | 릴리스 |
+| `/run/dvc-gate/status.sock`, `/run/dvc-portal/status.sock` | 서비스 계정 600 | 실행 중인 버전만 답하는 소켓. 설치 도구가 씁니다 |
 
-서비스 계정 `dvc-kms`는 비밀번호, 셸, 홈 디렉터리가 없습니다.
+게이트 노드와 포털은 디스크에 아무것도 쓰지 않습니다. 서비스 계정(`dvc-kms`, `dvc-gate`, `dvc-gate-fw`, `dvc-portal`)은 모두 비밀번호, 셸, 홈 디렉터리가 없고 서로의 그룹에 들어 있지 않습니다.
 
 ### 서비스에 건 제한
 
@@ -577,15 +671,19 @@ sudo kmsd accounts-setup admins.json
 
 `systemd-analyze security dvc-kmsd`의 노출 점수는 1.5(OK)입니다.
 
+게이트 노드와 포털의 서비스에도 같은 제한을 걸었습니다(`packaging/systemd/`). `dvc-gate`와 `dvc-portal`에는 메모리 잠금(`CAP_IPC_LOCK`)만, `dvc-gate-firewall`에는 방화벽 규칙을 넣는 권한(`CAP_NET_ADMIN`)만 남겼습니다. 노출 점수는 1.5, 1.5, 1.7입니다. 방화벽 서비스가 2분 동안 규칙을 확인했다는 소식을 보내지 않으면 systemd가 다시 시작합니다.
+
 ### 확인한 것과 못 한 것
 
 Rocky Linux 9.9와 10.3 컨테이너에서 패키지를 네트워크 없이 빌드하고, systemd를 띄운 컨테이너에 설치해 `packaging/rpm/test/server-test.sh`로 확인했습니다. 계정과 권한, 바뀐 묶음의 거부, 첫 릴리스 설치, 메모리 잠금, 서비스 계정이 프로그램을 고칠 수 없는 것, 초기화와 봉인 해제, 업그레이드, 낮은 버전의 거부, 되돌리기, 패키지 제거 뒤 데이터가 남는 것까지 두 OS에서 같은 결과가 나왔습니다. 패키지를 올릴 때 키 노드가 재시작하지 않는 것은 Rocky Linux 10에서 확인했습니다.
+
+게이트 노드와 포털은 `packaging/rpm/test/nodes-test.sh`로 두 OS에서 68가지를 확인했고 모두 통과했습니다. 콘솔 포트가 처음부터 끝까지 닫혀 있는 것(재시작, 강제 종료, 규칙을 모두 지운 뒤, firewalld가 그 포트를 연 뒤, 업그레이드와 되돌리기 뒤), 두 서비스가 함께 멈추고 함께 올라오는 것, 서로의 개인 키를 읽지 못하는 것, 남은 권한이 하나뿐인 것이 들어 있습니다. 컨테이너를 다시 시작해 방화벽이 콘솔보다 먼저 준비되는 것도 보았습니다. 이 시험에는 활성화된 계정이 없습니다. 승인된 PC에만 열리는 것은 자동 테스트가 확인합니다.
 
 확인하지 못한 것:
 
 - **SELinux.** 컨테이너에서는 SELinux가 꺼져 있습니다. 실제 서버(Enforcing)에서 `/opt/dvc-kms` 아래의 프로그램 실행과 소켓 생성이 정책에 걸리는지는 보지 못했습니다. 전용 SELinux 정책은 만들지 않았습니다
 - **메모리 잠금 한도.** 시험 환경이 한도를 올리지 못하게 막혀 있어, 잠금은 `CAP_IPC_LOCK`으로만 확인했습니다
-- 재부팅 뒤의 자동 시작, firewalld 설정, arm64 빌드
+- 실제 서버의 재부팅, arm64 빌드, 세 종류의 노드를 서로 다른 서버에 두고 도는 것
 - 패키지 서명, 사내 패키지 저장소에 올리는 일
 
 ## 시안과 안내서 다시 만들기

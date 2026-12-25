@@ -37,7 +37,29 @@ import (
 	"github.com/noainred/thedvc_kms/internal/upgrade"
 )
 
-const defaultConfigPath = "/etc/dvc-kms/upgrade.json"
+// configPaths is where the packages of the three kinds of node put the
+// configuration file.
+var configPaths = []string{"/etc/dvc-kms/upgrade.json", "/etc/dvc-gate/upgrade.json", "/etc/dvc-portal/upgrade.json"}
+
+// findConfig returns the one of the paths that is there. With several on
+// one server it does not guess which node is meant.
+func findConfig(paths []string) (string, error) {
+	var there []string
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			there = append(there, p)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	switch len(there) {
+	case 1:
+		return there[0], nil
+	case 0:
+		return "", fmt.Errorf("there is no configuration file (%s); name one with -config", strings.Join(paths, ", "))
+	}
+	return "", fmt.Errorf("more than one node is installed here; say which with -config: %s", strings.Join(there, ", "))
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,8 +80,9 @@ type config struct {
 	AuditLog string `json:"audit_log"`
 	// Restart is the command that restarts the service, without a shell.
 	Restart []string `json:"restart"`
-	// AdminSocket is the key node's local admin socket; the installer asks
-	// it which version is running.
+	// AdminSocket is the service's local socket (the key node's admin
+	// socket, the status socket of a gate node or a portal); the installer
+	// asks it which version is running.
 	AdminSocket string `json:"admin_socket"`
 	// HealthTimeoutSeconds is how long the service gets to come up.
 	HealthTimeoutSeconds int `json:"health_timeout_seconds"`
@@ -135,7 +158,7 @@ func usage(w io.Writer) {
   rollback  go back to the previous version
   recover   finish what an interrupted run left
 
-  -config FILE  the installer's configuration (default `+defaultConfigPath+`)
+  -config FILE  the installer's configuration (default: the one of the node installed here)
 `)
 }
 
@@ -146,7 +169,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	cmd := args[0]
 	fs := flag.NewFlagSet("dvc-upgrade "+cmd, flag.ContinueOnError)
-	configPath := fs.String("config", defaultConfigPath, "configuration file")
+	configPath := fs.String("config", "", "configuration file")
 	manifest := fs.String("manifest", "", "release manifest")
 	sig := fs.String("sig", "", "signature file of the manifest")
 	bundle := fs.String("bundle", "", "release bundle (tar.gz)")
@@ -161,6 +184,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *configPath == "" {
+		var err error
+		if *configPath, err = findConfig(configPaths); err != nil {
+			return err
+		}
 	}
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
@@ -178,7 +207,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		MaxValidity:   time.Duration(*cfg.MaxValidityDays) * 24 * time.Hour,
 		HealthTimeout: time.Duration(cfg.HealthTimeoutSeconds) * time.Second,
 		Restart:       restarter(cfg.Restart),
-		Healthy:       keyNodeReports(cfg.AdminSocket),
+		Healthy:       serviceReports(cfg.AdminSocket),
 	}
 
 	switch cmd {
@@ -262,11 +291,11 @@ func restarter(argv []string) func(context.Context) error {
 	}
 }
 
-// keyNodeReports asks the key node's local admin socket for its status and
+// serviceReports asks the service's local socket for its status and
 // accepts only an answer that carries the expected version. A sealed key
 // node is healthy here: it seals on every restart and waits for its key
 // shares.
-func keyNodeReports(socket string) func(context.Context, string) error {
+func serviceReports(socket string) func(context.Context, string) error {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
@@ -278,7 +307,7 @@ func keyNodeReports(socket string) func(context.Context, string) error {
 		},
 	}
 	return func(ctx context.Context, want string) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://kmsd/v1/sys/status", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://service/v1/sys/status", nil)
 		if err != nil {
 			return err
 		}
@@ -297,7 +326,7 @@ func keyNodeReports(socket string) func(context.Context, string) error {
 			return err
 		}
 		if st.Version != want {
-			return fmt.Errorf("the key node reports version %q", st.Version)
+			return fmt.Errorf("the service reports version %q", st.Version)
 		}
 		return nil
 	}

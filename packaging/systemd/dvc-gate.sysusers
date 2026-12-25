@@ -1,0 +1,5 @@
+# The accounts of a gate node: one for the pages, one for the firewall.
+# Neither has a password, a shell or a home, and neither is in a group of
+# the other's.
+u dvc-gate - "the DVC Gate KMS gate node" - /sbin/nologin
+u dvc-gate-fw - "the DVC Gate KMS gate node firewall" - /sbin/nologin

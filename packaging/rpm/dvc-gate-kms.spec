@@ -4,9 +4,10 @@
 # source archives. The build needs no network: the Go modules are in the
 # second archive.
 #
-# The key node program itself is not in these packages. It reaches a server
-# only through dvc-upgrade, from a signed release, so that the first version
-# is checked the same way as every later one.
+# The programs that serve (kmsd, dvc-gate, dvc-portal) are not in these
+# packages. They reach a server only through dvc-upgrade, from a signed
+# release, so that the first version is checked the same way as every later
+# one.
 
 %{!?dvc_version: %{error: build this with packaging/rpm/build.sh, which sets dvc_version}}
 
@@ -23,9 +24,11 @@ License:        LicenseRef-Proprietary
 URL:            https://github.com/noainred/thedvc_kms
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-vendor.tar.gz
-# Also in Source0. Listed on its own because the scriptlet that creates the
-# account is written from it before any archive is unpacked.
+# Also in Source0. Listed on their own because the scriptlets that create
+# the accounts are written from them before any archive is unpacked.
 Source2:        dvc-kms.sysusers
+Source3:        dvc-gate.sysusers
+Source4:        dvc-portal.sysusers
 
 ExclusiveArch:  x86_64 aarch64
 BuildRequires:  golang >= 1.26
@@ -34,19 +37,59 @@ BuildRequires:  systemd-rpm-macros
 %description
 Device access gateway and key management for storage and SAN switches.
 
+%package upgrade
+Summary:        the DVC Gate KMS installer of signed releases
+
+%description upgrade
+dvc-upgrade checks a signed release, installs it on this server, and goes
+back to the version before if the new one does not come up. Every kind of
+node needs it.
+
 %package keynode
-Summary:        the DVC Gate KMS key node: service account, service unit and installer
+Summary:        the DVC Gate KMS key node: service account and service unit
+Requires:       %{name}-upgrade = %{version}-%{release}
 Requires:       systemd
 %{?sysusers_requires_compat}
 %{?systemd_requires}
 
 %description keynode
 What a key node server needs before a release is installed: the dvc-kms
-service account, the dvc-kmsd service unit, the directories with their
-permissions, and dvc-upgrade, which checks a signed release and installs it
-under /opt/dvc-kms.
+service account, the dvc-kmsd service unit, and the directories with their
+permissions. dvc-upgrade puts the release under /opt/dvc-kms.
 
 The key node program is not in this package. Install it with
+"dvc-upgrade install" from a signed release.
+
+%package gate
+Summary:        the DVC Gate KMS gate node: service accounts and service units
+Requires:       %{name}-upgrade = %{version}-%{release}
+Requires:       nftables
+Requires:       systemd
+%{?sysusers_requires_compat}
+%{?systemd_requires}
+
+%description gate
+What a gate node server needs before a release is installed: the accounts
+and units of its two services, dvc-gate (the management console) and
+dvc-gate-firewall (which keeps the console's port shut to every PC the key
+node does not name), and the directories with their permissions.
+
+The gate node program is not in this package. Install it with
+"dvc-upgrade install" from a signed release.
+
+%package portal
+Summary:        the DVC Gate KMS portal: service account and service unit
+Requires:       %{name}-upgrade = %{version}-%{release}
+Requires:       systemd
+%{?sysusers_requires_compat}
+%{?systemd_requires}
+
+%description portal
+What a portal server needs before a release is installed: the dvc-portal
+service account and service unit, and the directories with their
+permissions.
+
+The portal program is not in this package. Install it with
 "dvc-upgrade install" from a signed release.
 
 %package release-tools
@@ -60,6 +103,8 @@ machine of whoever makes releases, not on the servers.
 %prep
 %setup -q
 cmp %{SOURCE2} packaging/systemd/dvc-kms.sysusers
+cmp %{SOURCE3} packaging/systemd/dvc-gate.sysusers
+cmp %{SOURCE4} packaging/systemd/dvc-portal.sysusers
 %setup -q -T -D -a 1
 
 %build
@@ -75,17 +120,28 @@ go test ./...
 %install
 install -D -m 0755 _build/dvc-upgrade %{buildroot}%{_sbindir}/dvc-upgrade
 install -D -m 0755 _build/dvc-release %{buildroot}%{_bindir}/dvc-release
-install -D -m 0644 packaging/systemd/dvc-kmsd.service %{buildroot}%{_unitdir}/dvc-kmsd.service
+for unit in dvc-kmsd dvc-gate dvc-gate-firewall dvc-portal; do
+	install -D -m 0644 packaging/systemd/$unit.service %{buildroot}%{_unitdir}/$unit.service
+done
 install -D -m 0644 %{SOURCE2} %{buildroot}%{_sysusersdir}/dvc-kms.conf
+install -D -m 0644 %{SOURCE3} %{buildroot}%{_sysusersdir}/dvc-gate.conf
+install -D -m 0644 %{SOURCE4} %{buildroot}%{_sysusersdir}/dvc-portal.conf
 install -D -m 0644 configs/upgrade.example.json %{buildroot}%{_sysconfdir}/dvc-kms/upgrade.json
 install -d -m 0750 %{buildroot}%{_sysconfdir}/dvc-kms/tls
 install -d -m 0755 %{buildroot}/opt/dvc-kms
 install -d -m 0700 %{buildroot}%{_localstatedir}/log/dvc-upgrade
 install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-kms
 install -d -m 0700 %{buildroot}%{_localstatedir}/log/dvc-kms
-# The key node's own commands (init, unseal, status) are the installed
+for node in gate portal; do
+	install -D -m 0644 configs/upgrade-$node.example.json %{buildroot}%{_sysconfdir}/dvc-$node/upgrade.json
+	install -d -m 0755 %{buildroot}%{_sysconfdir}/dvc-$node/tls
+	install -d -m 0755 %{buildroot}/opt/dvc-$node
+done
+# The programs' own commands (init, unseal, check) are the installed
 # release's, so they always match the version that is running.
 ln -s /opt/dvc-kms/current/bin/kmsd %{buildroot}%{_sbindir}/kmsd
+ln -s /opt/dvc-gate/current/bin/dvc-gate %{buildroot}%{_sbindir}/dvc-gate
+ln -s /opt/dvc-portal/current/bin/dvc-portal %{buildroot}%{_sbindir}/dvc-portal
 
 %pre keynode
 %sysusers_create_compat %{SOURCE2}
@@ -101,9 +157,42 @@ ln -s /opt/dvc-kms/current/bin/kmsd %{buildroot}%{_sbindir}/kmsd
 # updating a package is no reason to seal one.
 %systemd_postun dvc-kmsd.service
 
-%files keynode
-%doc README.md configs/kmsd.example.json
+%pre gate
+%sysusers_create_compat %{SOURCE3}
+
+%post gate
+%systemd_post dvc-gate-firewall.service dvc-gate.service
+
+%preun gate
+%systemd_preun dvc-gate-firewall.service dvc-gate.service
+
+%postun gate
+%systemd_postun dvc-gate-firewall.service dvc-gate.service
+# The firewall service leaves its port shut when it stops. With the package
+# gone there is nothing left to guard.
+if [ $1 -eq 0 ] && [ -x /usr/sbin/nft ]; then
+	/usr/sbin/nft delete table inet dvc_gate 2>/dev/null || :
+fi
+
+%pre portal
+%sysusers_create_compat %{SOURCE4}
+
+%post portal
+%systemd_post dvc-portal.service
+
+%preun portal
+%systemd_preun dvc-portal.service
+
+%postun portal
+%systemd_postun dvc-portal.service
+
+%files upgrade
+%doc README.md
 %{_sbindir}/dvc-upgrade
+%dir %attr(0700,root,root) %{_localstatedir}/log/dvc-upgrade
+
+%files keynode
+%doc configs/kmsd.example.json
 %{_sbindir}/kmsd
 %{_unitdir}/dvc-kmsd.service
 %{_sysusersdir}/dvc-kms.conf
@@ -115,10 +204,32 @@ ln -s /opt/dvc-kms/current/bin/kmsd %{buildroot}%{_sbindir}/kmsd
 # program without a signature, and dvc-upgrade refuses to run if anyone
 # else can.
 %dir %attr(0755,root,root) /opt/dvc-kms
-%dir %attr(0700,root,root) %{_localstatedir}/log/dvc-upgrade
 # Keys and the audit log. Removing the package leaves both where they are.
 %dir %attr(0700,dvc-kms,dvc-kms) %{_sharedstatedir}/dvc-kms
 %dir %attr(0700,dvc-kms,dvc-kms) %{_localstatedir}/log/dvc-kms
+
+%files gate
+%doc configs/dvc-gate.example.json
+%{_sbindir}/dvc-gate
+%{_unitdir}/dvc-gate.service
+%{_unitdir}/dvc-gate-firewall.service
+%{_sysusersdir}/dvc-gate.conf
+# Written by root only. The two services read the same file and each its own
+# private key, which belongs to its account: neither can read the other's.
+%dir %attr(0755,root,root) %{_sysconfdir}/dvc-gate
+%dir %attr(0755,root,root) %{_sysconfdir}/dvc-gate/tls
+%config(noreplace) %attr(0644,root,root) %{_sysconfdir}/dvc-gate/upgrade.json
+%dir %attr(0755,root,root) /opt/dvc-gate
+
+%files portal
+%doc configs/dvc-portal.example.json
+%{_sbindir}/dvc-portal
+%{_unitdir}/dvc-portal.service
+%{_sysusersdir}/dvc-portal.conf
+%dir %attr(0755,root,root) %{_sysconfdir}/dvc-portal
+%dir %attr(0755,root,root) %{_sysconfdir}/dvc-portal/tls
+%config(noreplace) %attr(0644,root,root) %{_sysconfdir}/dvc-portal/upgrade.json
+%dir %attr(0755,root,root) /opt/dvc-portal
 
 %files release-tools
 %doc configs/dvc-release.example.json

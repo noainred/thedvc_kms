@@ -37,7 +37,7 @@ import (
 
 var version = "dev"
 
-const defaultConfigPath = "/etc/dvc-gate-kms/dvc-portal.json"
+const defaultConfigPath = "/etc/dvc-portal/dvc-portal.json"
 
 // Config is the portal's configuration file. It holds no secret: the
 // private keys are in files of their own, which it names.

@@ -1,0 +1,3 @@
+# The account the portal runs as. It has no password, no shell and no home,
+# and owns nothing.
+u dvc-portal - "the DVC Gate KMS portal" - /sbin/nologin

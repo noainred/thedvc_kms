@@ -207,8 +207,32 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestExampleConfigLoads(t *testing.T) {
-	if _, err := loadConfig("../../configs/upgrade.example.json"); err != nil {
+func TestExampleConfigsLoad(t *testing.T) {
+	for _, name := range []string{"upgrade", "upgrade-gate", "upgrade-portal"} {
+		if _, err := loadConfig("../../configs/" + name + ".example.json"); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Which node is meant is not guessed.
+func TestFindConfig(t *testing.T) {
+	dir := t.TempDir()
+	a, b, c := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c")
+	all := []string{a, b, c}
+	if p, err := findConfig(all); err == nil {
+		t.Errorf("no file: %q", p)
+	}
+	if err := os.WriteFile(b, nil, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if p, err := findConfig(all); err != nil || p != b {
+		t.Errorf("one file: %q %v", p, err)
+	}
+	if err := os.WriteFile(c, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := findConfig(all); err == nil {
+		t.Errorf("two files: %q", p)
 	}
 }

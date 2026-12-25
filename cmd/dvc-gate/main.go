@@ -46,7 +46,7 @@ import (
 
 var version = "dev"
 
-const defaultConfigPath = "/etc/dvc-gate-kms/dvc-gate.json"
+const defaultConfigPath = "/etc/dvc-gate/dvc-gate.json"
 
 // Config is the gate node's configuration file. It holds no secret: the
 // private keys are in files of their own, which it names. Both services

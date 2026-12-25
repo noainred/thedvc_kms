@@ -1,0 +1,69 @@
+# the DVC Gate KMS portal: applying for an account, activating it, and a
+# person's own security settings.
+#
+# The program is put under /opt/dvc-portal by dvc-upgrade, from a signed
+# release. The service account can read it and cannot change it. It keeps
+# nothing on disk: everything it shows is asked of the key node.
+
+[Unit]
+Description=the DVC Gate KMS portal
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+ConditionPathExists=/opt/dvc-portal/current/bin/dvc-portal
+ConditionPathExists=/etc/dvc-portal/dvc-portal.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=dvc-portal
+Group=dvc-portal
+ExecStart=/opt/dvc-portal/current/bin/dvc-portal server -config /etc/dvc-portal/dvc-portal.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Passwords and codes pass through this process on their way to the key
+# node. They stay out of swap and out of core dumps. Locking memory is
+# allowed twice over, by the limit and by the capability, because some
+# hosts do not let the service manager raise the limit.
+LimitMEMLOCK=infinity
+CapabilityBoundingSet=CAP_IPC_LOCK
+AmbientCapabilities=CAP_IPC_LOCK
+LimitCORE=0
+MemorySwapMax=0
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+# The one place it writes: a local socket on which root asks for the
+# version that is running.
+RuntimeDirectory=dvc-portal
+RuntimeDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+KeyringMode=private
+RemoveIPC=yes
+
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
