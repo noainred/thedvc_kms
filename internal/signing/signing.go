@@ -22,8 +22,6 @@ package signing
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -36,10 +34,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-	"unicode/utf8"
 
-	"golang.org/x/crypto/argon2"
-
+	"github.com/noainred/thedvc_kms/internal/keyfile"
 	"github.com/noainred/thedvc_kms/internal/release"
 )
 
@@ -53,17 +49,9 @@ const (
 
 	// MinPassword is the shortest password a key file is made with, counted
 	// in characters.
-	MinPassword = 12
-	maxPassword = 1024
+	MinPassword = keyfile.MinPassword
 
 	keyFormat = "dvc-release-key/v1"
-	kdfName   = "argon2id"
-	// RFC 9106, section 4, second recommended option.
-	kdfTime      = 3
-	kdfMemoryKiB = 64 * 1024
-	kdfThreads   = 4
-	saltSize     = 16
-	maxKeyFile   = 4 << 10
 )
 
 var (
@@ -71,11 +59,11 @@ var (
 	ErrPolicy = errors.New("signing: policy not acceptable")
 	// ErrPassword: the key did not open. Either the password is wrong or
 	// the key file was changed; the two cannot be told apart.
-	ErrPassword = errors.New("signing: wrong password, or the key file was changed")
+	ErrPassword = keyfile.ErrPassword
 	// ErrKeyFile: not a key file this tool can read.
-	ErrKeyFile = errors.New("signing: key file not acceptable")
+	ErrKeyFile = keyfile.ErrFile
 	// ErrWeakPassword: too short to protect a key file.
-	ErrWeakPassword = fmt.Errorf("signing: the password needs at least %d characters", MinPassword)
+	ErrWeakPassword = keyfile.ErrWeak
 	// ErrNotBuilt: the method is known but cannot be used yet.
 	ErrNotBuilt = errors.New("signing: signing with a hardware token is not built yet")
 )
@@ -126,43 +114,8 @@ func (p *Policy) Check() error {
 // Validity is the validity period as a duration.
 func (p *Policy) Validity() time.Duration { return time.Duration(p.ValidityDays) * 24 * time.Hour }
 
-// keyFile is a signing key at rest. Only sealed is secret, and it is
-// encrypted; everything else is bound to it as associated data, so no
-// field can be swapped without the key failing to open.
-type keyFile struct {
-	Format    string `json:"format"`
-	KeyID     string `json:"key_id"`
-	PublicKey []byte `json:"public_key"`
-	KDF       string `json:"kdf"`
-	Time      uint32 `json:"time"`
-	MemoryKiB uint32 `json:"memory_kib"`
-	Threads   uint8  `json:"threads"`
-	Salt      []byte `json:"salt"`
-	Nonce     []byte `json:"nonce"`
-	Sealed    []byte `json:"sealed"`
-}
-
-func (k *keyFile) aad() []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%x\n%s t=%d m=%d p=%d\n%x", k.Format, k.KeyID, k.PublicKey, k.KDF, k.Time, k.MemoryKiB, k.Threads, k.Salt))
-}
-
-func (k *keyFile) aead(password []byte) (cipher.AEAD, error) {
-	kek := argon2.IDKey(password, k.Salt, k.Time, k.MemoryKiB, k.Threads, 32)
-	defer wipe(kek)
-	block, err := aes.NewCipher(kek)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
-}
-
 // CheckPassword says whether a password may protect a new key file.
-func CheckPassword(password []byte) error {
-	if !utf8.Valid(password) || len(password) > maxPassword || utf8.RuneCount(password) < MinPassword {
-		return ErrWeakPassword
-	}
-	return nil
-}
+func CheckPassword(password []byte) error { return keyfile.CheckPassword(password) }
 
 // NewKey makes a signing key and returns it as a key file encrypted under
 // password, together with its public key. The private key exists in clear
@@ -183,64 +136,22 @@ func newKey(rng io.Reader, password []byte) ([]byte, ed25519.PublicKey, error) {
 	priv := ed25519.NewKeyFromSeed(seed)
 	defer wipe(priv)
 	pub := append(ed25519.PublicKey(nil), priv.Public().(ed25519.PublicKey)...)
-
-	k := keyFile{
-		Format: keyFormat, KeyID: release.KeyID(pub), PublicKey: pub,
-		KDF: kdfName, Time: kdfTime, MemoryKiB: kdfMemoryKiB, Threads: kdfThreads,
-		Salt: make([]byte, saltSize),
-	}
-	if _, err := io.ReadFull(rng, k.Salt); err != nil {
-		return nil, nil, fmt.Errorf("signing: reading randomness: %w", err)
-	}
-	gcm, err := k.aead(password)
+	file, err := keyfile.Seal(rng, keyFormat, release.KeyID(pub), pub, seed, password)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("signing: %w", err)
 	}
-	// The salt is new, so the derived key is new: the nonce is used once.
-	k.Nonce = make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rng, k.Nonce); err != nil {
-		return nil, nil, fmt.Errorf("signing: reading randomness: %w", err)
-	}
-	k.Sealed = gcm.Seal(nil, k.Nonce, seed, k.aad())
-	out, err := json.MarshalIndent(&k, "", "  ")
-	if err != nil {
-		return nil, nil, err
-	}
-	return append(out, '\n'), pub, nil
+	return file, pub, nil
 }
 
 // OpenKey decrypts a key file. The caller wipes the key when done with it.
 func OpenKey(file, password []byte) (ed25519.PrivateKey, error) {
-	if len(file) > maxKeyFile {
-		return nil, fmt.Errorf("%w: too large", ErrKeyFile)
-	}
-	var k keyFile
-	if err := strictJSON(file, &k); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrKeyFile, err)
-	}
-	switch {
-	case k.Format != keyFormat:
-		return nil, fmt.Errorf("%w: format %q", ErrKeyFile, clip(k.Format))
-	case k.KDF != kdfName:
-		return nil, fmt.Errorf("%w: key derivation %q", ErrKeyFile, clip(k.KDF))
-	// Exactly the parameters this tool writes. Weaker ones are not a key
-	// file of this tool, and larger ones would only waste memory and time.
-	case k.Time != kdfTime || k.MemoryKiB != kdfMemoryKiB || k.Threads != kdfThreads:
-		return nil, fmt.Errorf("%w: key derivation parameters t=%d m=%d p=%d", ErrKeyFile, k.Time, k.MemoryKiB, k.Threads)
-	case len(k.Salt) != saltSize || len(k.Nonce) != 12 || len(k.PublicKey) != ed25519.PublicKeySize:
-		return nil, fmt.Errorf("%w: a field has the wrong length", ErrKeyFile)
-	case len(k.Sealed) != ed25519.SeedSize+16:
-		return nil, fmt.Errorf("%w: the sealed key has the wrong length", ErrKeyFile)
-	case len(password) == 0 || len(password) > maxPassword:
-		return nil, ErrPassword
-	}
-	gcm, err := k.aead(password)
+	k, err := keyfile.Read(file, keyFormat, ed25519.PublicKeySize, ed25519.SeedSize)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("signing: %w", err)
 	}
-	seed, err := gcm.Open(nil, k.Nonce, k.Sealed, k.aad())
+	seed, err := k.Open(password)
 	if err != nil {
-		return nil, ErrPassword
+		return nil, fmt.Errorf("signing: %w", err)
 	}
 	defer wipe(seed)
 	priv := ed25519.NewKeyFromSeed(seed)
@@ -255,15 +166,12 @@ func OpenKey(file, password []byte) (ed25519.PrivateKey, error) {
 // KeyInfo reads the public part of a key file without the password.
 // Nothing it returns is trusted until OpenKey has opened the file.
 func KeyInfo(file []byte) (release.TrustedKey, error) {
-	if len(file) > maxKeyFile {
-		return release.TrustedKey{}, fmt.Errorf("%w: too large", ErrKeyFile)
+	k, err := keyfile.Read(file, keyFormat, ed25519.PublicKeySize, ed25519.SeedSize)
+	if err != nil {
+		return release.TrustedKey{}, fmt.Errorf("signing: %w", err)
 	}
-	var k keyFile
-	if err := strictJSON(file, &k); err != nil {
-		return release.TrustedKey{}, fmt.Errorf("%w: %v", ErrKeyFile, err)
-	}
-	if k.Format != keyFormat || len(k.PublicKey) != ed25519.PublicKeySize || release.KeyID(k.PublicKey) != k.KeyID {
-		return release.TrustedKey{}, fmt.Errorf("%w: not a %s file", ErrKeyFile, keyFormat)
+	if release.KeyID(k.PublicKey) != k.KeyID {
+		return release.TrustedKey{}, fmt.Errorf("%w: it does not name its own key", ErrKeyFile)
 	}
 	return release.TrustedKey{ID: k.KeyID, PublicKey: k.PublicKey}, nil
 }

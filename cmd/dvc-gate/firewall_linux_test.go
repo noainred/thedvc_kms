@@ -80,7 +80,7 @@ func TestFirewall(t *testing.T) {
 		t.Fatal("the test network does not work")
 	}
 
-	g, err := guard(cfg, t.Logf)
+	g, _, err := guard(cfg, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}

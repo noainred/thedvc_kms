@@ -14,6 +14,8 @@
 //	kmsd enable NAME   make a disabled purpose key usable again
 //	kmsd audit-keys    print the audit log's public keys
 //	kmsd audit-verify  check an audit log file, without the key node
+//	kmsd ca ...        the certificate of the node CA
+//	kmsd node ...      enroll, list and shut out the other nodes
 //	kmsd backup        make a backup now
 //	kmsd restore FILE  put a key node back from a backup, without the key node
 //	kmsd version       print the version of this program
@@ -124,6 +126,10 @@ func main() {
 		err = cmdRekey(args)
 	case "rekey-stop":
 		err = withAdmin(args, cmdRekeyStop)
+	case "ca":
+		err = withAdmin(args, cmdCA)
+	case "node":
+		err = withAdmin(args, cmdNode)
 	case "backup":
 		err = withAdmin(args, cmdBackup)
 	case "restore":
@@ -163,6 +169,8 @@ func usage() {
   emergency ...        mend an account with key shares, when no approver can get in
   rekey HOLDER...      change the root key and give out new key shares
   rekey-stop           break off a change of the root key that is under way
+  ca ...        the certificate of the node CA           (request, install, status)
+  node ...      the other nodes and their certificates  (enroll, list, revoke)
   backup        make a backup now
   restore FILE  put a key node back from a backup       (-check only tries it)
   version       print the version of this program
@@ -310,6 +318,9 @@ func cmdStatus(a *admin, _ []string) error {
 		if err := printRootKey(a); err != nil {
 			return err
 		}
+	}
+	if err := printNodes(a); err != nil {
+		return err
 	}
 	return printBackups(a)
 }

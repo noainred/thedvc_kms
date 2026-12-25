@@ -12,6 +12,7 @@
 //
 //	dvc-portal server [-config FILE]
 //	dvc-portal check  [-config FILE]
+//	dvc-portal enroll [-config FILE]
 //	dvc-portal version
 //
 // Build with the release version stamped in:
@@ -31,6 +32,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/portal"
 	"github.com/noainred/thedvc_kms/internal/service"
 )
@@ -72,41 +74,45 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if err := service.Required(map[string]string{
 		"tls.cert": cfg.TLS.Cert, "tls.key": cfg.TLS.Key,
-		"key_api.address": cfg.KeyAPI.Address, "key_api.ca": cfg.KeyAPI.CA, "key_api.cert": cfg.KeyAPI.Cert, "key_api.key": cfg.KeyAPI.Key,
-		"login_url": cfg.LoginURL, "contact": cfg.Contact, "mail_domain": cfg.MailDomain,
+		"key_api.address": cfg.KeyAPI.Address,
+		"login_url":       cfg.LoginURL, "contact": cfg.Contact, "mail_domain": cfg.MailDomain,
 	}); err != nil {
 		return nil, err
 	}
-	if err := service.Local("status_socket", cfg.StatusSocket); err != nil {
+	if err := cfg.KeyAPI.Check("key_api"); err != nil {
 		return nil, err
 	}
-	return &cfg, service.Private(map[string]string{"tls.key": cfg.TLS.Key, "key_api.key": cfg.KeyAPI.Key})
+	return &cfg, service.Local("status_socket", cfg.StatusSocket)
 }
 
 // build makes the portal and the TLS settings from the configuration.
-func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, error) {
+func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, *keyclient.Client, error) {
+	if err := errors.Join(service.Private(map[string]string{"tls.key": cfg.TLS.Key}), cfg.KeyAPI.Private("key_api")); err != nil {
+		return nil, nil, nil, err
+	}
 	keys, err := cfg.KeyAPI.Client()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	p, err := portal.New(portal.Config{Keys: keys, LoginURL: cfg.LoginURL, Contact: cfg.Contact, MailDomain: cfg.MailDomain, Port: cfg.port, Logf: logf})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cert, err := tls.LoadX509KeyPair(cfg.TLS.Cert, cfg.TLS.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("loading the portal's certificate: %w", err)
+		return nil, nil, nil, fmt.Errorf("loading the portal's certificate: %w", err)
 	}
-	return p.Handler(), &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, nil
+	return p.Handler(), &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, keys, nil
 }
 
 // serve runs the portal until ctx is done. If ready is not nil it gets
 // the address the portal listens on once it does.
 func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
-	handler, tlsCfg, err := build(cfg, log.Printf)
+	handler, tlsCfg, keys, err := build(cfg, log.Printf)
 	if err != nil {
 		return err
 	}
+	go keys.Upkeep(ctx, func(f string, a ...any) { log.Printf("portal: "+f, a...) })
 	log.Printf("portal: key API %s; login screen %s", cfg.KeyAPI.Address, cfg.LoginURL)
 	return service.Pages{Name: "portal", Version: version, Listen: cfg.Listen, Handler: handler, TLS: tlsCfg, Status: cfg.StatusSocket,
 		Ready: func(addr string) {
@@ -121,6 +127,7 @@ func usage() {
 
   dvc-portal server [-config FILE]   serve the portal
   dvc-portal check  [-config FILE]   read the configuration and the certificates, and stop
+  dvc-portal enroll [-config FILE]   get this node its certificate, with a code from the key node
   dvc-portal version
 
 The default configuration file is `+defaultConfigPath+`.
@@ -141,7 +148,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 		return
-	case "server", "check":
+	case "server", "check", "enroll":
 		if err = fs.Parse(args); err != nil {
 			break
 		}
@@ -154,13 +161,19 @@ func main() {
 			break
 		}
 		if cmd == "check" {
-			if _, _, err = build(cfg, log.Printf); err == nil {
+			var keys *keyclient.Client
+			if _, _, keys, err = build(cfg, log.Printf); err == nil {
 				fmt.Println("The configuration and the certificates can be read. The key node was not asked.")
+				service.Enrolled(os.Stdout, cfg.KeyAPI, "the portal", keys)
 			}
 			break
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		if cmd == "enroll" {
+			err = service.Enroll(ctx, cfg.KeyAPI, "key_api.identity", os.Stdin, os.Stdout)
+			break
+		}
 		err = serve(ctx, cfg, nil)
 	default:
 		usage()

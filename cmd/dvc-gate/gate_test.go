@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/api"
+	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/kmstest"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 )
@@ -190,7 +191,7 @@ func TestConfigIsChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := build(cfg, t.Logf); err != nil {
+	if _, _, _, err := build(cfg, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	tlsOf := func(c map[string]any) map[string]string {
@@ -234,10 +235,10 @@ func TestConfigIsChecked(t *testing.T) {
 	if cfg, err = loadConfig(writeConfig(t, c)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := guard(cfg, t.Logf); err == nil {
+	if _, _, err := guard(cfg, t.Logf); err == nil {
 		t.Error("the firewall took a key others can read")
 	}
-	if _, _, err := build(cfg, t.Logf); err != nil {
+	if _, _, _, err := build(cfg, t.Logf); err != nil {
 		t.Errorf("the console looked at the firewall's key: %v", err)
 	}
 	c = good()
@@ -245,7 +246,7 @@ func TestConfigIsChecked(t *testing.T) {
 	if cfg, err = loadConfig(writeConfig(t, c)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := guard(cfg, t.Logf); err != nil {
+	if _, _, err := guard(cfg, t.Logf); err != nil {
 		t.Errorf("the firewall looked at the console's key: %v", err)
 	}
 	// A port by name would leave the firewall guessing.
@@ -270,25 +271,84 @@ func TestConfigIsChecked(t *testing.T) {
 		change(c)
 		cfg, err := loadConfig(writeConfig(t, c))
 		if err == nil {
-			_, _, err = build(cfg, t.Logf)
+			_, _, _, err = build(cfg, t.Logf)
 		}
 		if err == nil {
 			t.Errorf("%s was accepted", what)
 		}
 	}
 	// The example in the repository is a configuration this version reads.
-	raw, err := os.ReadFile("../../configs/dvc-gate.example.json")
+	if _, err := loadConfig("../../configs/dvc-gate.example.json"); err != nil {
+		t.Errorf("the example configuration: %v", err)
+	}
+}
+
+// The two services with certificates the key node issues: each its own, in
+// a directory of its own.
+func TestIssuedCertificates(t *testing.T) {
+	n := kmstest.StartIssuing(t, gate, api.Client{Name: "gate-kr-01-fw", Allow: []string{api.PermAccountsIPs}})
+	pages, fw := filepath.Join(t.TempDir(), "node.pem"), filepath.Join(t.TempDir(), "node.pem")
+	issued := func() map[string]any {
+		c := goodConfig(t, n)
+		listen(c, ":9444")
+		c["key_api"] = map[string]string{"address": n.Addr, "identity": pages}
+		c["firewall"] = map[string]string{"identity": fw, "nft": "/usr/sbin/nft"}
+		return c
+	}
+	for what, change := range map[string]func(map[string]any){
+		"one certificate for both":           func(c map[string]any) { c["firewall"].(map[string]string)["identity"] = pages },
+		"two in one directory":               func(c map[string]any) { c["firewall"].(map[string]string)["identity"] = pages + "2" },
+		"the firewall with the company's":    func(c map[string]any) { c["firewall"] = goodConfig(t, n)["firewall"] },
+		"the pages with the company's":       func(c map[string]any) { c["key_api"] = goodConfig(t, n)["key_api"] },
+		"both for the pages":                 func(c map[string]any) { c["key_api"].(map[string]string)["cert"] = "/etc/x.pem" },
+		"both for the firewall":              func(c map[string]any) { c["firewall"].(map[string]string)["cert"] = "/etc/x.pem" },
+		"no certificate for the firewall":    func(c map[string]any) { delete(c["firewall"].(map[string]string), "identity") },
+		"a relative path to the certificate": func(c map[string]any) { c["key_api"].(map[string]string)["identity"] = "node.pem" },
+		"a path that only seems to be another ": func(c map[string]any) {
+			c["firewall"].(map[string]string)["identity"] = filepath.Dir(pages) + "/../" + filepath.Base(filepath.Dir(pages)) + "/fw.pem"
+		},
+	} {
+		c := issued()
+		change(c)
+		if _, err := loadConfig(writeConfig(t, c)); err == nil {
+			t.Errorf("%s was accepted", what)
+		}
+	}
+	cfg, err := loadConfig(writeConfig(t, issued()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var example map[string]any
-	if err := json.Unmarshal(raw, &example); err != nil {
+	// Both start before they are enrolled, and are nobody until then.
+	_, _, keys, err := build(cfg, t.Logf)
+	if err != nil {
 		t.Fatal(err)
 	}
-	g := good()
-	example["console"].(map[string]any)["tls"] = tlsOf(g)
-	example["key_api"], example["firewall"] = g["key_api"], g["firewall"]
-	if _, err := loadConfig(writeConfig(t, example)); err != nil {
-		t.Errorf("the example configuration: %v", err)
+	_, fwKeys, err := guard(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	go keys.Upkeep(ctx, t.Logf)
+	go fwKeys.Upkeep(ctx, t.Logf)
+	if _, err := fwKeys.FirewallSync(ctx, "", ""); err == nil {
+		t.Fatal("the key node answered a node that is not enrolled")
+	}
+	n.EnrollAt("gate-kr-01", pages)
+	n.EnrollAt("gate-kr-01-fw", fw)
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		a, _ := keys.Name()
+		b, _ := fwKeys.Name()
+		if a == "gate-kr-01" && b == "gate-kr-01-fw" {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("they are %q and %q", a, b)
+		}
+	}
+	if _, err := fwKeys.FirewallSync(ctx, "", ""); err != nil {
+		t.Fatalf("the firewall service: %v", err)
+	}
+	if _, err := keys.FirewallSync(ctx, "", ""); !keyclient.Denied(err) {
+		t.Fatalf("the pages asked for the firewall's list: %v", err)
 	}
 }

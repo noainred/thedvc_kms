@@ -17,7 +17,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
+
+	"github.com/noainred/thedvc_kms/internal/identity"
 )
 
 // Config says where the key node is and who this node is.
@@ -30,6 +33,10 @@ type Config struct {
 	// CertFile and KeyFile are this node's own certificate, the one the
 	// key node's list of callers names.
 	CertFile, KeyFile string
+	// Identity is used in place of the three files: the file with the
+	// certificate the key node issued to this node. It may not be there
+	// yet. Upkeep has to run then.
+	Identity string
 	// Timeout bounds one request. Zero means ten seconds.
 	Timeout time.Duration
 }
@@ -39,18 +46,24 @@ type Client struct {
 	base  string
 	http  *http.Client
 	turns turns
+	id    *identity.Identity // nil when it goes by the company's certificates
 }
 
 // turns holds one place for each request at the key node.
-type turns struct{ login, other chan struct{} }
+type turns struct{ login, renew, other chan struct{} }
 
 func newTurns() turns {
-	return turns{login: make(chan struct{}, logins), other: make(chan struct{}, atOnce-logins)}
+	return turns{login: make(chan struct{}, logins), renew: make(chan struct{}, 1), other: make(chan struct{}, atOnce-logins)}
 }
 
 func (t turns) of(path string) chan struct{} {
-	if path == pathLogin {
+	switch path {
+	case pathLogin:
 		return t.login
+	case pathRenew:
+		// However busy the pages are, this node does not lose its
+		// certificate over it.
+		return t.renew
 	}
 	return t.other
 }
@@ -70,6 +83,7 @@ const (
 	waitTurn = 3 * time.Second
 
 	pathLogin = "/v1/accounts/login/start"
+	pathRenew = "/v1/node/renew"
 )
 
 // maxAnswer bounds what is read of an answer.
@@ -82,6 +96,54 @@ func New(cfg Config) (*Client, error) {
 	if err != nil || host == "" || port == "" {
 		return nil, fmt.Errorf("keyclient: the key API address must be host:port, not %q", cfg.Address)
 	}
+	var id *identity.Identity
+	var tlsCfg *tls.Config
+	if cfg.Identity != "" {
+		if cfg.CAFile+cfg.CertFile+cfg.KeyFile != "" {
+			return nil, errors.New("keyclient: a node goes by one certificate, the key node's or the company's")
+		}
+		if id, err = identity.Open(cfg.Identity); err != nil {
+			return nil, fmt.Errorf("keyclient: this node's certificate: %w", err)
+		}
+		tlsCfg = id.TLS(host)
+	} else if tlsCfg, err = fromFiles(cfg); err != nil {
+		return nil, err
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	tr := &http.Transport{
+		// No proxy: the key API is reached directly or not at all.
+		Proxy:                 nil,
+		TLSClientConfig:       tlsCfg,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		MaxConnsPerHost:       atOnce,
+		MaxIdleConnsPerHost:   atOnce / 2,
+		IdleConnTimeout:       60 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
+	conns := &conns{}
+	conns.now.Store(tr)
+	if id != nil {
+		id.OnChange(conns.renew)
+	}
+	return &Client{
+		id:    id,
+		turns: newTurns(),
+		base:  "https://" + net.JoinHostPort(host, port),
+		http: &http.Client{
+			Transport: conns,
+			Timeout:   timeout,
+			// The key API does not redirect; an answer that does is not it.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}, nil
+}
+
+func fromFiles(cfg Config) (*tls.Config, error) {
 	pem, err := os.ReadFile(cfg.CAFile)
 	if err != nil {
 		return nil, fmt.Errorf("keyclient: reading the node CA: %w", err)
@@ -94,36 +156,49 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyclient: loading this node's certificate: %w", err)
 	}
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
+	return &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{cert}}, nil
+}
+
+// conns are the connections to the key node. When this node changes its
+// certificate, no request goes out on a connection made with the one of
+// before, however busy the client is: the key node would take it for a
+// copy in other hands.
+type conns struct {
+	now atomic.Pointer[http.Transport]
+}
+
+func (c *conns) RoundTrip(r *http.Request) (*http.Response, error) { return c.now.Load().RoundTrip(r) }
+
+// renew leaves the connections of before to IdleConnTimeout. Closing them
+// here would take some of them from under a request: the library calls a
+// connection idle a moment before it hands over the answer that came on it.
+func (c *conns) renew() { c.now.Store(c.now.Load().Clone()) }
+
+// Upkeep looks after this node's certificate until ctx is done: it takes
+// up a new file when the node is enrolled, and asks for the next
+// certificate in time. With the company's certificates there is nothing to
+// do, and it returns at once.
+func (c *Client) Upkeep(ctx context.Context, logf func(string, ...any)) {
+	if c.id == nil {
+		return
 	}
-	tr := &http.Transport{
-		// No proxy: the key API is reached directly or not at all.
-		Proxy: nil,
-		TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			RootCAs:      pool,
-			Certificates: []tls.Certificate{cert},
-		},
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: timeout,
-		MaxConnsPerHost:       atOnce,
-		MaxIdleConnsPerHost:   atOnce / 2,
-		IdleConnTimeout:       60 * time.Second,
-		ForceAttemptHTTP2:     true,
+	c.id.Run(ctx, c.renew, logf)
+}
+
+// Name returns the name this node was enrolled under and when its
+// certificate ends, or nothing if it is not enrolled or goes by the
+// company's certificates.
+func (c *Client) Name() (string, time.Time) {
+	if c.id == nil {
+		return "", time.Time{}
 	}
-	return &Client{
-		turns: newTurns(),
-		base:  "https://" + net.JoinHostPort(host, port),
-		http: &http.Client{
-			Transport: tr,
-			Timeout:   timeout,
-			// The key API does not redirect; an answer that does is not it.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}, nil
+	return c.id.Name()
+}
+
+func (c *Client) renew(ctx context.Context, csr []byte) (identity.Issued, error) {
+	var out identity.Issued
+	err := c.post(ctx, pathRenew, map[string][]byte{"csr": csr}, &out)
+	return out, err
 }
 
 // Error is the key node's refusal.
@@ -149,6 +224,10 @@ var ErrUnreachable = errors.New("keyclient: the key node did not answer")
 // errBusy is a request that did not get its turn. To whoever is waiting
 // for a page it is the same as no answer.
 var errBusy = fmt.Errorf("%w: too many requests are waiting for it already", ErrUnreachable)
+
+// errNotEnrolled is this node before it has a certificate. There is no
+// use in knocking at the key node without one.
+var errNotEnrolled = fmt.Errorf("%w: this node is not enrolled yet", ErrUnreachable)
 
 // SessionLike reports whether a value has the form of a session's token.
 // A browser can send anything; what cannot be one is not worth asking
@@ -223,6 +302,11 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 }
 
 func (c *Client) do(req *http.Request, out any) error {
+	if c.id != nil {
+		if name, _ := c.id.Name(); name == "" {
+			return errNotEnrolled
+		}
+	}
 	turns, wait := c.turns.of(req.URL.Path), time.NewTimer(waitTurn)
 	defer wait.Stop()
 	select {

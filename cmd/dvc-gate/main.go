@@ -20,6 +20,7 @@
 //	dvc-gate firewall [-config FILE]
 //	dvc-gate shut     [-config FILE]
 //	dvc-gate check    [-config FILE]
+//	dvc-gate enroll   [-config FILE] [-firewall]
 //	dvc-gate version
 //
 // Build with the release version stamped in:
@@ -44,6 +45,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/console"
 	"github.com/noainred/thedvc_kms/internal/firewall"
+	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/service"
 )
@@ -73,8 +75,13 @@ type Config struct {
 	// does not name. It has a certificate of its own for the key API, one
 	// that opens nothing but the list of addresses.
 	Firewall struct {
-		Cert string `json:"cert"`
-		Key  string `json:"key"`
+		// Identity is the file of that certificate when the key node issues
+		// it, as key_api.identity is for the pages.
+		Identity string `json:"identity,omitempty"`
+		// Cert and Key are in its place where the company's own CA
+		// certifies the nodes.
+		Cert string `json:"cert,omitempty"`
+		Key  string `json:"key,omitempty"`
 		// NFT is the nft program. Default /usr/sbin/nft.
 		NFT string `json:"nft,omitempty"`
 		// Socket is where the console asks the firewall service whether it
@@ -92,6 +99,16 @@ type Config struct {
 	StatusSocket string `json:"status_socket,omitempty"`
 
 	port uint16
+}
+
+// firewallKeys is the key node, with the certificate of the firewall
+// service.
+func (c *Config) firewallKeys() service.KeyAPI {
+	k := service.KeyAPI{Address: c.KeyAPI.Address, Identity: c.Firewall.Identity, Cert: c.Firewall.Cert, Key: c.Firewall.Key}
+	if k.Identity == "" {
+		k.CA = c.KeyAPI.CA
+	}
+	return k
 }
 
 // loadConfig reads the file and checks what both services need of it.
@@ -114,13 +131,24 @@ func loadConfig(path string) (*Config, error) {
 	cfg.port = uint16(n)
 	if err := service.Required(map[string]string{
 		"console.tls.cert": cfg.Console.TLS.Cert, "console.tls.key": cfg.Console.TLS.Key,
-		"key_api.address": cfg.KeyAPI.Address, "key_api.ca": cfg.KeyAPI.CA, "key_api.cert": cfg.KeyAPI.Cert, "key_api.key": cfg.KeyAPI.Key,
-		"firewall.cert": cfg.Firewall.Cert, "firewall.key": cfg.Firewall.Key,
-		"portal_url": cfg.PortalURL, "mail_domain": cfg.MailDomain,
+		"key_api.address": cfg.KeyAPI.Address, "portal_url": cfg.PortalURL, "mail_domain": cfg.MailDomain,
 	}); err != nil {
 		return nil, err
 	}
-	if cfg.Firewall.Key == cfg.KeyAPI.Key || cfg.Firewall.Cert == cfg.KeyAPI.Cert {
+	if err := cfg.KeyAPI.Check("key_api"); err != nil {
+		return nil, err
+	}
+	if (cfg.KeyAPI.Identity == "") != (cfg.Firewall.Identity == "") {
+		return nil, errors.New("configuration: key_api and firewall both have an identity, or neither has: one CA certifies both services")
+	}
+	if err := cfg.firewallKeys().Check("firewall"); err != nil {
+		return nil, err
+	}
+	if cfg.KeyAPI.Identity != "" {
+		if filepath.Dir(cfg.Firewall.Identity) == filepath.Dir(cfg.KeyAPI.Identity) {
+			return nil, errors.New("configuration: firewall.identity has to be in a directory of its own: each service writes its own certificate and must not reach the other's")
+		}
+	} else if cfg.Firewall.Key == cfg.KeyAPI.Key || cfg.Firewall.Cert == cfg.KeyAPI.Cert {
 		return nil, errors.New("configuration: the firewall needs a certificate and a key of its own, not those of key_api")
 	}
 	if cfg.Firewall.NFT == "" {
@@ -139,32 +167,33 @@ func loadConfig(path string) (*Config, error) {
 }
 
 // build makes the console and the TLS settings from the configuration.
-func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, error) {
-	if err := service.Private(map[string]string{"console.tls.key": cfg.Console.TLS.Key, "key_api.key": cfg.KeyAPI.Key}); err != nil {
-		return nil, nil, err
+func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, *keyclient.Client, error) {
+	if err := errors.Join(service.Private(map[string]string{"console.tls.key": cfg.Console.TLS.Key}), cfg.KeyAPI.Private("key_api")); err != nil {
+		return nil, nil, nil, err
 	}
 	keys, err := cfg.KeyAPI.Client()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	c, err := console.New(console.Config{Keys: keys, PortalURL: cfg.PortalURL, MailDomain: cfg.MailDomain, Port: strconv.Itoa(int(cfg.port)), Logf: logf})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cert, err := tls.LoadX509KeyPair(cfg.Console.TLS.Cert, cfg.Console.TLS.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("loading the console's certificate: %w", err)
+		return nil, nil, nil, fmt.Errorf("loading the console's certificate: %w", err)
 	}
-	return c.Handler(), &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, nil
+	return c.Handler(), &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}, keys, nil
 }
 
 // serve runs the console until ctx is done. If ready is not nil it gets
 // the address the console listens on once it does.
 func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
-	handler, tlsCfg, err := build(cfg, log.Printf)
+	handler, tlsCfg, keys, err := build(cfg, log.Printf)
 	if err != nil {
 		return err
 	}
+	go keys.Upkeep(ctx, func(f string, a ...any) { log.Printf("gate: "+f, a...) })
 	// The configuration may have been changed since the firewall service
 	// read it. Then the port in it is one that nobody keeps.
 	door := firewall.DoorAt(cfg.Firewall.Socket, cfg.port)
@@ -183,13 +212,14 @@ func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
 }
 
 // guard makes what keeps the firewall, from the configuration.
-func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, error) {
-	if err := service.Private(map[string]string{"firewall.key": cfg.Firewall.Key}); err != nil {
-		return nil, err
+func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, *keyclient.Client, error) {
+	k := cfg.firewallKeys()
+	if err := k.Private("firewall"); err != nil {
+		return nil, nil, err
 	}
-	keys, err := service.KeyAPI{Address: cfg.KeyAPI.Address, CA: cfg.KeyAPI.CA, Cert: cfg.Firewall.Cert, Key: cfg.Firewall.Key}.Client()
+	keys, err := k.Client()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return &firewall.Agent{
 		Rules:   &firewall.NFT{Path: cfg.Firewall.NFT, Ports: firewall.Ports{Console: cfg.port}},
@@ -198,7 +228,7 @@ func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, error) {
 		Watch:   firewall.Watch,
 		Alive:   func() { service.Notify("WATCHDOG=1") },
 		Logf:    logf,
-	}, nil
+	}, keys, nil
 }
 
 // keep runs the firewall service until ctx is done: the rules, and the
@@ -253,6 +283,8 @@ func usage() {
   dvc-gate firewall [-config FILE]   keep the console's port shut to other PCs than those allowed (needs CAP_NET_ADMIN)
   dvc-gate shut     [-config FILE]   shut that port to everybody, once; run after the firewall service has ended
   dvc-gate check    [-config FILE]   read the configuration and the certificates, and stop
+  dvc-gate enroll   [-config FILE]   get this node its certificate, with a code from the key node
+                    [-firewall]      ... the certificate of its firewall service
   dvc-gate version
 
 The default configuration file is `+defaultConfigPath+`.
@@ -268,12 +300,16 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfigPath, "configuration file")
+	forFirewall := new(bool)
+	if cmd == "enroll" {
+		forFirewall = fs.Bool("firewall", false, "for the firewall service")
+	}
 	var err error
 	switch cmd {
 	case "version":
 		fmt.Println(version)
 		return
-	case "server", "firewall", "check", "shut":
+	case "server", "firewall", "check", "shut", "enroll":
 		if err = fs.Parse(args); err != nil {
 			break
 		}
@@ -286,11 +322,14 @@ func main() {
 			break
 		}
 		if cmd == "check" {
-			if _, _, err = build(cfg, log.Printf); err == nil {
-				_, err = guard(cfg, log.Printf)
+			var pages, fw *keyclient.Client
+			if _, _, pages, err = build(cfg, log.Printf); err == nil {
+				_, fw, err = guard(cfg, log.Printf)
 			}
 			if err == nil {
 				fmt.Println("The configuration and the certificates can be read. The key node was not asked.")
+				service.Enrolled(os.Stdout, cfg.KeyAPI, "the management console", pages)
+				service.Enrolled(os.Stdout, cfg.firewallKeys(), "the firewall service", fw)
 			}
 			break
 		}
@@ -300,12 +339,22 @@ func main() {
 			err = serve(ctx, cfg, nil)
 			break
 		}
+		if cmd == "enroll" {
+			if *forFirewall {
+				err = service.Enroll(ctx, cfg.firewallKeys(), "firewall.identity", os.Stdin, os.Stdout)
+			} else {
+				err = service.Enroll(ctx, cfg.KeyAPI, "key_api.identity", os.Stdin, os.Stdout)
+			}
+			break
+		}
 		if cmd == "shut" {
 			err = shut(ctx, cfg)
 			break
 		}
 		var g *firewall.Agent
-		if g, err = guard(cfg, log.Printf); err == nil {
+		var keys *keyclient.Client
+		if g, keys, err = guard(cfg, log.Printf); err == nil {
+			go keys.Upkeep(ctx, func(f string, a ...any) { log.Printf("gate: firewall: "+f, a...) })
 			err = keep(ctx, cfg, g)
 		}
 	default:

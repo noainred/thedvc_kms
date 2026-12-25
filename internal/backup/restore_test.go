@@ -57,7 +57,7 @@ func TestRestoreOnANewServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Accounts != 1 || out.Keys != 4 || out.LogKept || out.Aside != "" || len(out.Later) != 0 {
+	if out.Accounts != 1 || out.Keys != 5 || out.LogKept || out.Aside != "" || len(out.Later) != 0 {
 		t.Errorf("the report: %+v", out)
 	}
 	if raw, err := os.ReadFile(out.Config); err != nil || string(raw) != `{"region":"kr"}` {
@@ -96,7 +96,7 @@ func TestADrillChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Keys != 4 || out.Config != "" {
+	if out.Keys != 5 || out.Config != "" {
 		t.Errorf("the report: %+v", out)
 	}
 	if got := names(t, r.dir); strings.Join(got, " ") != strings.Join(before, " ") {

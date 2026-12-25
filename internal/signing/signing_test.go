@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noainred/thedvc_kms/internal/keyfile"
 	"github.com/noainred/thedvc_kms/internal/release"
 	rt "github.com/noainred/thedvc_kms/internal/release/releasetest"
 )
@@ -90,7 +91,7 @@ func TestKeyFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var a, b keyFile
+	var a, b keyfile.File
 	json.Unmarshal(file, &a)
 	json.Unmarshal(file2, &b)
 	if bytes.Equal(pub, pub2) || bytes.Equal(a.Salt, b.Salt) || bytes.Equal(a.Nonce, b.Nonce) || bytes.Equal(a.Sealed, b.Sealed) {
@@ -121,10 +122,10 @@ func TestOpenKeyRefuses(t *testing.T) {
 		}
 	}
 
-	var o keyFile
+	var o keyfile.File
 	json.Unmarshal(other, &o)
-	edit := func(change func(*keyFile)) []byte {
-		var k keyFile
+	edit := func(change func(*keyfile.File)) []byte {
+		var k keyfile.File
 		if err := json.Unmarshal(file, &k); err != nil {
 			t.Fatal(err)
 		}
@@ -136,18 +137,18 @@ func TestOpenKeyRefuses(t *testing.T) {
 	// Every field is either checked or bound to the ciphertext: change any
 	// one of them and the key does not open, with the right password.
 	for name, changed := range map[string][]byte{
-		"salt changed":              edit(func(k *keyFile) { k.Salt = flip(k.Salt) }),
-		"nonce changed":             edit(func(k *keyFile) { k.Nonce = flip(k.Nonce) }),
-		"ciphertext changed":        edit(func(k *keyFile) { k.Sealed = flip(k.Sealed) }),
-		"ciphertext of another key": edit(func(k *keyFile) { k.Sealed, k.Nonce, k.Salt = o.Sealed, o.Nonce, o.Salt }),
-		"public key of another key": edit(func(k *keyFile) { k.PublicKey, k.KeyID = otherPub, release.KeyID(otherPub) }),
-		"key id of another key":     edit(func(k *keyFile) { k.KeyID = release.KeyID(otherPub) }),
-		"weaker key derivation":     edit(func(k *keyFile) { k.Time, k.MemoryKiB = 1, 8 }),
-		"huge key derivation":       edit(func(k *keyFile) { k.MemoryKiB = 1 << 31 }),
-		"another key derivation":    edit(func(k *keyFile) { k.KDF = "pbkdf2" }),
-		"another format":            edit(func(k *keyFile) { k.Format = "dvc-release-key/v0" }),
-		"short salt":                edit(func(k *keyFile) { k.Salt = k.Salt[:8] }),
-		"truncated ciphertext":      edit(func(k *keyFile) { k.Sealed = k.Sealed[:16] }),
+		"salt changed":              edit(func(k *keyfile.File) { k.Salt = flip(k.Salt) }),
+		"nonce changed":             edit(func(k *keyfile.File) { k.Nonce = flip(k.Nonce) }),
+		"ciphertext changed":        edit(func(k *keyfile.File) { k.Sealed = flip(k.Sealed) }),
+		"ciphertext of another key": edit(func(k *keyfile.File) { k.Sealed, k.Nonce, k.Salt = o.Sealed, o.Nonce, o.Salt }),
+		"public key of another key": edit(func(k *keyfile.File) { k.PublicKey, k.KeyID = otherPub, release.KeyID(otherPub) }),
+		"key id of another key":     edit(func(k *keyfile.File) { k.KeyID = release.KeyID(otherPub) }),
+		"weaker key derivation":     edit(func(k *keyfile.File) { k.Time, k.MemoryKiB = 1, 8 }),
+		"huge key derivation":       edit(func(k *keyfile.File) { k.MemoryKiB = 1 << 31 }),
+		"another key derivation":    edit(func(k *keyfile.File) { k.KDF = "pbkdf2" }),
+		"another format":            edit(func(k *keyfile.File) { k.Format = "dvc-release-key/v0" }),
+		"short salt":                edit(func(k *keyfile.File) { k.Salt = k.Salt[:8] }),
+		"truncated ciphertext":      edit(func(k *keyfile.File) { k.Sealed = k.Sealed[:16] }),
 		"an unknown field":          append([]byte(`{"seed":"AAAA",`), file[1:]...),
 		"two JSON values":           append(append([]byte(nil), file...), file...),
 		"not JSON":                  []byte("-----BEGIN PRIVATE KEY-----"),

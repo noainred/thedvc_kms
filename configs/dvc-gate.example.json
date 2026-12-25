@@ -8,13 +8,10 @@
   },
   "key_api": {
     "address": "kms-kr-01.corp.example:8200",
-    "ca": "/etc/dvc-gate/tls/node-ca.pem",
-    "cert": "/etc/dvc-gate/tls/gate-node.pem",
-    "key": "/etc/dvc-gate/tls/gate-node.key"
+    "identity": "/var/lib/dvc-gate/node.pem"
   },
   "firewall": {
-    "cert": "/etc/dvc-gate/tls/gate-fw.pem",
-    "key": "/etc/dvc-gate/tls/gate-fw.key"
+    "identity": "/var/lib/dvc-gate-fw/node.pem"
   },
   "portal_url": "https://portal.corp.example:8443",
   "mail_domain": "corp.example",

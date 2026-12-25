@@ -53,9 +53,13 @@ UMask=0077
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 
-# The one place it writes: a local socket on which the console asks
-# whether its port is kept and who may come in. The console's service is
-# given this service's group for it, and the group opens nothing else.
+# The two places it writes. The file with the certificate the key node
+# gives it, which it renews: the console cannot read it. And a local
+# socket on which the console asks whether its port is kept and who may
+# come in. The console's service is given this service's group for it, and
+# the group opens nothing else.
+StateDirectory=dvc-gate-fw
+StateDirectoryMode=0700
 RuntimeDirectory=dvc-gate-firewall
 RuntimeDirectoryMode=0750
 ProtectSystem=strict

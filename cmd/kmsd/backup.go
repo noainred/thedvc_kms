@@ -159,6 +159,9 @@ func report(out io.Writer, r backup.Restored, check bool) {
 	if r.Config != "" {
 		fmt.Fprintf(out, "Its configuration of then is in %s, to compare with yours.\n", r.Config)
 	}
+	if r.Nodes != 0 {
+		fmt.Fprintf(out, "%d node(s) had a certificate then. The key node takes none of before: enroll\nthem again with \"kmsd node enroll\".\n", r.Nodes)
+	}
 	if r.Aside != "" {
 		fmt.Fprintf(out, "The audit log that was here belongs to another key node. It was moved to %s.\n", r.Aside)
 	}

@@ -299,6 +299,11 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		add("게이트 노드 한 곳에서 %s 원래대로 되돌렸습니다. 확인한 때: %s", what, at)
 		add("되돌리기 전까지는 허용되지 않은 PC에서도 로그인 화면이 열렸을 수 있습니다. 누가 서버의 방화벽을 바꿨는지 확인해 주세요.")
 		add("어느 노드인지는 관리 콘솔의 방화벽 화면과 감사 로그에 있습니다. 같은 노드에서 되풀이되면 메일은 한 시간에 한 번만 보냅니다.")
+	case account.MailNode:
+		var ok bool
+		if subject, ok = nodeText(m, contact, at, m.Expires.In(loc).Format("01-02 15:04"), add); !ok {
+			return "", "", fmt.Errorf("mail: there is no text for a node mail about %q", m.Result)
+		}
 	case account.MailBackup:
 		subject = "키 노드의 백업에 실패했습니다"
 		add("키 노드가 백업을 만들지 못했습니다. 확인한 때: %s", at)

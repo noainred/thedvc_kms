@@ -36,6 +36,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/mailer"
 	"github.com/noainred/thedvc_kms/internal/mailer/mailtest"
+	"github.com/noainred/thedvc_kms/internal/nodes"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -53,7 +54,9 @@ type Node struct {
 	Core      *kms.Core
 	Directory *account.Directory
 	Mail      *mailtest.Server
+	Nodes     *nodes.Directory // nil unless the key node certifies its callers
 
+	srv    *api.Server
 	mu     sync.Mutex
 	clock  time.Time
 	caCert *x509.Certificate
@@ -70,6 +73,11 @@ var Admin = kms.Actor{Name: "local-admin", Source: "test"}
 // Start runs a key node that lists the given callers. It is initialized
 // and unsealed, and has no accounts yet.
 func Start(t *testing.T, clients ...api.Client) *Node {
+	t.Helper()
+	return start(t, false, clients)
+}
+
+func start(t *testing.T, issuing bool, clients []api.Client) *Node {
 	t.Helper()
 	n := &Node{t: t, Dir: t.TempDir(), clock: time.Now().UTC().Truncate(time.Second), serial: 1, uris: map[string]string{}, pass: map[string]string{}}
 	store, err := storage.Open(filepath.Join(n.Dir, "kms.db"))
@@ -118,17 +126,25 @@ func Start(t *testing.T, clients ...api.Client) *Node {
 		t.Fatal(err)
 	}
 	srv.SetAccounts(n.Directory)
-	certFile, keyFile := n.issue("kms-kr-01", x509.ExtKeyUsageServerAuth)
-	tlsCfg, err := api.TLSConfig(certFile, keyFile, n.CAFile)
-	if err != nil {
-		t.Fatal(err)
+	n.srv = srv
+	hs := &http.Server{ReadHeaderTimeout: 5 * time.Second, ErrorLog: nil}
+	var tlsCfg *tls.Config
+	if issuing {
+		n.issuing(store, log, clients)
+		srv.SetNodes(n.Nodes)
+		tlsCfg, hs.TLSNextProto = n.Nodes.TLS(), n.Nodes.Protocols()
+	} else {
+		certFile, keyFile := n.issue("kms-kr-01", x509.ExtKeyUsageServerAuth)
+		if tlsCfg, err = api.TLSConfig(certFile, keyFile, n.CAFile); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.Addr = ln.Addr().String()
-	hs := &http.Server{Handler: srv.NetworkHandler(), ReadHeaderTimeout: 5 * time.Second, ErrorLog: nil}
+	hs.Handler = srv.NetworkHandler()
 	go hs.Serve(ln)
 	t.Cleanup(func() { hs.Close() })
 	return n
@@ -170,7 +186,7 @@ func (n *Node) newCA() {
 	n.caKey = n.newKey()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "node-ca"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(5, 0, 0),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &n.caKey.PublicKey, n.caKey)

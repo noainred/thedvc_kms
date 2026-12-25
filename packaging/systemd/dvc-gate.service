@@ -5,7 +5,8 @@
 #
 # The program is put under /opt/dvc-gate by dvc-upgrade, from a signed
 # release. The service account can read it and cannot change it. It keeps
-# nothing on disk: everything it shows is asked of the key node.
+# nothing on disk but its own certificate for the key node: everything it
+# shows is asked of the key node.
 
 [Unit]
 Description=the DVC Gate KMS gate node: management console
@@ -45,8 +46,11 @@ UMask=0077
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 
-# The one place it writes: a local socket on which root asks for the
-# version that is running.
+# The two places it writes: a local socket on which root asks for the
+# version that is running, and the file with the certificate the key node
+# gives it, which it renews.
+StateDirectory=dvc-gate
+StateDirectoryMode=0700
 RuntimeDirectory=dvc-gate
 RuntimeDirectoryMode=0700
 ProtectSystem=strict

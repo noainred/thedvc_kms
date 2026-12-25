@@ -33,11 +33,19 @@ type Config struct {
 	// "10.20.0.11:8200". Empty means no network listener: only the local
 	// admin socket.
 	Listen string `json:"listen,omitempty"`
-	// TLS is required when Listen is set.
+	// TLS is required when Listen is set: either Names, or the other
+	// three.
 	TLS struct {
-		Cert     string `json:"cert"`      // this node's certificate
-		Key      string `json:"key"`       // and its private key
-		ClientCA string `json:"client_ca"` // CA that signs the callers' certificates
+		// Names are the names and addresses the other nodes reach this key
+		// node by. With them the key node certifies itself and the callers:
+		// it holds the node CA, whose certificate is signed offline ("kmsd
+		// ca"), and nodes are enrolled with a code ("kmsd node enroll").
+		Names []string `json:"names,omitempty"`
+
+		// The files of a company that certifies its servers itself.
+		Cert     string `json:"cert,omitempty"`      // this node's certificate
+		Key      string `json:"key,omitempty"`       // and its private key
+		ClientCA string `json:"client_ca,omitempty"` // CA that signs the callers' certificates
 	} `json:"tls"`
 	// Clients lists who may call the key API and what each may do.
 	Clients []api.Client `json:"clients,omitempty"`
@@ -145,8 +153,19 @@ func loadConfig(path string) (*Config, error) {
 			return nil, errors.New("configuration: backup.keep cannot be negative")
 		}
 	}
-	if cfg.Listen != "" && (cfg.TLS.Cert == "" || cfg.TLS.Key == "" || cfg.TLS.ClientCA == "") {
-		return nil, errors.New("configuration: listen needs tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
+	files := 0
+	for _, f := range []string{cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA} {
+		if f != "" {
+			files++
+		}
+	}
+	switch {
+	case len(cfg.TLS.Names) != 0 && files != 0:
+		return nil, errors.New("configuration: tls has either names, for certificates this key node issues, or cert, key and client_ca, for the company's own; not both")
+	case len(cfg.TLS.Names) != 0 && cfg.Listen == "":
+		return nil, errors.New("configuration: tls.names is set but listen is not; no node could reach this key node")
+	case cfg.Listen != "" && len(cfg.TLS.Names) == 0 && files != 3:
+		return nil, errors.New("configuration: listen needs tls.names, or tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
 	}
 	switch {
 	case cfg.Accounts != nil && cfg.Mail == nil:

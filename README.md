@@ -18,9 +18,10 @@
 | `cmd/kmsd/` | 키 노드 실행 파일 (Go) |
 | `cmd/dvc-portal/` | 포털 실행 파일. 계정 신청, 이메일 인증, 계정 활성화와 로그인 뒤의 내 보안 설정 화면을 내보냅니다 |
 | `cmd/dvc-gate/` | 게이트 노드 실행 파일. 관리 콘솔을 내보내고(`server`), 따로 도는 서비스로 콘솔 포트를 승인된 IP에만 엽니다(`firewall`). 장비 접속은 아직 없습니다 |
+| `cmd/dvc-ca/` | 노드 인증서의 뿌리가 되는 루트 CA를 만들고, 키 노드 안의 노드 CA에 서명하는 도구. 네트워크에 연결하지 않은 컴퓨터에서 씁니다 |
 | `cmd/dvc-release/` | 릴리스에 서명하는 도구. 릴리스를 만드는 사람의 PC에서 씁니다 |
 | `cmd/dvc-upgrade/` | 서명된 릴리스를 확인해 설치하고, 올라오지 않으면 되돌리는 설치 도구. 서버에서 씁니다 |
-| `internal/` | 키 노드를 이루는 부분: `shamir`(키 조각), `kms`(키 계층 · 금고), `audit`(감사 로그), `storage`(저장), `backup`(백업과 복원), `api`(키 API), `account`(계정 디렉터리), `mailer`(메일 발송). 포털과 관리 콘솔: `portal` · `console`(화면), `web`(두 화면 서버가 함께 쓰는 보안 헤더 · 암호화 쿠키 · 횟수 제한 · 글꼴), `signin`(두 화면 서버가 함께 쓰는 2단계 로그인 · 세션 확인 · 로그아웃), `wording`(역할과 요청을 부르는 말), `keyclient`(키 API를 부르는 쪽), `firewall`(nftables 규칙을 넣고 지키는 부분), `service`(두 서버 프로그램의 공통 부분: 설정 읽기, TLS로 내보내기, systemd와 상태 소켓), `localsock`(서버 안에서만 열리는 소켓), `listen`(연결 수 제한, 누구의 연결을 받을지), `typed`(비밀번호와 조각을 화면에 보이지 않게 입력받기). 업그레이드: `release`(릴리스 서명 확인), `signing`(서명 정책 · 서명 키 파일), `upgrade`(설치 · 되돌리기) |
+| `internal/` | 키 노드를 이루는 부분: `shamir`(키 조각), `kms`(키 계층 · 금고), `audit`(감사 로그), `storage`(저장), `backup`(백업과 복원), `nodes`(노드 인증서 발급 · 갱신 · 폐기), `api`(키 API), `account`(계정 디렉터리), `mailer`(메일 발송). 포털과 관리 콘솔: `portal` · `console`(화면), `web`(두 화면 서버가 함께 쓰는 보안 헤더 · 암호화 쿠키 · 횟수 제한 · 글꼴), `signin`(두 화면 서버가 함께 쓰는 2단계 로그인 · 세션 확인 · 로그아웃), `wording`(역할과 요청을 부르는 말), `keyclient`(키 API를 부르는 쪽), `identity`(노드 등록과 인증서 갱신), `firewall`(nftables 규칙을 넣고 지키는 부분), `service`(두 서버 프로그램의 공통 부분: 설정 읽기, TLS로 내보내기, systemd와 상태 소켓), `localsock`(서버 안에서만 열리는 소켓), `listen`(연결 수 제한, 누구의 연결을 받을지), `typed`(비밀번호와 조각을 화면에 보이지 않게 입력받기), `become`(root로 실행한 명령이 서비스 계정으로 내려가기), `keyfile`(비밀번호로 잠근 개인 키 파일). 업그레이드: `release`(릴리스 서명 확인), `signing`(서명 정책 · 서명 키 파일), `upgrade`(설치 · 되돌리기) |
 | `configs/kmsd.example.json` | 키 노드 설정 파일 예시 |
 | `configs/dvc-portal.example.json` | 포털 설정 파일 예시 |
 | `configs/dvc-gate.example.json` | 게이트 노드 설정 파일 예시 |
@@ -41,12 +42,13 @@
 | --- | --- |
 | 키 조각과 봉인 | 처음 한 번 루트 키를 만들고 5조각으로 나눕니다. 3조각이 모여야 키 노드가 열립니다(봉인 해제). 조각은 보관할 사람에게 한 명씩 자기 것만 보여 주고, 다시 입력해 확인합니다. 저장하지 않으며 그 뒤로는 다시 볼 수 없습니다. 잘못 적은 조각은 넣는 순간 알려 주고, 앞서 넣은 사람들을 처음으로 돌려보내지 않습니다 |
 | 루트 키 교체와 조각 재분배 | 조각을 가진 사람이 떠나거나 조각을 잃으면 루트 키를 바꾸고 새 조각을 나눕니다. 현재 조각 3개와 결재자 2명의 OTP가 필요합니다. 아래 [루트 키 교체](#루트-키-교체와-키-조각-재분배) |
-| 용도별 키 | 금고용 `vault-cred-<리전>`, 사용자 인증 정보(OTP 시드 · 비밀번호 해시)용 `otp-seed`, 메일 서버 로그인 비밀번호용 `mail-cred`, 감사 로그 서명용 `audit-sign`. 이전 버전으로 초기화한 키 노드에 없는 키는 다음 봉인 해제 때 만들고 기록합니다. 새 버전으로 회전, 키 전체를 즉시 멈추는 비활성화와 재활성화, 30일 유예 뒤 삭제(취소 가능), 다 옮긴 옛 버전의 폐기 |
+| 용도별 키 | 금고용 `vault-cred-<리전>`, 사용자 인증 정보(OTP 시드 · 비밀번호 해시)용 `otp-seed`, 메일 서버 로그인 비밀번호용 `mail-cred`, 감사 로그 서명용 `audit-sign`, 노드 인증서 서명용 `node-ca`. 이전 버전으로 초기화한 키 노드에 없는 키는 다음 봉인 해제 때 만들고 기록합니다. 새 버전으로 회전, 키 전체를 즉시 멈추는 비활성화와 재활성화, 30일 유예 뒤 삭제(취소 가능), 다 옮긴 옛 버전의 폐기 |
 | 암호화 | 값마다 데이터 키를 하나씩 만들어 AES-256-GCM으로 암호화하고, 그 데이터 키를 용도별 키로 감쌉니다. 암호문은 키 이름과 맥락(리전, 장비, 계정)에 묶여 있어 다른 자리에 옮기면 풀리지 않습니다 |
 | 금고 | 장비 계정의 비밀번호와 SSH 키를 버전별로 보관. 꺼낼 때마다 누가 어떤 사유로 꺼냈는지 기록 |
 | 감사 로그 | 앞 기록의 해시를 이어 붙이고 Ed25519로 서명. 키 노드 없이도 `kmsd audit-verify`로 검증 |
 | 백업과 복원 | 매일 정한 시각에, 그리고 키를 만들거나 회전한 뒤 1분 안에 저장 파일 · 감사 로그 · 설정을 한 파일로 암호화해 둡니다. 여는 데는 봉인 해제와 같은 키 조각 3개가 필요합니다. 만든 파일은 바로 다시 열어 끝까지 읽어 본 뒤에만 성공으로 칩니다. 자세한 내용은 아래 "백업과 복원" |
-| 키 API | TLS 1.3, 클라이언트 인증서 필수. 설정 파일에 적은 호출자만, 적어 준 일만, 적어 준 키(`vault-cred-*`처럼 앞부분으로도 지정)로만 할 수 있습니다. 키 노드만 쓰는 `otp-seed`와 `mail-cred` 키는 어떤 호출자도, 로컬 관리 소켓도 쓸 수 없습니다 |
+| 키 API | TLS 1.3, 클라이언트 인증서 필수. 설정 파일에 적은 호출자만, 적어 준 일만, 적어 준 키(`vault-cred-*`처럼 앞부분으로도 지정)로만 할 수 있습니다. 키 노드만 쓰는 `otp-seed` · `mail-cred` · `node-ca` 키는 어떤 호출자도, 로컬 관리 소켓도 쓸 수 없습니다 |
+| 노드 인증서 | 게이트 노드와 포털의 인증서를 키 노드가 직접 발급하고, 노드가 스스로 갱신합니다. 24시간짜리라 훔쳐도 오래 쓰지 못하고, 복사해 쓰면 드러납니다. 아래 [노드 인증서](#노드-인증서) |
 | 로컬 관리 소켓 | 서버 자신에서만 열리는 관리 통로. 초기화, 봉인 해제 같은 운영 명령이 이쪽으로 갑니다 |
 
 감사 로그를 쓸 수 없으면 키를 쓰는 요청은 실패합니다. 기록 없이 비밀번호가 나가는 일이 없도록 한 것입니다.
@@ -55,7 +57,7 @@
 
 키 노드의 디스크가 고장 나면 키와, 그 키로 암호화한 장비 비밀번호를 모두 잃습니다. 설정 파일에 `backup`을 적으면 키 노드가 백업을 만듭니다. 적지 않으면 시작할 때와 `kmsd status`에서 경고합니다.
 
-- **내용**: 저장 파일(`kms.db`), 감사 로그, 설정 파일. 저장 파일과 감사 로그는 같은 순간의 것입니다. TLS 개인 키는 넣지 않으므로 새 서버에는 인증서를 새로 발급합니다
+- **내용**: 저장 파일(`kms.db`), 감사 로그, 설정 파일. 저장 파일과 감사 로그는 같은 순간의 것입니다. 회사 CA의 인증서를 쓰면 그 TLS 개인 키는 넣지 않으므로 새 서버에 인증서를 새로 마련합니다. 노드 인증서를 키 노드가 발급하면 노드 CA의 키는 저장 파일 안에 암호화되어 함께 들어가고, 복원한 뒤 노드를 모두 다시 등록합니다
 - **암호화**: 공개된 형식인 [age](https://age-encryption.org/v1) 파일입니다. 파일 키는 루트 키에서 갈라져 나온 백업 전용 키로 암호화합니다(AES-256-GCM). 조각 없이 보이는 것은 크기, 어느 조각 묶음으로 여는지(8자리 이름), 몇 개가 필요한지뿐입니다. 1바이트라도 바뀌거나 잘리면 열리지 않습니다
 - **때**: 매일 `at`에, 그리고 키를 만들거나 회전하거나 멈춘 뒤 1분 안에. 키 노드가 꺼져 있거나 봉인돼 있어서 놓친 백업은 봉인이 풀리면 바로 만듭니다
 - **실패**: 감사 로그에 남고, 한 시간마다 다시 시도합니다. 처음 실패했을 때와 그 뒤 하루에 한 번 운영자와 보안 관리자에게 메일을 보냅니다. 한 시간 넘게 끝나지 않는 백업도 실패로 봅니다
@@ -122,10 +124,66 @@ sudo kmsd rekey -threshold 3 jung.ciso@corp.example park.sec@corp.example kim.st
 
 독립 검토 전입니다. 한 시간, 결재자 2명, 조각의 수는 가정한 값입니다.
 
+### 노드 인증서
+
+게이트 노드와 포털은 키 노드에 인증서로 자기를 보입니다. 설정의 `tls`에 `names`를 적으면 키 노드 안의 **노드 CA**가 그 인증서를 발급합니다. 노드 CA의 개인 키는 다른 용도별 키처럼 루트 키로 암호화되어 있고, 봉인이 풀린 동안 메모리에만 있으며, 밖으로 나오지 않습니다. 노드 CA 위에는 평소에 꺼내지 않는 **루트 CA**가 있습니다. 이 저장소의 `dvc-ca`로 만들거나 회사가 이미 가진 CA를 씁니다.
+
+처음 한 번, 노드 CA에 인증서를 넣습니다.
+
+```bash
+sudo kmsd ca request > node-ca.csr
+```
+
+네트워크에 연결하지 않은 컴퓨터에서 루트 CA를 만들고 서명합니다. 두 화면에 나온 요청의 SHA-256이 같은지 사람이 확인합니다. 회사 CA를 쓰면 이 두 명령 대신 회사의 절차로 서명받습니다(하위 CA 인증서, 경로 길이 0).
+
+```bash
+dvc-ca init -dir root-ca
+```
+
+```bash
+dvc-ca sign -dir root-ca -request node-ca.csr
+```
+
+키 노드로 가져와 넣습니다. 이번에는 루트 CA의 SHA-256을 비교합니다.
+
+```bash
+sudo kmsd ca install node-ca.crt root-ca.crt
+```
+
+노드마다 등록 코드를 만들어 그 서버에서 입력합니다.
+
+```bash
+sudo kmsd node enroll gate-kr-01
+```
+
+```bash
+sudo dvc-gate enroll
+```
+
+방화벽 서비스는 `sudo dvc-gate enroll -firewall`, 포털은 `sudo dvc-portal enroll`입니다. 서비스는 몇 초 안에 새 인증서를 쓰기 시작하고, 그 뒤로는 사람이 할 일이 없습니다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 등록 코드 | 한 번만, 한 시간 안에 쓸 수 있습니다. 코드 안에 루트 CA의 SHA-256이 들어 있어, 노드는 등록하는 순간부터 진짜 키 노드인지 확인합니다. 활성화된 결재자가 있으면 그중 한 명의 OTP가 필요하고, 사유와 함께 메일로 알립니다. `clients`에 없는 이름은 등록할 수 없습니다 |
+| 등록하는 문 | 키 API와 같은 포트입니다. 쓸 수 있는 코드가 있는 동안에만 열리고, 그 밖에는 인증서가 없는 상대를 모두 거부합니다 |
+| 유효 기간 | 24시간. 노드가 8시간마다 새 개인 키를 만들어 갱신합니다. 개인 키는 그 서버를 떠나지 않습니다 |
+| 허용 목록 | 폐기 목록을 나눠 주는 방식이 아니라, 키 노드가 **지금 유효한 인증서가 무엇인지** 적어 두고 그것만 받습니다. 그래서 폐기는 그 자리에서 듣습니다 |
+| 복사된 인증서 | 노드가 이미 새것으로 바꾼 인증서를 누가 다시 쓰면 두 곳에 있다는 뜻입니다. 어느 쪽이 진짜인지 알 수 없으므로 그 노드를 막고 메일로 알립니다. 서버를 이전 상태로 되돌리거나 복제해도 이렇게 됩니다. 등록 코드로 다시 등록합니다 |
+| 폐기 | `sudo kmsd node revoke 이름`. 사유만 적으면 바로 막힙니다. 급할 때 쓰는 명령이라 승인을 받지 않고, 대신 메일로 알립니다 |
+| 다시 등록해야 할 때 | 노드가 하루 넘게 꺼져 있었을 때, 키 노드를 백업에서 복원했을 때 |
+| 키 노드가 멈춰 있었을 때 | 그동안 갱신하지 못해 끝난 인증서는 키 노드가 돌아온 뒤 한 시간 동안 갱신에만 받아 줍니다 |
+| 키 노드 자신의 인증서 | 노드 CA가 `names`의 이름으로 발급합니다. 개인 키는 메모리에만 있습니다 |
+| 노드 CA의 만료 | 기본 1년. 30일 전부터 메일로 알립니다. `sudo kmsd ca request -new`로 새 키의 요청을 만들어 같은 순서로 바꾸면 노드들이 스스로 새 인증서를 받아 갑니다. 루트 CA까지 바꿀 때는 `kmsd ca install -new-root`이고, 이때는 노드를 모두 다시 등록합니다 |
+| 회사 CA의 인증서를 그대로 쓰기 | `tls`에 `names` 대신 `cert` · `key` · `client_ca`를, 노드의 설정에 `identity` 대신 `ca` · `cert` · `key`를 적습니다. 이때는 발급 · 갱신 · 폐기가 모두 회사 CA의 일이고 `kmsd node`와 `kmsd ca`는 쓰지 않습니다 |
+
+상태는 `sudo kmsd node list`와 `sudo kmsd ca status`로 봅니다. 발급 · 갱신 · 폐기와 거절은 모두 감사 로그에 남습니다.
+
+이 프로그램이 직접 만든 규칙이 많은 부분이고 독립 검토 전입니다. 24시간, 한 시간, 30일은 가정한 값입니다. 시안의 "인증서 · CA" 화면은 아직 없고 지금은 명령으로만 합니다. 시안은 폐기 목록을 노드에 나눠 주는 방식(5분 · 15분)이었습니다.
+
 ### 아직 없는 것
 
 - 키 노드 3중화와 대기 복제본, 복구 저장 서버로의 실시간 전송
-- 노드 인증서 발급 (지금은 따로 만든 인증서 파일을 설정에 적어 줍니다)
+- 인증서 상태를 보는 화면(시안의 "인증서 · CA")
 - HSM 연동, 호출 횟수 제한
 
 ### 빌드와 테스트
@@ -149,7 +207,7 @@ go test -race ./...
 | 형식 · vet · 테스트 | `gofmt`, `go vet`, `go test -race`, `go mod tidy -diff`, `go mod verify` |
 | 정적 분석 | staticcheck |
 | 알려진 취약점 | govulncheck. 아무도 푸시하지 않아도 매주 월요일에 한 번 돕니다 |
-| 퍼즈 테스트 | 밖에서 들어오는 데이터를 읽는 곳 21군데를 30초씩: 릴리스 버전 · 목록 · 서명 파일 · 압축 파일, 서명 정책 · 서명 키 파일, 암호문, 키 조각, 감사 로그, 사람이 입력하는 주소 · 코드 · OTP, 메일에 실리는 입력값, 포털로 들어오는 요청 |
+| 퍼즈 테스트 | 밖에서 들어오는 데이터를 읽는 곳 23군데를 30초씩: 릴리스 버전 · 목록 · 서명 파일 · 압축 파일, 서명 정책 · 서명 키 파일, 암호문, 키 조각, 감사 로그, 사람이 입력하는 주소 · 코드 · OTP, 메일에 실리는 입력값, 포털로 들어오는 요청, 노드의 등록 코드와 인증서 파일 |
 
 퍼즈 테스트를 직접 더 오래 돌리려면:
 
@@ -192,7 +250,7 @@ echo '{"region":"kr","data_dir":"./kms-data"}' > kmsd.json
 | `audit_dir` | 감사 로그(`audit.log`)를 두는 디렉터리. 적지 않으면 `data_dir` |
 | `admin_socket` | 로컬 관리 소켓 경로. 적지 않으면 `data_dir/admin.sock` |
 | `listen` | 키 API의 주소와 포트. 예: `10.20.0.11:8200` |
-| `tls` | 이 노드의 인증서와 키, 호출자 인증서를 서명한 CA. `listen`을 적으면 필수 |
+| `tls` | `listen`을 적으면 필수. `names`(노드들이 이 키 노드를 부르는 이름과 IP)를 적으면 [노드 인증서](#노드-인증서)를 키 노드가 발급합니다. 회사 CA의 인증서를 쓰려면 대신 `cert` · `key`(이 노드의 것)와 `client_ca`(호출자 인증서를 서명한 CA)를 적습니다 |
 | `accounts` | 계정 디렉터리를 켭니다. `domains`(회사 메일 도메인, 필수), `management_nets`(신청 IP가 있어야 할 관리 대역. 벗어나면 결재자에게 경고 표시), `issuer`(OTP 앱에 보이는 이름). `mail`이 함께 있어야 합니다 |
 | `mail` | 메일 서버. `server`(`호스트:포트`, 호스트는 인증서의 이름과 같아야 함), `tls`(`starttls` 또는 `tls`), `ca_file`(메일 서버 인증서를 서명한 CA), `username`(로그인을 요구하는 메일 서버의 아이디. 비밀번호는 여기에 적지 않고 `kmsd mail-password`로 입력), `from`(발신 주소), `contact`(메일에 적히는 보안 담당 연락처, 필수) |
 | `backup` | 백업을 켭니다. `dir`(둘 곳. 저장 파일과 다른 디스크나 다른 서버를 마운트한 디렉터리), `at`(매일 만드는 시각, 이 서버의 시계 기준, 적지 않으면 `02:00`), `keep`(남길 개수, 적지 않으면 30, `0`이면 지우지 않음) |
@@ -311,7 +369,7 @@ go build -o dvc-portal ./cmd/dvc-portal
 |---|---|
 | `listen` | 브라우저가 들어오는 주소와 포트 |
 | `tls` | 브라우저에 보여 줄 인증서와 개인 키 |
-| `key_api` | 키 API 주소, 노드 CA, 포털의 노드 인증서와 개인 키. 키 노드의 `clients`에 같은 이름이 `accounts.apply` · `accounts.login` · `accounts.self`와 `"door": "portal"`로 올라 있어야 합니다 |
+| `key_api` | 키 API 주소(`address`)와, 키 노드가 발급한 인증서를 둘 파일(`identity`, `dvc-portal enroll`이 만들고 포털이 갱신). 회사 CA의 인증서를 쓰면 `identity` 대신 `ca` · `cert` · `key`. 키 노드의 `clients`에 같은 이름이 `accounts.apply` · `accounts.login` · `accounts.self`와 `"door": "portal"`로 올라 있어야 합니다 |
 | `login_url` | 화면의 "로그인" 링크가 가는 주소(장비 접속 화면). 그 화면은 아직 없습니다. 내 보안 설정에 들어가는 로그인은 포털 자신의 `/login`입니다 |
 | `contact` | 화면에서 문의처로 안내할 이름 |
 | `mail_domain` | 이메일 칸의 예시로 보여 줄 회사 도메인. 어떤 주소를 받을지는 키 노드가 정합니다 |
@@ -387,8 +445,8 @@ sudo ./dvc-gate firewall -config configs/dvc-gate.example.json
 |---|---|
 | `console.listen` | 관리 콘솔에 브라우저가 들어오는 주소와 포트 |
 | `console.tls` | 브라우저에 보여 줄 인증서와 개인 키 |
-| `key_api` | 키 API 주소, 노드 CA, 게이트 노드의 노드 인증서와 개인 키. 키 노드의 `clients`에 같은 이름이 `accounts.login` · `accounts.read` · `accounts.self` · `accounts.decide` · `accounts.manage`와 `"door": "console"`로 올라 있어야 합니다 |
-| `firewall` | 방화벽을 맡은 `dvc-gate firewall`이 키 노드에 자기를 보이는 인증서와 개인 키. `key_api`의 것과 달라야 합니다. 키 노드의 `clients`에 그 이름이 `accounts.ips` 하나만 가지고 올라 있어야 합니다. `nft`는 nft 프로그램의 경로(적지 않으면 `/usr/sbin/nft`), `socket`은 콘솔이 방화벽 서비스에 묻는 소켓(적지 않으면 `/run/dvc-gate-firewall/door.sock`. 패키지로 설치하면 systemd가 디렉터리를 만들고, 직접 띄울 때는 있는 디렉터리로 적습니다) |
+| `key_api` | 키 API 주소(`address`)와, 키 노드가 발급한 인증서를 둘 파일(`identity`, `dvc-gate enroll`이 만들고 콘솔이 갱신). 회사 CA의 인증서를 쓰면 `identity` 대신 `ca` · `cert` · `key`. 키 노드의 `clients`에 같은 이름이 `accounts.login` · `accounts.read` · `accounts.self` · `accounts.decide` · `accounts.manage`와 `"door": "console"`로 올라 있어야 합니다 |
+| `firewall` | 방화벽을 맡은 `dvc-gate firewall`이 키 노드에 자기를 보이는 인증서. `key_api`와 같은 방식으로 `identity`(또는 `cert` · `key`)를 적습니다. `key_api`의 것과 달라야 하고, `identity`는 디렉터리도 달라야 합니다. 키 노드의 `clients`에 그 이름이 `accounts.ips` 하나만 가지고 올라 있어야 합니다. `nft`는 nft 프로그램의 경로(적지 않으면 `/usr/sbin/nft`), `socket`은 콘솔이 방화벽 서비스에 묻는 소켓(적지 않으면 `/run/dvc-gate-firewall/door.sock`. 패키지로 설치하면 systemd가 디렉터리를 만들고, 직접 띄울 때는 있는 디렉터리로 적습니다) |
 | `status_socket` | 서버 안에서만 열리는 상태 소켓. 업그레이드 도구가 새 버전이 떴는지 여기에 묻습니다. 적지 않으면 열지 않습니다 |
 | `portal_url` | 로그인 화면의 "계정 신청" · "계정 활성화" 링크가 가는 포털 주소 |
 | `mail_domain` | 이메일 칸의 예시로 보여 줄 회사 도메인 |
@@ -572,6 +630,7 @@ dvc-upgrade status
 | `dvc-gate-kms-keynode` | 키 노드: 서비스 계정 `dvc-kms`, 서비스 `dvc-kmsd`, 디렉터리와 권한 |
 | `dvc-gate-kms-gate` | 게이트 노드: 서비스 계정 `dvc-gate`와 `dvc-gate-fw`, 서비스 `dvc-gate`(관리 콘솔)와 `dvc-gate-firewall`(콘솔 포트의 방화벽), 디렉터리와 권한 |
 | `dvc-gate-kms-portal` | 포털: 서비스 계정 `dvc-portal`, 서비스 `dvc-portal`, 디렉터리와 권한 |
+| `dvc-gate-kms-ca-tools` | 루트 CA 도구 `dvc-ca`. 네트워크에 연결하지 않은 컴퓨터에 설치합니다. 회사 CA를 쓰면 필요 없습니다 |
 | `dvc-gate-kms-release-tools` | 서명 도구 `dvc-release`. 릴리스를 만드는 PC에 설치합니다. 서버에는 필요 없습니다 |
 
 **서비스를 하는 프로그램은 패키지에 들어 있지 않습니다.** 첫 버전도 그 뒤의 버전과 똑같이, 서명된 릴리스를 `dvc-upgrade`가 확인해서 설치합니다. 서명 없이 프로그램이 서버에 들어가는 길을 두지 않기 위해서입니다.
@@ -630,6 +689,8 @@ sudo kmsd status
 
 `memory locked`와 `core dumps off`가 둘 다 `yes`여야 합니다.
 
+노드들에게 인증서를 줄 수 있게 노드 CA의 인증서를 넣습니다. [노드 인증서](#노드-인증서)의 `kmsd ca request`부터 `kmsd ca install`까지입니다. 결재자가 활성화하려면 포털이 떠 있어야 하고, 포털은 등록되어 있어야 하므로, 처음의 등록 코드에는 승인을 묻지 않습니다.
+
 키 API 포트는 이 키 노드를 쓰는 게이트 노드와 포털에서만 닿게 서버의 방화벽에서 좁힙니다. 키 노드는 인증서가 없는 상대를 거부하지만, 닿지 못하게 하면 연결 자리를 차지하지도 못합니다. 노드마다 한 줄씩 넣습니다.
 
 ```bash
@@ -666,7 +727,7 @@ sudo kmsd accounts-setup admins.json
 
 ### 게이트 노드 설치 순서
 
-키 노드가 먼저 떠 있어야 합니다. 키 노드의 `clients`에 이 게이트 노드의 이름 둘(화면용, 방화벽용)이 `configs/kmsd.example.json`처럼 올라 있어야 하고, 이름마다 인증서가 따로 있어야 합니다.
+키 노드가 먼저 떠 있어야 합니다. 키 노드의 `clients`에 이 게이트 노드의 이름 둘(화면용, 방화벽용)이 `configs/kmsd.example.json`처럼 올라 있어야 하고, 노드 CA의 인증서가 들어 있어야 합니다.
 
 ```bash
 sudo dnf install ./dvc-gate-kms-upgrade-0.1.0-1.el9.x86_64.rpm ./dvc-gate-kms-gate-0.1.0-1.el9.x86_64.rpm
@@ -678,18 +739,14 @@ sudo dnf install ./dvc-gate-kms-upgrade-0.1.0-1.el9.x86_64.rpm ./dvc-gate-kms-ga
 sudo install -m 0644 dvc-gate.json /etc/dvc-gate/dvc-gate.json
 ```
 
-인증서는 누구나 읽어도 되지만, 개인 키는 그 키를 쓰는 계정만 읽어야 합니다. 화면 서비스의 키와 방화벽 서비스의 키는 주인이 다릅니다. 남이 읽을 수 있는 키는 서비스가 거부합니다.
+브라우저에 보여 줄 인증서를 둡니다. PC들이 믿는 회사 CA가 서명한 것입니다. 개인 키는 화면 서비스의 계정만 읽어야 합니다. 남이 읽을 수 있는 키는 서비스가 거부합니다.
 
 ```bash
-sudo install -m 0644 console.pem gate-node.pem gate-fw.pem node-ca.pem /etc/dvc-gate/tls/
+sudo install -m 0644 console.pem /etc/dvc-gate/tls/
 ```
 
 ```bash
-sudo install -m 0400 -o dvc-gate console.key gate-node.key /etc/dvc-gate/tls/
-```
-
-```bash
-sudo install -m 0400 -o dvc-gate-fw gate-fw.key /etc/dvc-gate/tls/
+sudo install -m 0400 -o dvc-gate console.key /etc/dvc-gate/tls/
 ```
 
 신뢰 공개키 파일을 두고, 서명된 릴리스를 설치합니다.
@@ -701,6 +758,18 @@ sudo install -m 0644 release-keys.json /etc/dvc-gate/release-keys.json
 ```bash
 sudo dvc-upgrade install -manifest manifest.json -sig manifest.json.sig -bundle dvc-gate-kms-1.5.0-linux-amd64.tar.gz
 ```
+
+두 서비스를 키 노드에 등록합니다. 키 노드 서버에서 이름마다 코드를 만들고(`sudo kmsd node enroll gate-kr-01`, `sudo kmsd node enroll gate-kr-01-fw`), 이 서버에서 입력합니다.
+
+```bash
+sudo dvc-gate enroll
+```
+
+```bash
+sudo dvc-gate enroll -firewall
+```
+
+`sudo dvc-gate check`가 두 서비스가 키 노드에 누구인지 알려 줍니다.
 
 서버의 방화벽(firewalld)에서도 콘솔 포트를 엽니다. 이 제품의 규칙은 막기만 하므로, 여기서 열어도 허용 목록에 없는 PC는 들어오지 못합니다.
 
@@ -731,11 +800,11 @@ sudo install -m 0644 dvc-portal.json /etc/dvc-portal/dvc-portal.json
 ```
 
 ```bash
-sudo install -m 0644 portal.pem portal-node.pem node-ca.pem /etc/dvc-portal/tls/
+sudo install -m 0644 portal.pem /etc/dvc-portal/tls/
 ```
 
 ```bash
-sudo install -m 0400 -o dvc-portal portal.key portal-node.key /etc/dvc-portal/tls/
+sudo install -m 0400 -o dvc-portal portal.key /etc/dvc-portal/tls/
 ```
 
 ```bash
@@ -744,6 +813,12 @@ sudo install -m 0644 release-keys.json /etc/dvc-portal/release-keys.json
 
 ```bash
 sudo dvc-upgrade install -manifest manifest.json -sig manifest.json.sig -bundle dvc-gate-kms-1.5.0-linux-amd64.tar.gz
+```
+
+키 노드에서 만든 코드(`sudo kmsd node enroll portal-kr-01`)로 등록합니다.
+
+```bash
+sudo dvc-portal enroll
 ```
 
 ```bash
@@ -756,7 +831,7 @@ firewalld에서 8443을 사내망에 엽니다.
 
 | 위치 | 소유 · 권한 | 내용 |
 | --- | --- | --- |
-| `/etc/dvc-kms/` | root:dvc-kms 750 | 설정. 서비스 계정은 읽기만 합니다. `tls/`에 노드 인증서와 키(640)를 둡니다 |
+| `/etc/dvc-kms/` | root:dvc-kms 750 | 설정. 서비스 계정은 읽기만 합니다. `tls/`에 메일 서버를 확인할 CA를, 회사 CA를 쓰면 이 노드의 인증서와 키(640)도 둡니다 |
 | `/etc/dvc-kms/upgrade.json` | root 644 | 설치 도구 설정. 패키지를 올려도 고친 내용은 그대로 남습니다 |
 | `/opt/dvc-kms/` | root 755 | 릴리스. `releases/<버전>/`과 `current` 링크. root만 쓸 수 있습니다 |
 | `/var/lib/dvc-kms/` | dvc-kms 700 | 키 저장 파일 |
@@ -767,9 +842,10 @@ firewalld에서 8443을 사내망에 엽니다.
 | `/usr/sbin/kmsd` | 링크 | 지금 설치된 릴리스의 `kmsd`를 가리킵니다. 게이트 노드와 포털은 `dvc-gate`, `dvc-portal` |
 | `/etc/dvc-gate/`, `/etc/dvc-portal/` | root 755 | 설정. `tls/`의 개인 키는 쓰는 계정만 읽습니다(400) |
 | `/opt/dvc-gate/`, `/opt/dvc-portal/` | root 755 | 릴리스 |
+| `/var/lib/dvc-gate/`, `/var/lib/dvc-gate-fw/`, `/var/lib/dvc-portal/` | 서비스 계정 700 | 키 노드가 발급한 인증서와 개인 키(`node.pem`). 패키지를 지워도 남습니다. 서버를 그만 쓸 때는 키 노드에서 `kmsd node revoke`로 폐기합니다 |
 | `/run/dvc-gate/status.sock`, `/run/dvc-portal/status.sock` | 서비스 계정 600 | 실행 중인 버전만 답하는 소켓. 설치 도구가 씁니다 |
 
-게이트 노드와 포털은 디스크에 아무것도 쓰지 않습니다. 서비스 계정(`dvc-kms`, `dvc-gate`, `dvc-gate-fw`, `dvc-portal`)은 모두 비밀번호, 셸, 홈 디렉터리가 없고 서로의 그룹에 들어 있지 않습니다.
+게이트 노드와 포털이 디스크에 쓰는 것은 자기 인증서뿐입니다. 서비스 계정(`dvc-kms`, `dvc-gate`, `dvc-gate-fw`, `dvc-portal`)은 모두 비밀번호, 셸, 홈 디렉터리가 없고 서로의 그룹에 들어 있지 않습니다.
 
 ### 서비스에 건 제한
 

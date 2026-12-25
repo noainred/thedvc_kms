@@ -24,6 +24,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/listen"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/mailer"
+	"github.com/noainred/thedvc_kms/internal/nodes"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -138,6 +139,23 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		log.Print("warning: backups are off (no \"backup\" in the configuration); a broken disk would take the keys and everything encrypted with them")
 	}
 
+	// The certificates of the other nodes, if this key node issues them.
+	var ring *nodes.Directory
+	if len(cfg.TLS.Names) != 0 {
+		tell, stop := teller(dir)
+		defer stop()
+		listed := map[string]bool{}
+		for _, c := range cfg.Clients {
+			listed[c.Name] = true
+		}
+		ring, err = nodes.New(nodes.Config{Store: store, Audit: auditLog, Keys: core, Names: cfg.TLS.Names,
+			Listed: func(name string) bool { return listed[name] }, Tell: tell, Logf: log.Printf})
+		if err != nil {
+			return fmt.Errorf("configuration: tls.names: %w", err)
+		}
+		srv.SetNodes(ring)
+	}
+
 	adminLn, err := localsock.Listen(cfg.AdminSocket)
 	if err != nil {
 		return err
@@ -150,8 +168,11 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	log.Printf("local admin socket: %s", cfg.AdminSocket)
 
 	if cfg.Listen != "" {
-		tlsCfg, err := api.TLSConfig(cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA)
-		if err != nil {
+		how := "certificates of the company's CA"
+		var tlsCfg *tls.Config
+		if ring != nil {
+			how, tlsCfg = "certificates this key node issues", ring.TLS()
+		} else if tlsCfg, err = api.TLSConfig(cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA); err != nil {
 			return err
 		}
 		raw, err := net.Listen("tcp", cfg.Listen)
@@ -163,18 +184,15 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		// in what is counted before anyone has shown a certificate.
 		door := &listen.Door{PerAddr: 2 * listen.PerAddr, Logf: func(f string, a ...any) { log.Printf("key API: "+f, a...) }}
 		ln := tls.NewListener(door.Wrap(raw), tlsCfg)
-		h := srv.NetworkHandler()
-		hs := newHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// TLS has let nobody get this far without the certificate of a
-			// node. Those who do not get this far are the first to go when
-			// there is no more room.
-			listen.Vouch(r.Context())
-			h.ServeHTTP(w, r)
-		}))
+		hs := newHTTPServer(srv.NetworkHandler())
 		hs.ConnContext = listen.Context
+		hs.ErrorLog = listen.Quiet(func(f string, a ...any) { log.Printf("key API: "+f, a...) })
+		if ring != nil {
+			hs.TLSNextProto = ring.Protocols()
+		}
 		servers = append(servers, hs)
 		go func() { errc <- hs.Serve(ln) }()
-		log.Printf("key API: %s (TLS 1.3, client certificates required, %d client(s) listed)", ln.Addr(), len(cfg.Clients))
+		log.Printf("key API: %s (TLS 1.3, %s, %d client(s) listed)", ln.Addr(), how, len(cfg.Clients))
 	} else {
 		log.Print("key API: not listening on the network (no \"listen\" in the configuration)")
 	}
@@ -204,8 +222,18 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	// file at once.
 	scrub := time.NewTicker(time.Minute)
 	defer scrub.Stop()
+	// What time does to certificates.
+	var look <-chan time.Time
+	if ring != nil {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		look = t.C
+	}
+	up := false // the key node could issue certificates when it looked last
 	for {
 		select {
+		case <-look:
+			up = ring.Tick(up)
 		case <-store.Doubt():
 			// Started again, the key node goes by what is on the disk. Until
 			// then nobody can tell, and nothing may build on a guess. It

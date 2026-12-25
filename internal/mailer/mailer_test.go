@@ -264,7 +264,7 @@ func TestTexts(t *testing.T) {
 		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest,
 		account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult, account.MailMFAReset,
 		account.MailOTPChanged, account.MailPassword, account.MailRecoveryNew, account.MailUndelivered, account.MailFirewall, account.MailEmergency, account.MailBackup,
-		account.MailShut, account.MailOpened, account.MailDecided, account.MailRekey}
+		account.MailShut, account.MailOpened, account.MailDecided, account.MailRekey, account.MailNode}
 	for _, kind := range kinds {
 		m := base
 		m.Kind = kind
@@ -273,6 +273,9 @@ func TestTexts(t *testing.T) {
 		}
 		if kind == account.MailRekey {
 			m.Result = account.RekeyBegun
+		}
+		if kind == account.MailNode {
+			m.Result, m.Account = account.NodeCode, "gate-kr-01"
 		}
 		if withCode[kind] {
 			m.Code, m.TTL = "CODE-7", 24*time.Hour
@@ -317,6 +320,28 @@ func TestTexts(t *testing.T) {
 	m.Kind, m.Code, m.TTL = account.MailApproved, "ABCDE-FGHJK", 24*time.Hour
 	if _, body, _ = compose(m, "보안팀", time.UTC); !strings.Contains(body, "승인: jung.ciso, kim.storage · 12-24 09:20") || !strings.Contains(body, "24시간 안에") {
 		t.Errorf("the approval mail:\n%s", body)
+	}
+}
+
+func TestTextsAboutNodes(t *testing.T) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	seen := map[string]string{}
+	for what, want := range map[string]string{
+		account.NodeCode: "gate-kr-01", account.NodeEnrolled: "gate-kr-01", account.NodeRevoked: "서버 반납", account.NodeCopied: "둘 다 막았습니다",
+		account.NodeUnknown: "발급 기록이 없는", account.NodeEnding: "12-24 21:20", account.NodeCA: "12-24 21:20", account.NodeCAEnding: "12-24 21:20",
+	} {
+		m := account.Mail{Kind: account.MailNode, Account: "gate-kr-01", Result: what, Reason: "서버 반납", By: []string{"jung.ciso@corp.example"}, At: at, Expires: at.Add(12 * time.Hour)}
+		subject, body, err := compose(m, "보안팀", time.UTC)
+		if err != nil || !strings.Contains(body, want) {
+			t.Errorf("%s: %v\n%s", what, err, body)
+		}
+		if other, ok := seen[subject]; ok {
+			t.Errorf("%s and %s have the same subject", what, other)
+		}
+		seen[subject] = what
+	}
+	if _, _, err := compose(account.Mail{Kind: account.MailNode, Result: "?"}, "보안팀", time.UTC); err == nil {
+		t.Error("a mail about something there are no words for")
 	}
 }
 

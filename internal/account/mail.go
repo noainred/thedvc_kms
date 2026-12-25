@@ -37,6 +37,7 @@ const (
 	MailEmergency     = "emergency"        // to the approvers, security administrators, auditors and the account: it was changed at the key node with key shares
 	MailFirewall      = "firewall"         // to the security administrators: a node's firewall rules were changed by hand; Account names the node, Result what was found
 	MailRekey         = "rekey"            // to the approvers, security administrators, auditors, and at the end the holders of the shares: the root key is being changed, or was; Result says which
+	MailNode          = "node"             // to the approvers, security administrators and auditors, or for upkeep to the operators and security administrators: something happened to a node or the node CA; Account names the node, Result says what
 	MailBackup        = "backup"           // to the operators and security administrators: the key node could not make a backup
 )
 

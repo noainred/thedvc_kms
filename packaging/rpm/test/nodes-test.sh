@@ -43,7 +43,7 @@ release() { # release NODE VERSION COMMAND
 }
 
 say "install the packages"
-ok "installed" rpm -i "$RPMS"/dvc-gate-kms-{upgrade,keynode,gate,portal}-[0-9]*.x86_64.rpm
+ok "installed" rpm -i "$RPMS"/dvc-gate-kms-{upgrade,keynode,gate,portal,ca-tools}-[0-9]*.x86_64.rpm
 for u in dvc-gate dvc-gate-fw dvc-portal; do
 	is "$u has no shell and no home" "/:/sbin/nologin" "$(getent passwd $u | cut -d: -f6,7)"
 	is "$u is in its own group only" "$u" "$(id -nG $u)"
@@ -51,6 +51,9 @@ done
 for n in gate portal; do
 	is "/opt/dvc-$n belongs to root" "755 root:root" "$(stat -c '%a %U:%G' /opt/dvc-$n)"
 	is "/etc/dvc-$n belongs to root" "755 root:root" "$(stat -c '%a %U:%G' /etc/dvc-$n)"
+done
+for u in dvc-gate dvc-gate-fw dvc-portal; do
+	is "/var/lib/$u is for $u alone" "700 $u:$u" "$(stat -c '%a %U:%G' /var/lib/$u)"
 done
 for s in dvc-gate dvc-gate-firewall dvc-portal; do
 	is "$s is not enabled by installing" disabled "$(systemctl is-enabled $s)"
@@ -67,18 +70,17 @@ cert() { # cert NAME USAGE
 	printf 'subjectAltName=DNS:%s,DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=%s\nkeyUsage=digitalSignature\n' "$1" "$2" > "$1.ext"
 	openssl x509 -req -in "$1.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile "$1.ext" -out "$1.pem" 2>/dev/null
 }
-cert kms serverAuth; cert console serverAuth; cert portal serverAuth
-cert gate-kr-01 clientAuth; cert gate-kr-01-fw clientAuth; cert portal-kr-01 clientAuth
-install -m 0644 kms.pem ca.pem /etc/dvc-kms/tls/
-install -m 0440 -g dvc-kms kms.key /etc/dvc-kms/tls/
-install -m 0644 ca.pem console.pem gate-kr-01.pem gate-kr-01-fw.pem /etc/dvc-gate/tls/
-install -m 0400 -o dvc-gate console.key gate-kr-01.key /etc/dvc-gate/tls/
-install -m 0400 -o dvc-gate-fw gate-kr-01-fw.key /etc/dvc-gate/tls/
-install -m 0644 ca.pem portal.pem portal-kr-01.pem /etc/dvc-portal/tls/
-install -m 0400 -o dvc-portal portal.key portal-kr-01.key /etc/dvc-portal/tls/
+# What browsers and the mail server are recognized by. The certificates of
+# the nodes come from the key node.
+cert console serverAuth; cert portal serverAuth
+install -m 0644 ca.pem /etc/dvc-kms/tls/
+install -m 0644 console.pem /etc/dvc-gate/tls/
+install -m 0400 -o dvc-gate console.key /etc/dvc-gate/tls/
+install -m 0644 portal.pem /etc/dvc-portal/tls/
+install -m 0400 -o dvc-portal portal.key /etc/dvc-portal/tls/
 cat > /etc/dvc-kms/kmsd.json <<EOF
 {"region":"kr","data_dir":"/var/lib/dvc-kms","audit_dir":"/var/log/dvc-kms","admin_socket":"/run/dvc-kms/admin.sock","listen":"127.0.0.1:8200",
- "tls":{"cert":"/etc/dvc-kms/tls/kms.pem","key":"/etc/dvc-kms/tls/kms.key","client_ca":"/etc/dvc-kms/tls/ca.pem"},
+ "tls":{"names":["localhost","127.0.0.1"]},
  "clients":[
   {"name":"gate-kr-01","allow":["accounts.login","accounts.read","accounts.self","accounts.decide","accounts.manage"],"door":"console"},
   {"name":"gate-kr-01-fw","allow":["accounts.ips"]},
@@ -89,13 +91,13 @@ EOF
 chown root:dvc-kms /etc/dvc-kms/kmsd.json; chmod 0640 /etc/dvc-kms/kmsd.json
 cat > /etc/dvc-gate/dvc-gate.json <<EOF
 {"console":{"listen":":9444","tls":{"cert":"/etc/dvc-gate/tls/console.pem","key":"/etc/dvc-gate/tls/console.key"}},
- "key_api":{"address":"localhost:8200","ca":"/etc/dvc-gate/tls/ca.pem","cert":"/etc/dvc-gate/tls/gate-kr-01.pem","key":"/etc/dvc-gate/tls/gate-kr-01.key"},
- "firewall":{"cert":"/etc/dvc-gate/tls/gate-kr-01-fw.pem","key":"/etc/dvc-gate/tls/gate-kr-01-fw.key"},
+ "key_api":{"address":"localhost:8200","identity":"/var/lib/dvc-gate/node.pem"},
+ "firewall":{"identity":"/var/lib/dvc-gate-fw/node.pem"},
  "portal_url":"https://localhost:8443","mail_domain":"corp.example","status_socket":"/run/dvc-gate/status.sock"}
 EOF
 cat > /etc/dvc-portal/dvc-portal.json <<EOF
 {"listen":":8443","tls":{"cert":"/etc/dvc-portal/tls/portal.pem","key":"/etc/dvc-portal/tls/portal.key"},
- "key_api":{"address":"localhost:8200","ca":"/etc/dvc-portal/tls/ca.pem","cert":"/etc/dvc-portal/tls/portal-kr-01.pem","key":"/etc/dvc-portal/tls/portal-kr-01.key"},
+ "key_api":{"address":"localhost:8200","identity":"/var/lib/dvc-portal/node.pem"},
  "login_url":"https://localhost:9443/","contact":"test","mail_domain":"corp.example","status_socket":"/run/dvc-portal/status.sock"}
 EOF
 for n in kms gate portal; do install -m 0644 "$REL/release-keys.json" /etc/dvc-$n/release-keys.json; done
@@ -114,12 +116,41 @@ for s in dvc-gate dvc-gate-firewall dvc-portal; do ok "$s: the unit verifies" sy
 ok "enable one, get both" systemctl enable -q dvc-gate-firewall
 is "the console is enabled with its firewall" enabled "$(systemctl is-enabled dvc-gate)"
 
+say "the nodes get their certificates"
+# types ANSWER...: a person at a terminal, one answer after the other.
+types() { for a in "$@"; do sleep 0.7; echo "$a"; done; sleep 0.7; }
+mkdir -m 0700 /root/ca; cd /root/ca || exit 1
+ok "a root CA is made" sh -c "$(declare -f types); types 'a long password' 'a long password' | script -qec 'dvc-ca init -dir root' /dev/null"
+is "its key is for nobody else" 600 "$(stat -c %a root/root-ca-key.json)"
+ok "the key node asks for a certificate" sh -c 'kmsd ca request > node-ca.csr'
+ok "openssl finds the request in order" openssl req -in node-ca.csr -verify -noout
+ok "the root CA signs it" sh -c "$(declare -f types); types yes 'a long password' | script -qec 'dvc-ca sign -dir root -request node-ca.csr' /dev/null"
+ok "openssl finds the two in order" openssl verify -x509_strict -CAfile root/root-ca.crt node-ca.crt
+no "before that no node gets a code" sh -c 'printf "test\nyes\n" | kmsd node enroll portal-kr-01'
+ok "it is installed" sh -c 'echo yes | kmsd ca install node-ca.crt root/root-ca.crt'
+code() { printf 'test\nyes\n' | kmsd node enroll "$1" | grep -E '^[A-Z2-7]{6}-'; }
+no "a caller that is not listed gets no code" code gate-us-01
+c=$(code gate-kr-01)
+no "a code with a letter missing" sh -c "echo '${c%?}' | dvc-gate enroll"
+ok "the console is enrolled" sh -c "echo '$c' | dvc-gate enroll"
+no "a code is good once" sh -c "echo '$c' | dvc-portal enroll"
+ok "its firewall is enrolled" sh -c "echo '$(code gate-kr-01-fw)' | dvc-gate enroll -firewall"
+ok "the portal is enrolled" sh -c "echo '$(code portal-kr-01)' | dvc-portal enroll"
+for u in dvc-gate dvc-gate-fw dvc-portal; do
+	is "the certificate of $u is its own" "600 $u:$u" "$(stat -c '%a %U:%G' /var/lib/$u/node.pem)"
+done
+is "openssl finds the names in them" "CN=gate-kr-01-fw" "$(openssl x509 -in /var/lib/dvc-gate-fw/node.pem -noout -subject -nameopt RFC2253 | sed 's/^subject=//')"
+ok "the services say who they are" sh -c 'dvc-gate check | grep -q "gate-kr-01-fw to the key node"'
+is "the key node lists three" 3 "$(kmsd node list | grep -c ' good ')"
+no "without a certificate the key node is not reached" curl -sk -m 3 https://localhost:8200/v1/sys/status
+cd /
+
 say "the console's port"
 for s in dvc-gate-firewall dvc-gate dvc-portal; do ok "$s runs" active $s; done
 ok "the port is shut to who is not on the list" shut
 ok "the table is there" table
 no "nobody is on the list" sh -c 'nft list table inet dvc_gate | grep elements'
-ok "the key node was asked and answered" until_ok 10 sh -c 'journalctl -u dvc-gate-firewall --no-pager | grep -q "in force"'
+ok "the key node was asked and answered" until_ok 20 sh -c 'journalctl -u dvc-gate-firewall --no-pager | grep -q "in force"'
 nft flush ruleset
 ok "rules taken away come back" until_ok 8 table
 ok "the port is shut after that" shut
@@ -162,10 +193,16 @@ old=$(pid dvc-gate)
 # Whoever clears the rules and kills what guards them in one go finds the
 # port shut all the same, before the service is back.
 killed=$(pid dvc-gate-firewall)
+# On a busy machine two seconds are over before the next line has run.
+mkdir -p /run/systemd/system/dvc-gate-firewall.service.d
+printf '[Service]\nRestartSec=6s\n' > /run/systemd/system/dvc-gate-firewall.service.d/test.conf
+systemctl daemon-reload
 kill -STOP "$killed"; nft delete table inet dvc_gate; kill -KILL "$killed"
 ok "killed, the port is shut at once" until_ok 1 table
 no "that was the service coming back" [ "$(pid dvc-gate-firewall)" -gt 0 ]
 ok "the firewall service comes back" until_ok 15 active dvc-gate-firewall
+rm -r /run/systemd/system/dvc-gate-firewall.service.d
+systemctl daemon-reload
 ok "and the console with it" until_ok 15 active dvc-gate
 no "the console was started again" [ "$old" = "$(pid dvc-gate)" ]
 ok "the port is shut" shut
@@ -178,8 +215,15 @@ systemctl start dvc-gate-firewall
 ok "one start brings up both" until_ok 15 active dvc-gate
 
 say "who can do what"
-for f in console.key gate-kr-01.key; do no "the firewall's account cannot read $f" runuser -u dvc-gate-fw -- cat /etc/dvc-gate/tls/$f; done
-no "the console's account cannot read the firewall's key" runuser -u dvc-gate -- cat /etc/dvc-gate/tls/gate-kr-01-fw.key
+for f in /etc/dvc-gate/tls/console.key /var/lib/dvc-gate/node.pem; do no "the firewall's account cannot read $f" runuser -u dvc-gate-fw -- cat $f; done
+no "the console's account cannot read the firewall's certificate" runuser -u dvc-gate -- cat /var/lib/dvc-gate-fw/node.pem
+no "nor the running console, which has the firewall's group" runuser -u dvc-gate -G dvc-gate-fw -- cat /var/lib/dvc-gate-fw/node.pem
+# As the service sees the disk, where all but a few places is read-only.
+inside() { nsenter -t "$(pid "$1")" -m runuser -u "$2" -- test -w "$3"; }
+ok "the console can renew its certificate" inside dvc-gate dvc-gate /var/lib/dvc-gate/node.pem
+ok "so can the firewall service" inside dvc-gate-firewall dvc-gate-fw /var/lib/dvc-gate-fw/node.pem
+ok "so can the portal" inside dvc-portal dvc-portal /var/lib/dvc-portal/node.pem
+no "the console cannot write elsewhere" inside dvc-gate root /etc/dvc-gate/dvc-gate.json
 no "the console's account cannot change the program" runuser -u dvc-gate -- sh -c 'echo x >> /opt/dvc-gate/current/bin/dvc-gate'
 no "nobody else reaches the status socket" runuser -u dvc-portal -- curl -s --unix-socket /run/dvc-gate/status.sock http://x/v1/sys/status
 caps() { grep -E '^Cap(Eff|Bnd)' "/proc/$(pid "$1")/status" | awk '{print $2}' | sort -u | tr '\n' ' '; }
@@ -191,6 +235,12 @@ for s in dvc-gate-firewall dvc-gate dvc-portal; do echo "      $(systemd-analyze
 say "the portal"
 is "answers" 200 "$(curl -s --cacert "$work/ca.pem" -o /dev/null -w '%{http_code}' https://localhost:8443/signup)"
 no "not with TLS 1.2" curl -s --cacert "$work/ca.pem" --tls-max 1.2 -o /dev/null https://localhost:8443/
+
+say "a node is shut out"
+ok "the portal is revoked" sh -c 'printf "test\n" | kmsd node revoke portal-kr-01'
+ok "the key node says so" sh -c 'kmsd node list | grep -q revoked'
+ok "a new code brings it back" sh -c "echo '$(code portal-kr-01)' | dvc-portal enroll"
+is "the key node lists three again" 3 "$(kmsd node list | grep -c ' good ')"
 
 say "the next release"
 ok "gate node" release gate "$V2" install

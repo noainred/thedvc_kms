@@ -6,9 +6,7 @@
   },
   "key_api": {
     "address": "kms-kr-01.corp.example:8200",
-    "ca": "/etc/dvc-portal/tls/node-ca.pem",
-    "cert": "/etc/dvc-portal/tls/portal-node.pem",
-    "key": "/etc/dvc-portal/tls/portal-node.key"
+    "identity": "/var/lib/dvc-portal/node.pem"
   },
   "login_url": "https://gate.corp.example:9443/",
   "contact": "보안팀(내선 1234)",

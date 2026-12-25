@@ -36,14 +36,40 @@ type TLS struct {
 // KeyAPI is the key node and a certificate for it.
 type KeyAPI struct {
 	Address string `json:"address"`
-	CA      string `json:"ca"`
-	Cert    string `json:"cert"`
-	Key     string `json:"key"`
+	// Identity is the file this node keeps the certificate in that the key
+	// node issued to it. "enroll" makes it and the service renews it.
+	Identity string `json:"identity,omitempty"`
+	// CA, Cert and Key are in its place where the company's own CA
+	// certifies the nodes.
+	CA   string `json:"ca,omitempty"`
+	Cert string `json:"cert,omitempty"`
+	Key  string `json:"key,omitempty"`
+}
+
+// Check refuses settings that name no certificate, or two. name is what
+// they are called in the file.
+func (k KeyAPI) Check(name string) error {
+	if k.Identity == "" {
+		return Required(map[string]string{name + ".identity (or ca, cert and key)": k.Cert + k.Key + k.CA, name + ".ca": k.CA, name + ".cert": k.Cert, name + ".key": k.Key})
+	}
+	if k.CA+k.Cert+k.Key != "" {
+		return fmt.Errorf("configuration: %s has either identity, for a certificate the key node issues, or ca, cert and key, for the company's own; not both", name)
+	}
+	return Local(name+".identity", k.Identity)
+}
+
+// Private refuses a private key that others on the server can read. The
+// file of an identity is looked at when it is opened.
+func (k KeyAPI) Private(name string) error {
+	if k.Identity != "" {
+		return nil
+	}
+	return Private(map[string]string{name + ".key": k.Key})
 }
 
 // Client makes the client that asks the key node.
 func (k KeyAPI) Client() (*keyclient.Client, error) {
-	return keyclient.New(keyclient.Config{Address: k.Address, CAFile: k.CA, CertFile: k.Cert, KeyFile: k.Key})
+	return keyclient.New(keyclient.Config{Address: k.Address, Identity: k.Identity, CAFile: k.CA, CertFile: k.Cert, KeyFile: k.Key})
 }
 
 // Read reads a configuration file: one JSON value with no setting that

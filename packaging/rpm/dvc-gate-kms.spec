@@ -100,6 +100,15 @@ dvc-release makes a release signing key, signs a release, and writes the
 trusted keys file that servers check releases against. It belongs on the
 machine of whoever makes releases, not on the servers.
 
+%package ca-tools
+Summary:        the DVC Gate KMS offline root CA tool
+
+%description ca-tools
+dvc-ca makes a root CA and signs the certificate of the CA in the key node
+with it. It belongs on a machine without a network that is kept locked
+away, not on the servers. A company that has a CA of its own does not need
+it.
+
 %prep
 %setup -q
 cmp %{SOURCE2} packaging/systemd/dvc-kms.sysusers
@@ -111,6 +120,7 @@ cmp %{SOURCE4} packaging/systemd/dvc-portal.sysusers
 export CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath -buildvcs=false" GOTOOLCHAIN=local GOPROXY=off
 go build -buildmode=pie -o _build/dvc-upgrade ./cmd/dvc-upgrade
 go build -buildmode=pie -o _build/dvc-release ./cmd/dvc-release
+go build -buildmode=pie -o _build/dvc-ca ./cmd/dvc-ca
 
 %check
 export CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath -buildvcs=false" GOTOOLCHAIN=local GOPROXY=off
@@ -120,6 +130,7 @@ go test ./...
 %install
 install -D -m 0755 _build/dvc-upgrade %{buildroot}%{_sbindir}/dvc-upgrade
 install -D -m 0755 _build/dvc-release %{buildroot}%{_bindir}/dvc-release
+install -D -m 0755 _build/dvc-ca %{buildroot}%{_bindir}/dvc-ca
 for unit in dvc-kmsd dvc-gate dvc-gate-firewall dvc-portal; do
 	install -D -m 0644 packaging/systemd/$unit.service %{buildroot}%{_unitdir}/$unit.service
 done
@@ -137,7 +148,9 @@ for node in gate portal; do
 	install -D -m 0644 configs/upgrade-$node.example.json %{buildroot}%{_sysconfdir}/dvc-$node/upgrade.json
 	install -d -m 0755 %{buildroot}%{_sysconfdir}/dvc-$node/tls
 	install -d -m 0755 %{buildroot}/opt/dvc-$node
+	install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-$node
 done
+install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-gate-fw
 # The programs' own commands (init, unseal, check) are the installed
 # release's, so they always match the version that is running.
 ln -s /opt/dvc-kms/current/bin/kmsd %{buildroot}%{_sbindir}/kmsd
@@ -216,12 +229,16 @@ fi
 %{_unitdir}/dvc-gate.service
 %{_unitdir}/dvc-gate-firewall.service
 %{_sysusersdir}/dvc-gate.conf
-# Written by root only. The two services read the same file and each its own
-# private key, which belongs to its account: neither can read the other's.
+# Written by root only. The two services read the same file. The private key
+# of the console belongs to its account: the firewall cannot read it.
 %dir %attr(0755,root,root) %{_sysconfdir}/dvc-gate
 %dir %attr(0755,root,root) %{_sysconfdir}/dvc-gate/tls
 %config(noreplace) %attr(0644,root,root) %{_sysconfdir}/dvc-gate/upgrade.json
 %dir %attr(0755,root,root) /opt/dvc-gate
+# Each service keeps the certificate the key node gives it, and its key,
+# in a directory the other cannot enter.
+%dir %attr(0700,dvc-gate,dvc-gate) %{_sharedstatedir}/dvc-gate
+%dir %attr(0700,dvc-gate-fw,dvc-gate-fw) %{_sharedstatedir}/dvc-gate-fw
 
 %files portal
 %doc configs/dvc-portal.example.json
@@ -232,9 +249,13 @@ fi
 %dir %attr(0755,root,root) %{_sysconfdir}/dvc-portal/tls
 %config(noreplace) %attr(0644,root,root) %{_sysconfdir}/dvc-portal/upgrade.json
 %dir %attr(0755,root,root) /opt/dvc-portal
+%dir %attr(0700,dvc-portal,dvc-portal) %{_sharedstatedir}/dvc-portal
 
 %files release-tools
 %doc configs/dvc-release.example.json
 %{_bindir}/dvc-release
+
+%files ca-tools
+%{_bindir}/dvc-ca
 
 %changelog

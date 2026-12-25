@@ -14,6 +14,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/nodes"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -40,6 +41,8 @@ type Restored struct {
 	Manifest
 	Accounts int
 	Keys     int
+	// Nodes had a certificate then. They are enrolled again.
+	Nodes int
 	// Later is what the key node's own audit log says happened after the
 	// backup was made, if that log is still here. None of it is in what was
 	// restored.
@@ -261,6 +264,13 @@ func (r Restore) tryOut(newStore, newLog string, shares [][]byte, out *Restored)
 	out.Keys = len(ks)
 	// Nobody goes on with a login of before.
 	if out.Accounts, err = account.AfterRestore(s); err != nil {
+		return err
+	}
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	if out.Nodes, err = nodes.AfterRestore(s, now()); err != nil {
 		return err
 	}
 	return core.Report(actor, "sys.restore", r.Name, map[string]string{

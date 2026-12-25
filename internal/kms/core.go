@@ -59,13 +59,16 @@ const (
 	AuditKey       = "audit-sign"  // signs the audit log
 	OTPSeedKey     = "otp-seed"    // encrypts what proves who a user is: OTP seeds, password hashes
 	MailCredKey    = "mail-cred"   // encrypts the key node's own login at the mail server
+	NodeCAKey      = "node-ca"     // signs the certificates of the nodes
 	vaultKeyPrefix = "vault-cred-" // + region: encrypts device account secrets
 )
 
 // Internal reports whether only the key node itself uses the key. No
-// caller of the key API encrypts or decrypts with such a key, whatever
-// its client entry says.
-func Internal(name string) bool { return name == OTPSeedKey || name == MailCredKey }
+// caller of the key API encrypts, decrypts or signs with such a key,
+// whatever its client entry says.
+func Internal(name string) bool {
+	return name == OTPSeedKey || name == MailCredKey || name == NodeCAKey
+}
 
 // systemKeys are the keys the key node needs, in the order they are made.
 func (c *Core) systemKeys() []struct{ name, typ string } {
@@ -74,6 +77,7 @@ func (c *Core) systemKeys() []struct{ name, typ string } {
 		{VaultKey(c.region), TypeAES},
 		{OTPSeedKey, TypeAES},
 		{MailCredKey, TypeAES},
+		{NodeCAKey, TypeP256},
 	}
 }
 
