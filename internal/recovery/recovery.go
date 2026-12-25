@@ -21,9 +21,11 @@
 package recovery
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,7 +49,9 @@ import (
 
 // Assumed values.
 const (
-	confirmIn = 5 * time.Second // a new key waits this long for the recovery server
+	confirmIn = 3 * time.Second // a new key waits this long for the recovery server
+	slowAfter = time.Second     // without an answer, and no new key waits for it any more
+	lastFor   = 3 * time.Second // to send what happened last, when the key node stops or is sealed
 	batch     = 4 << 20         // how much goes in one request
 	noteEvery = 10 * time.Second
 	copyEvery = 24 * time.Hour
@@ -64,6 +68,10 @@ type pace struct {
 	most      time.Duration
 	copyRetry time.Duration
 }
+
+// renewAfter is how many frames one stream has at most. The nonce of each
+// is random, and far below 2^32 of them no two are the same.
+var renewAfter uint64 = 1 << 30
 
 var usual = pace{time.Minute, 2 * time.Second, 30 * time.Second, 5 * time.Minute}
 
@@ -83,7 +91,8 @@ const (
 	NoticeOff    = "off"    // it was taken out of use
 	NoticeLost   = "lost"   // nothing gets there; Reason is one of the kinds of trouble
 	NoticeBack   = "back"   // it does again
-	NoticeBehind = "behind" // it has more than this key node: that was put back to an earlier state
+	NoticeBehind = "behind" // it has something this key node has not: that was put back to an earlier state
+	NoticeLess   = "less"   // it has less than it said it had
 )
 
 // Notice is something people are to hear of.
@@ -128,6 +137,8 @@ type Whole struct {
 	Made time.Time
 	Set  string // the key shares that open it
 	Seq  uint64 // the last entry of the audit log in it
+	// Stream is the one that went on in the store when it was made.
+	Stream string
 }
 
 // Link is the way to the recovery server.
@@ -141,6 +152,9 @@ type Link struct {
 
 	line chan struct{} // held by whoever uses what follows
 	now  *going
+
+	own   tls.Certificate // of this key node, there; empty while it is sealed. For Run only
+	ownOf string          // what it was made of
 
 	mu     sync.Mutex // of what is shown
 	shown  Status
@@ -172,8 +186,6 @@ type link struct {
 	// Takeover says that whatever stream goes on there may be replaced:
 	// this key node has just been paired with it, or restored.
 	Takeover bool `json:"takeover,omitempty"`
-
-	key []byte
 }
 
 // begun is what is stored of the stream.
@@ -182,11 +194,20 @@ type begun struct {
 	After string `json:"after"`           // the one before it
 	There bool   `json:"there,omitempty"` // it is known to have begun
 	Void  string `json:"void,omitempty"`  // why it does not go on
+	Log   string `json:"log"`             // the hash of the last entry before it in the audit log
 }
 
+// position is how far the recovery server is known to be. Log is the hash
+// of the entry Audit stands for, in the audit log here: whoever takes
+// entries out of that, or puts others in, comes to another one.
 type position struct {
 	Change stream.Head `json:"change"`
 	Audit  stream.Head `json:"audit"`
+	Log    string      `json:"log"`
+}
+
+func (b *begun) start() *position {
+	return &position{stream.Head{Number: b.Change}, stream.Head{Number: b.Audit}, b.Log}
 }
 
 // copied is what is stored of the last whole copy.
@@ -332,18 +353,21 @@ func (l *Link) pair(ctx context.Context, a kms.Actor, address, code, reason, by 
 		return "", err
 	}
 	next := link{Address: address, Pin: stream.PinText(c.Key), Set: l.cfg.Now().UTC(), Takeover: true}
-	if next.Cert, next.key, err = stream.NewCert("dvc-kms-" + l.cfg.Core.Region()); err != nil {
-		return "", err
-	}
-	defer clear(next.key)
-	// First, because a sealed key node cannot do it.
-	if next.Key, err = l.cfg.Core.Encrypt(self, kms.RecoveryKey, next.key, next.bound()); err != nil {
-		return "", err
-	}
-	w, err := newWire(address, next, pinned(c.Key))
+	cert, key, err := stream.NewCert("dvc-kms-" + l.cfg.Core.Region())
 	if err != nil {
 		return "", err
 	}
+	defer clear(key)
+	next.Cert = cert
+	// First, because a sealed key node cannot do it.
+	if next.Key, err = l.cfg.Core.Encrypt(self, kms.RecoveryKey, key, next.bound()); err != nil {
+		return "", err
+	}
+	own, err := stream.Pair(cert, key)
+	if err != nil {
+		return "", err
+	}
+	w := newWire(address, own, pinned(c.Key))
 	defer w.close()
 	if next.Name, err = w.pair(ctx, c.Secret[:], l.cfg.Core.Region()); err != nil {
 		return "", err
@@ -469,12 +493,26 @@ func (l *Link) Ready() error {
 func (l *Link) Take(tx *storage.Tx, e storage.Entry) error {
 	ctx, stop := context.WithTimeout(context.Background(), confirmIn)
 	defer stop()
-	select {
-	case l.line <- struct{}{}:
-		defer func() { <-l.line }()
-	case <-ctx.Done():
-		return fmt.Errorf("%w (it is too slow)", ErrUnconfirmed)
+	// Everybody who needs a key waits as long as this does. So it does not
+	// wait for a recovery server that is known not to answer.
+	look := time.NewTicker(20 * time.Millisecond)
+	defer look.Stop()
+	for held := false; !held; {
+		select {
+		case l.line <- struct{}{}:
+			held = true
+		case <-look.C:
+			if err := l.Ready(); err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			l.mu.Lock()
+			l.ready = cmp.Or(l.ready, errSlow)
+			l.mu.Unlock()
+			return l.Ready()
+		}
 	}
+	defer func() { <-l.line }()
 	g := l.now
 	if g == nil || g.unsettled || g.broken != "" {
 		return fmt.Errorf("%w (there is no connection)", ErrUnconfirmed)
@@ -546,16 +584,21 @@ func (l *Link) send(ctx context.Context, g *going, changes []storage.Entry) erro
 }
 
 func (l *Link) frames(ctx context.Context, g *going, kind byte, h *stream.Head, plain [][]byte) error {
-	at := *h
+	at, other := *h, g.audit
+	if kind == stream.Audit {
+		other = g.change
+	}
 	var b []byte
 	for _, p := range plain {
-		f, err := g.key.Seal(kind, at, p)
+		f, err := g.key.Seal(kind, at, other, p)
 		if err != nil {
 			return err
 		}
 		b, at = f.Append(b), f.Head
 	}
-	st, err := g.w.frames(ctx, 30*time.Second+time.Duration(len(b)>>20)*time.Second, g.id, b)
+	over := l.slow()
+	st, err := g.w.frames(ctx, 10*time.Second+time.Duration(len(b)>>20)*time.Second, g.id, b)
+	over()
 	if err != nil {
 		return err
 	}
@@ -573,14 +616,55 @@ func (l *Link) frames(ctx context.Context, g *going, kind byte, h *stream.Head, 
 	return nil
 }
 
-// Run keeps the recovery server up to date until ctx is done.
+var errSlow = errors.New("it is slow to answer")
+
+// slow is called before something is sent, and what it returns when that
+// is done. In between, after a while, no change can be confirmed.
+func (l *Link) slow() (over func()) {
+	done := false
+	t := time.AfterFunc(slowAfter, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !done && l.ready == nil {
+			l.ready = errSlow
+		}
+	})
+	return func() {
+		t.Stop()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if done = true; l.ready == errSlow {
+			l.ready = nil
+		}
+	}
+}
+
+// finish sends what is left and lets go of the stream. What is in memory
+// for it is enough for that, on a key node that was just sealed too.
+func (l *Link) finish(ctx context.Context) {
+	l.line <- struct{}{}
+	g := l.now
+	<-l.line
+	if g != nil {
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), lastFor)
+		defer stop()
+		if err := l.ship(ctx, g); err != nil {
+			l.cfg.Logf("recovery: what happened last is not there yet: %v", err)
+		}
+	}
+	l.quit()
+	l.own, l.ownOf = tls.Certificate{}, ""
+}
+
+// Run keeps the recovery server up to date until ctx is done. The last
+// that it sends is what happened until then.
 func (l *Link) Run(ctx context.Context) {
 	os.Remove(filepath.Join(l.cfg.Work, fileWork)) // of before a crash
 	done := make(chan struct{})
 	go func() { defer close(done); l.copies(ctx) }()
 	defer func() {
 		<-done
-		l.quit()
+		l.finish(ctx)
 	}()
 	wait := l.pace.first
 	for turns := 0; ; {
@@ -656,7 +740,7 @@ func (l *Link) step(ctx context.Context) (more bool, err error) {
 	l.mu.Unlock()
 	set := l.cfg.Core.KeySet()
 	if k == nil || set == "" {
-		l.quit()
+		l.finish(ctx)
 		if k == nil {
 			l.cannot(ErrOff)
 		} else {
@@ -670,6 +754,9 @@ func (l *Link) step(ctx context.Context) (more bool, err error) {
 	broken := ""
 	if g != nil {
 		broken = g.broken
+		if b != nil && broken == "" && g.change.Number-b.Change+g.audit.Number-b.Audit >= renewAfter {
+			broken = "it is long enough"
+		}
 	}
 	<-l.line
 	if g != nil && (b == nil || b.ID != g.id) {
@@ -692,7 +779,24 @@ func (l *Link) step(ctx context.Context) (more bool, err error) {
 		}
 		return true, nil
 	}
+	// What is on its way when the key node stops is not broken off: then it
+	// would not be known whether it arrived, and nothing could follow it.
+	ctx, stop := grace(ctx)
+	defer stop()
 	return false, l.ship(ctx, g)
+}
+
+// grace returns a context that ends a while after ctx does.
+func grace(ctx context.Context) (context.Context, func()) {
+	later, end := context.WithCancel(context.WithoutCancel(ctx))
+	quit := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(lastFor):
+			end()
+		case <-later.Done():
+		}
+	})
+	return later, func() { quit(); end() }
 }
 
 // void writes down that a stream does not go on.
@@ -732,7 +836,7 @@ func (l *Link) ship(ctx context.Context, g *going) error {
 			return nil
 		}
 		err := l.send(ctx, g, list)
-		at, note := position{g.change, g.audit}, false
+		at, note := position{g.change, g.audit, g.tail.Hash()}, false
 		now := l.cfg.Now()
 		if err == nil && (g.noted.IsZero() || g.change.Number != g.saved || now.Sub(g.noted) >= noteEvery || now.Before(g.noted)) {
 			note, g.noted, g.saved = true, now, g.change.Number
@@ -803,26 +907,21 @@ func (l *Link) able(g *going) {
 // join finds out how far the recovery server is and goes on from there, or
 // begins another stream.
 func (l *Link) join(ctx context.Context, k link, b *begun, at *position, set string) error {
-	key, err := l.cfg.Core.Decrypt(self, kms.RecoveryKey, k.Key, k.bound())
+	own, err := l.identity(k, set)
 	if err != nil {
 		return err
 	}
-	defer clear(key)
-	k.key = key
 	pin, err := hex.DecodeString(k.Pin)
 	if err != nil || len(pin) != 32 {
 		return errors.New("recovery: the stored key of the recovery server is unreadable")
 	}
-	w, err := newWire(k.Address, k, pinned([32]byte(pin)))
-	if err != nil {
-		return err
-	}
+	w := newWire(k.Address, own, pinned([32]byte(pin)))
 	st, err := w.state(ctx)
 	if err != nil {
 		w.close()
 		return err
 	}
-	why, behind := "", false
+	why, sign := "", ""
 	switch {
 	case b == nil:
 		why = "the first to this recovery server"
@@ -832,14 +931,17 @@ func (l *Link) join(ctx context.Context, k link, b *begun, at *position, set str
 		// It was about to begin.
 	case st.Stream != b.ID && (st.Stream == "" || k.Takeover):
 		why = "the recovery server does not have the one before any more"
+		if b.There && !k.Takeover {
+			sign = NoticeLess
+		}
 	case st.Stream != b.ID:
 		w.close()
 		return errForeign
 	default:
 		if at == nil {
-			at = &position{stream.Head{Number: b.Change}, stream.Head{Number: b.Audit}}
+			at = b.start()
 		}
-		if why, behind, err = l.fits(b, at, st); err != nil {
+		if why, sign, err = l.fits(b, at, st); err != nil {
 			w.close()
 			return err
 		}
@@ -850,8 +952,8 @@ func (l *Link) join(ctx context.Context, k link, b *begun, at *position, set str
 			w.close()
 			return errForeign
 		}
-		if behind {
-			l.behind(k, st)
+		if sign != "" {
+			l.odd(k, st, sign, why)
 		}
 		if b, err = l.begin(st.Stream, why); err != nil {
 			w.close()
@@ -860,7 +962,7 @@ func (l *Link) join(ctx context.Context, k link, b *begun, at *position, set str
 		at = nil
 	}
 	if at == nil {
-		at = &position{stream.Head{Number: b.Change}, stream.Head{Number: b.Audit}}
+		at = b.start()
 	}
 	if st.Stream != b.ID {
 		if st, err = w.begin(ctx, stream.Begin{Opening: b.Opening, After: st.Stream}); err != nil {
@@ -882,6 +984,28 @@ func (l *Link) join(ctx context.Context, k link, b *begun, at *position, set str
 		}
 	}
 	return l.open(w, b, at)
+}
+
+// identity is what this key node shows to the recovery server. The key in it
+// is decrypted once and then stays in memory until the key node is sealed,
+// as it does in the connection: each time it is decrypted is on record, and
+// a server that is away for a day would fill the log.
+func (l *Link) identity(k link, set string) (tls.Certificate, error) {
+	of := set + " " + k.Key
+	if l.ownOf == of {
+		return l.own, nil
+	}
+	key, err := l.cfg.Core.Decrypt(self, kms.RecoveryKey, k.Key, k.bound())
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	defer clear(key)
+	own, err := stream.Pair(k.Cert, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	l.own, l.ownOf = own, of
+	return own, nil
 }
 
 // open takes up a stream at a position.
@@ -920,72 +1044,54 @@ func (l *Link) open(w *wire, b *begun, at *position) error {
 }
 
 // fits compares how far the recovery server is with what this key node
-// has, and moves at there. why says why the stream cannot go on; behind,
-// that it is this key node that lacks something.
-func (l *Link) fits(b *begun, at *position, st stream.State) (why string, behind bool, err error) {
+// has, and moves at there. why says why the stream cannot go on, and sign
+// what that is a sign of: one of NoticeBehind and NoticeLess, or nothing.
+//
+// The audit log comes first, and always. It is what somebody who did
+// something here would want to be shorter.
+func (l *Link) fits(b *begun, at *position, st stream.State) (why, sign string, err error) {
+	last := l.last()
+	if last < at.Audit.Number {
+		return "the audit log here is shorter than what was sent of it", NoticeBehind, nil
+	}
+	tail, err := l.cfg.Audit.Tail(at.Audit.Number)
+	if err != nil {
+		return "", "", err
+	}
+	defer tail.Close()
+	if tail.Hash() != at.Log {
+		return "the audit log here is not the one that was sent", NoticeBehind, nil
+	}
 	if st.Change == at.Change && st.Audit == at.Audit {
-		return "", false, nil
+		return "", "", nil
 	}
 	if st.Change.Number < at.Change.Number || st.Audit.Number < at.Audit.Number {
-		return "the recovery server has less than it had", false, nil
+		return "the recovery server has less than it had", NoticeLess, nil
 	}
 	bk, err := l.cfg.Core.BackupKey()
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	defer bk.Wipe()
 	raw, err := bk.UnwrapStream(b.Key)
 	if err != nil {
-		return "its key does not open", false, nil
+		return "its key does not open", "", nil
 	}
 	defer clear(raw)
 	key, err := stream.NewKey(raw, b.ID)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	defer key.Wipe()
 
-	var list []storage.Entry
-	var head uint64
-	err = l.cfg.Store.View(func(tx *storage.Tx) (err error) {
-		head, _ = tx.Journal()
-		list, err = tx.Waiting(at.Change.Number, 1<<40)
-		return err
-	})
-	if errors.Is(err, storage.ErrOverrun) {
-		return "too much waited, or the root key was changed", false, nil
-	} else if err != nil {
-		return "", false, err
+	if st.Audit.Number > last {
+		return "it has more of the audit log than this key node", NoticeBehind, nil
 	}
-	last := l.last()
-	// One change can be there that was then not made here: it was to be
-	// confirmed, and the key node stopped. More than that, or entries of the
-	// audit log this one has not, and it is this key node that was put back.
-	if st.Change.Number > head+1 || st.Audit.Number > last {
-		return "it has more than this key node", true, nil
-	}
-	h := at.Change
-	for _, e := range list {
-		if h.Number == st.Change.Number {
-			break
-		}
-		h = key.Follow(stream.Change, h, e.Raw)
-	}
-	if h != st.Change {
-		// The same one change, and another one was made here since.
-		return "it has another change than this key node", st.Change.Number <= head && st.Change.Number > at.Change.Number+1, nil
-	}
-	at.Change = h
-	tail, err := l.cfg.Audit.Tail(at.Audit.Number)
-	if err != nil {
-		return "", false, err
-	}
-	defer tail.Close()
-	h = at.Audit
+	h := at.Audit
 	for h.Number < st.Audit.Number {
 		_, lines, err := tail.Next(batch)
 		if err != nil || len(lines) == 0 {
-			return "", false, errors.Join(err, io.ErrUnexpectedEOF)
+			return "", "", errors.Join(err, io.ErrUnexpectedEOF)
 		}
 		for _, line := range lines {
 			if h.Number < st.Audit.Number {
@@ -994,10 +1100,41 @@ func (l *Link) fits(b *begun, at *position, st stream.State) (why string, behind
 		}
 	}
 	if h != st.Audit {
-		return "the audit log here is another one than there", true, nil
+		return "it has other entries of the audit log than this key node", NoticeBehind, nil
 	}
 	at.Audit = h
-	return "", false, nil
+
+	var list []storage.Entry
+	var head uint64
+	err = l.cfg.Store.View(func(tx *storage.Tx) (err error) {
+		head, _ = tx.Journal()
+		list, err = tx.Waiting(at.Change.Number, 1<<40)
+		return err
+	})
+	if err != nil && !errors.Is(err, storage.ErrOverrun) {
+		return "", "", err
+	}
+	// One change can be there although nothing is wrong: it was to be
+	// confirmed, and the key node stopped before it made it. That looks the
+	// same as a store that was put back by one change, so people are told.
+	if st.Change.Number > head {
+		return "it has a change that this key node has not", NoticeBehind, nil
+	}
+	if err != nil {
+		return "too much waited, or something else wrote to the store", "", nil
+	}
+	h = at.Change
+	for _, e := range list {
+		if h.Number == st.Change.Number {
+			break
+		}
+		h = key.Follow(stream.Change, h, e.Raw)
+	}
+	if h != st.Change {
+		return "it has another change than this key node", NoticeBehind, nil
+	}
+	at.Change = h
+	return "", "", nil
 }
 
 func (l *Link) last() uint64 {
@@ -1005,17 +1142,18 @@ func (l *Link) last() uint64 {
 	return seq
 }
 
-// behind says that this key node has less than the recovery server was
-// sent: its disk was put back to an earlier state, or a part of its audit
-// log is gone.
-func (l *Link) behind(k link, st stream.State) {
+// odd puts on record, and tells people, that the two do not agree: this
+// key node lacks something the recovery server was sent, because its disk
+// was put back to an earlier state or a part of its audit log is gone; or
+// the recovery server lacks something it said it had.
+func (l *Link) odd(k link, st stream.State, sign, why string) {
 	now := l.cfg.Now().UTC()
-	l.cfg.Logf("warning: the recovery server has more than this key node: audit log up to %d, not %d. Was this key node put back to an earlier state?", st.Audit.Number, l.last())
-	if _, err := l.cfg.Audit.Append(audit.Event{Actor: self.Name, Source: self.Source, Action: "recovery.behind", Target: k.Address, Outcome: audit.OutcomeError,
-		Detail: map[string]string{"stream": st.Stream, "there_audit": strconv.FormatUint(st.Audit.Number, 10), "there_change": strconv.FormatUint(st.Change.Number, 10)}}); err != nil {
+	l.cfg.Logf("warning: this key node and the recovery server do not agree: %s", why)
+	if _, err := l.cfg.Audit.Append(audit.Event{Actor: self.Name, Source: self.Source, Action: "recovery." + sign, Target: k.Address, Outcome: audit.OutcomeError,
+		Detail: map[string]string{"why": why, "stream": st.Stream, "there_audit": strconv.FormatUint(st.Audit.Number, 10), "there_change": strconv.FormatUint(st.Change.Number, 10)}}); err != nil {
 		l.cfg.Logf("recovery: %v", err)
 	}
-	l.cfg.Tell(self, Notice{What: NoticeBehind, Server: k.Name, At: now})
+	l.cfg.Tell(self, Notice{What: sign, Server: k.Name, At: now})
 }
 
 // begin writes down another stream. It is sent after that.
@@ -1047,7 +1185,7 @@ func (l *Link) begin(after, why string) (*begun, error) {
 		if b.Change, err = tx.KeepJournal(true); err != nil {
 			return err
 		}
-		b.Audit = l.last()
+		b.Audit, b.Log = l.cfg.Audit.Head()
 		return errors.Join(save(tx, keyStream, b), tx.Delete(storage.BucketRecovery, keyAt))
 	})
 }
@@ -1117,8 +1255,8 @@ func (l *Link) copyDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if m.Set != b.Set {
-		return nil // another stream is about to begin
+	if m.Set != b.Set || m.Stream != g.id {
+		return nil // another stream is about to begin, and this copy belongs to that
 	}
 	f, err := os.Open(path)
 	if err != nil {

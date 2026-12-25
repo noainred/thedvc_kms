@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/stream"
@@ -26,29 +27,44 @@ type Held struct {
 	Goes   bool      // the stream is the one that goes on
 }
 
-// Copies lists the whole copies in dir, oldest first. It only reads, and
-// can be used while a server adds to the directory.
-func Copies(dir string) ([]Held, error) {
-	now, err := os.ReadFile(filepath.Join(dir, fileCurrent))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+// Unreadable is a stream of which something cannot be read. It is in
+// nobody's way but its own.
+type Unreadable struct {
+	Stream string
+	Err    error
+}
+
+func (u Unreadable) Error() string { return fmt.Sprintf("stream %s: %v", u.Stream, u.Err) }
+func (u Unreadable) Unwrap() error { return u.Err }
+
+// Copies lists the whole copies in dir, oldest first, and what of it cannot
+// be read. It only reads, and can be used while a server adds to the
+// directory.
+func Copies(dir string) ([]Held, []Unreadable, error) {
+	now, err := goesOn(dir)
+	if err != nil {
+		return nil, nil, err
 	}
 	streams, err := streamsOf(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var all []Held
+	var bad []Unreadable
 	for _, id := range streams {
 		at := filepath.Join(dir, dirStreams, id)
 		var o stream.Opening
-		if err := readJSON(filepath.Join(at, fileOpening), &o); errors.Is(err, os.ErrNotExist) {
-			continue // it is being begun, or cleared away
-		} else if err != nil {
-			return nil, fmt.Errorf("stream %s: %w", id, err)
+		err := readJSON(filepath.Join(at, fileOpening), &o)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // it is being cleared away
 		}
-		parts, err := partsOf(at)
+		var parts []int
+		if err == nil {
+			parts, err = partsOf(at)
+		}
 		if err != nil {
-			return nil, err
+			bad = append(bad, Unreadable{id, err})
+			continue
 		}
 		until := time.Time{}
 		for _, n := range slices.Backward(parts) {
@@ -56,11 +72,12 @@ func Copies(dir string) ([]Held, error) {
 			if fi, err := os.Stat(filepath.Join(at, partName(n, "frames"))); err == nil && fi.Size() > 0 && until.IsZero() {
 				until = fi.ModTime()
 			}
-			h := Held{Stream: id, Set: o.Set, Part: n, Goes: string(now) == id+"\n"}
+			h := Held{Stream: id, Set: o.Set, Part: n, Goes: now == id}
 			if err := readJSON(filepath.Join(at, partName(n, "json")), &h.Copy); errors.Is(err, os.ErrNotExist) {
 				continue
 			} else if err != nil {
-				return nil, fmt.Errorf("stream %s: %w", id, err)
+				bad = append(bad, Unreadable{id, err})
+				continue
 			}
 			h.Until = h.Received
 			if until.After(h.Until) {
@@ -72,7 +89,16 @@ func Copies(dir string) ([]Held, error) {
 	slices.SortStableFunc(all, func(a, b Held) int {
 		return cmp.Or(a.Received.Compare(b.Received), cmp.Compare(a.Part, b.Part))
 	})
-	return all, nil
+	return all, bad, nil
+}
+
+// goesOn returns the ID of the stream that goes on, or nothing.
+func goesOn(dir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, fileCurrent))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 func streamsOf(dir string) ([]string, error) {
@@ -132,7 +158,7 @@ func (d *Depot) due() ([]string, error) {
 	if d.cfg.Keep == 0 {
 		return nil, nil
 	}
-	all, err := Copies(d.cfg.Dir)
+	all, bad, err := Copies(d.cfg.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +179,11 @@ func (d *Depot) due() ([]string, error) {
 		if _, ok := stays[h.Stream]; !ok {
 			stays[h.Stream] = 0
 		}
+	}
+	// What cannot be read stays, for somebody to look at.
+	for _, u := range bad {
+		d.cfg.Logf("warning: %v; nothing of this stream is cleared away", u)
+		stays[u.Stream] = 0
 	}
 	streams, err := streamsOf(d.cfg.Dir)
 	if err != nil {
@@ -215,28 +246,48 @@ type Exported struct {
 	Held
 	Changes, Entries uint64
 	Last             time.Time // when the last of them came
+	Damage           error     // what it stops before, if Pick.ToDamage was needed
+	Newer            string    // a stream that began later and has no whole copy to begin with
+}
+
+// Pick says what to give out.
+type Pick struct {
+	Stream string    // empty means any
+	Until  time.Time // what was there then; the zero time means now
+	// ToDamage gives out what came before something that is damaged. Without
+	// it nothing is given out then, so that nobody takes it for everything.
+	ToDamage bool
 }
 
 // ErrNone reports that there is nothing to give out.
 var ErrNone = errors.New("no whole copy is here that this could begin with")
 
 // Export writes what a key node is restored from: the last whole copy that
-// was here at the given time, and what came after it until then. The zero
-// time means now. id picks a stream; empty means any.
-func Export(w io.Writer, dir, id string, until time.Time) (Exported, error) {
+// was here at the given time, and what came after it until then.
+func Export(w io.Writer, dir string, p Pick) (Exported, error) {
 	var x Exported
-	all, err := Copies(dir)
+	all, bad, err := Copies(dir)
 	if err != nil {
 		return x, err
 	}
 	found := false
 	for _, h := range all {
-		if (id == "" || h.Stream == id) && (until.IsZero() || !h.Received.After(until)) {
+		if (p.Stream == "" || h.Stream == p.Stream) && (p.Until.IsZero() || !h.Received.After(p.Until)) {
 			x.Held, found = h, true
 		}
 	}
 	if !found {
+		for _, u := range bad {
+			if p.Stream == "" || u.Stream == p.Stream {
+				return x, fmt.Errorf("%w; %v", ErrNone, u)
+			}
+		}
 		return x, ErrNone
+	}
+	if p.Stream == "" && p.Until.IsZero() && !x.Goes {
+		if x.Newer, err = goesOn(dir); err != nil {
+			return x, err
+		}
 	}
 	at := filepath.Join(dir, dirStreams, x.Stream)
 	var o stream.Opening
@@ -253,19 +304,13 @@ func Export(w io.Writer, dir, id string, until time.Time) (Exported, error) {
 		return x, err
 	}
 	if fi.Size() != x.Size {
-		return x, fmt.Errorf("%w: %s is not as long as it was", errDamaged, whole.Name())
+		return x, fmt.Errorf("%w: %s is not as long as it was", ErrDamaged, whole.Name())
 	}
 	// Twice over the frames: how long they are has to be said before they
 	// come.
 	count := 0
 	var size int64
-	first := map[byte]bool{}
-	last := map[byte]stream.Head{}
-	err = frames(at, x.Part, until, func(t time.Time, f stream.Frame) error {
-		if first[f.Kind] && !follows(last[f.Kind], f) {
-			return ErrNext
-		}
-		first[f.Kind], last[f.Kind] = true, f.Head
+	err = frames(at, x.Part, p.Until, func(t time.Time, f stream.Frame) error {
 		count++
 		size += f.Size()
 		x.Last = t
@@ -276,6 +321,12 @@ func Export(w io.Writer, dir, id string, until time.Time) (Exported, error) {
 		}
 		return nil
 	})
+	if errors.Is(err, ErrDamaged) {
+		if !p.ToDamage {
+			return x, broken{err, x.Last}
+		}
+		x.Damage, err = err, nil
+	}
 	if err != nil {
 		return x, err
 	}
@@ -283,7 +334,7 @@ func Export(w io.Writer, dir, id string, until time.Time) (Exported, error) {
 	defer pr.Close()
 	go func() {
 		left := count
-		err := frames(at, x.Part, until, func(_ time.Time, f stream.Frame) error {
+		err := frames(at, x.Part, p.Until, func(_ time.Time, f stream.Frame) error {
 			if left == 0 {
 				return io.EOF
 			}
@@ -291,34 +342,64 @@ func Export(w io.Writer, dir, id string, until time.Time) (Exported, error) {
 			_, err := pw.Write(f.Append(nil))
 			return err
 		})
-		if err == nil {
-			err = io.EOF
+		if err == nil || p.ToDamage && errors.Is(err, ErrDamaged) {
+			err = io.EOF // too few of them are noticed at the other end
 		}
 		pw.CloseWithError(err)
 	}()
 	return x, stream.WriteBundle(w, o, x.Size, whole, size, pr, time.Now())
 }
 
-// frames goes through what is in a stream from a part on.
+// broken says how far it is good.
+type broken struct {
+	error
+	last time.Time
+}
+
+func (b broken) Unwrap() error { return b.error }
+
+func (b broken) Error() string {
+	if b.last.IsZero() {
+		return b.error.Error() + "; nothing after the whole copy is good"
+	}
+	return fmt.Sprintf("%v; what came until %s is good", b.error, b.last.Local().Format("2006-01-02 15:04:05"))
+}
+
+// frames goes through what is in a stream from a part on, and makes sure
+// that each frame follows the one before it.
 func frames(dir string, part int, until time.Time, fn func(time.Time, stream.Frame) error) error {
 	parts, err := partsOf(dir)
 	if err != nil {
 		return err
 	}
 	stop := errors.New("later")
+	at, begun := current{}, false
 	for i, n := range parts {
 		if n < part {
 			continue
 		}
+		var s start
+		if err := readJSON(filepath.Join(dir, partName(n, "start")), &s); err != nil {
+			return fmt.Errorf("%w: %v", ErrDamaged, err)
+		}
+		if begun && (s.Change != at.change || s.Audit != at.audit) {
+			return fmt.Errorf("%w: part %d does not follow the one before it", ErrDamaged, n)
+		}
+		at.change, at.audit, begun = s.Change, s.Audit, true
 		f, err := os.Open(filepath.Join(dir, partName(n, "frames")))
 		if err != nil {
 			return err
 		}
-		_, err = records(f, func(at time.Time, fr stream.Frame) error {
-			if !until.IsZero() && at.After(until) {
+		_, err = units(f, func(t time.Time, fr stream.Frame) error {
+			if !until.IsZero() && t.After(until) {
 				return stop
 			}
-			return fn(at, fr)
+			h, other := at.heads(fr.Kind)
+			if !fr.Follows(*h, *other) {
+				return fmt.Errorf("%w: %w", ErrDamaged, ErrNext)
+			}
+			*h = fr.Head
+			return fn(t, fr)
 		})
 		f.Close()
 		switch {
@@ -327,6 +408,10 @@ func frames(dir string, part int, until time.Time, fn func(time.Time, stream.Fra
 		case errors.Is(err, errTorn) && i == len(parts)-1:
 			// Being written this moment, or cut off in a crash: it does not
 			// count.
+		case errors.Is(err, errTorn):
+			// Another part began after it, and before that what a crash cut
+			// off is taken away.
+			return fmt.Errorf("%s: %w: its end is missing", f.Name(), ErrDamaged)
 		case err != nil:
 			return fmt.Errorf("%s: %w", f.Name(), err)
 		}
@@ -336,11 +421,14 @@ func frames(dir string, part int, until time.Time, fn func(time.Time, stream.Fra
 
 // Check reads everything in dir and says what is wrong with it.
 func Check(dir string) ([]Held, error) {
-	all, err := Copies(dir)
+	all, bad, err := Copies(dir)
 	if err != nil {
 		return nil, err
 	}
 	var errs []error
+	for _, u := range bad {
+		errs = append(errs, u)
+	}
 	for _, h := range all {
 		path := filepath.Join(dir, dirStreams, h.Stream, partName(h.Part, "copy"))
 		if err := sum(path, h.Copy); err != nil {
@@ -352,14 +440,7 @@ func Check(dir string) ([]Held, error) {
 		return all, err
 	}
 	for _, id := range streams {
-		last := map[byte]stream.Head{}
-		if err := frames(filepath.Join(dir, dirStreams, id), 0, time.Time{}, func(_ time.Time, f stream.Frame) error {
-			if h, ok := last[f.Kind]; ok && !follows(h, f) {
-				return ErrNext
-			}
-			last[f.Kind] = f.Head
-			return nil
-		}); err != nil {
+		if err := frames(filepath.Join(dir, dirStreams, id), 0, time.Time{}, func(time.Time, stream.Frame) error { return nil }); err != nil {
 			errs = append(errs, err)
 		}
 	}

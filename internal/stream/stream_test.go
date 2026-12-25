@@ -22,7 +22,7 @@ func newKey(t testing.TB, b byte, id string) *Key {
 
 func seal(t testing.TB, k *Key, kind byte, h Head, text string) Frame {
 	t.Helper()
-	f, err := k.Seal(kind, h, []byte(text))
+	f, err := k.Seal(kind, h, Head{Number: 5, Mark: Mark{5}}, []byte(text))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestBundle(t *testing.T) {
 	k := newKey(t, 1, id)
 	f := seal(t, k, Audit, Head{}, "line")
 	frames := f.Append(nil)
-	o := Opening{Format: Format, ID: id, Created: time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), Region: "kr", Set: "abcd", Threshold: 3, Key: []byte("k")}
+	o := Opening{Format: Format, ID: id, Created: time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), Region: "kr", Version: "1", Set: "abcd", Threshold: 3, Key: []byte("k")}
 	var out bytes.Buffer
 	if err := WriteBundle(&out, o, 5, bytes.NewReader([]byte("whole")), int64(len(frames)), bytes.NewReader(frames), time.Now()); err != nil {
 		t.Fatal(err)

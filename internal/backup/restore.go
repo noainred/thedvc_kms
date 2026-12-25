@@ -383,7 +383,10 @@ func goOn(b *stream.Bundle, newStore, newLog string, shares [][]byte, out *Resto
 		waiting, held = nil, 0
 		return err
 	}
-	at := map[byte]stream.Head{}
+	// Each frame says which was the last one before it of its own kind and
+	// of the other. The first one says it for both, and that much has to be
+	// in the backup.
+	var at map[byte]stream.Head
 	for {
 		f, err := b.Frame()
 		if err == io.EOF {
@@ -392,16 +395,25 @@ func goOn(b *stream.Bundle, newStore, newLog string, shares [][]byte, out *Resto
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrFile, err)
 		}
-		h, begun := at[f.Kind]
-		switch {
-		case begun && (f.Number != h.Number+1 || f.Prev != h.Mark):
-			return fmt.Errorf("%w: something is missing before number %d", ErrFile, f.Number)
-		case !begun && f.Number > have[f.Kind]+1:
-			return fmt.Errorf("%w: something is missing between the backup in it and number %d", ErrFile, f.Number)
+		kind, other := "change", byte(stream.Audit)
+		if f.Kind == stream.Audit {
+			kind, other = "entry", stream.Change
+		}
+		if at == nil {
+			at = map[byte]stream.Head{f.Kind: {Number: f.Number - 1, Mark: f.Prev}, other: f.Other}
+			if at[f.Kind].Number > have[f.Kind] || at[other].Number > have[other] {
+				return fmt.Errorf("%w: something is missing between the backup in it and %s %d", ErrFile, kind, f.Number)
+			}
+		}
+		if !f.Follows(at[f.Kind], at[other]) {
+			return fmt.Errorf("%w: something is missing before %s %d", ErrFile, kind, f.Number)
 		}
 		plain, err := key.Open(f)
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrFile, err)
+			// Whoever has the key of the key node's certificate, and not that
+			// of the stream, can add such a one.
+			return fmt.Errorf("%w: %s %d is not from this key node (%v). What came until %s is good: on the recovery server, \"dvc-recovery export -before\" gives out a file that ends there",
+				ErrFile, kind, f.Number, err, st.Until.Local().Format("2006-01-02 15:04:05"))
 		}
 		at[f.Kind] = f.Head
 		if f.Number <= have[f.Kind] {

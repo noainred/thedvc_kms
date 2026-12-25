@@ -88,9 +88,9 @@ func (s *Store) Scrub() error {
 	if err := next.Update(func(tx *bolt.Tx) error {
 		sys, out := tx.Bucket([]byte(BucketSys)), tx.Bucket([]byte(bucketOutbox))
 		if k, _ := out.Cursor().Seek([]byte("#")); len(k) == 9 {
-			return sys.Put([]byte(storeKeyScrub), binary.BigEndian.AppendUint64(nil, headOf(out)))
+			return errors.Join(sys.Put([]byte(storeKeyScrub), binary.BigEndian.AppendUint64(nil, headOf(out))), mine(tx))
 		}
-		return sys.Delete([]byte(storeKeyScrub))
+		return errors.Join(sys.Delete([]byte(storeKeyScrub)), mine(tx))
 	}); err != nil {
 		return undo(err)
 	}

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func journaling(t *testing.T) *Store {
@@ -282,6 +284,60 @@ func (c *confirmer) Settled(kept bool) { c.settled += map[bool]string{true: "y",
 
 // A new root key: what comes after cannot be read with what opened the
 // journal before.
+func TestAnotherProgramWrote(t *testing.T) {
+	s := journaling(t)
+	put := func(key string) {
+		update(t, s, func(tx *Tx) error { return tx.Put(BucketAccounts, key, []byte("1")) })
+	}
+	reopen := func(between func(*bolt.DB)) (err error) {
+		t.Helper()
+		path := s.path
+		s.Close()
+		if between != nil {
+			db, err := bolt.Open(path, 0o600, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			between(db)
+			db.Close()
+		}
+		if s, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s.View(func(tx *Tx) error { _, err := tx.Waiting(0, 1<<20); return err })
+	}
+	put("a")
+	if err := reopen(nil); err != nil {
+		t.Errorf("opened again: %v", err)
+	}
+	// What only this package does leaves no gap, whatever it is.
+	put("b")
+	update(t, s, func(tx *Tx) error { return tx.Put(BucketRecovery, "x", []byte("1")) })
+	update(t, s, func(tx *Tx) error { return tx.Delete(BucketVault, "x") })
+	if err := s.Scrub(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopen(nil); err != nil {
+		t.Errorf("written anew: %v", err)
+	}
+	if err := reopen(func(db *bolt.DB) { db.View(func(*bolt.Tx) error { return nil }) }); err != nil {
+		t.Errorf("read by another program: %v", err)
+	}
+	err := reopen(func(db *bolt.DB) {
+		if err := db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(BucketAccounts)).Put([]byte("a"), []byte("2")) }); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !errors.Is(err, ErrOverrun) {
+		t.Errorf("written to by another program: %v", err)
+	}
+	put("c")
+	if err := reopen(nil); !errors.Is(err, ErrOverrun) {
+		t.Errorf("the gap is gone: %v", err)
+	}
+}
+
 func TestBreakJournal(t *testing.T) {
 	s := journaling(t)
 	update(t, s, func(tx *Tx) error { return tx.Put(BucketAccounts, "a", nil) })

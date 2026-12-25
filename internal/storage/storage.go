@@ -63,14 +63,18 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: opening %s: %w", path, err)
 	}
-	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range buckets {
-			if _, err := tx.CreateBucketIfNotExists([]byte(b)); err != nil {
-				return err
+	var was int
+	err = db.View(func(tx *bolt.Tx) error { was = tx.ID(); return nil })
+	if err == nil {
+		err = db.Update(func(tx *bolt.Tx) error {
+			for _, b := range buckets {
+				if _, err := tx.CreateBucketIfNotExists([]byte(b)); err != nil {
+					return err
+				}
 			}
-		}
-		return nil
-	})
+			return since(tx, was)
+		})
+	}
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("storage: preparing %s: %w", path, err)
@@ -124,6 +128,9 @@ func (s *Store) Update(fn func(*Tx) error) error {
 		return err
 	}
 	entered, err := s.journal(t)
+	if err == nil {
+		err = mine(tx)
+	}
 	if err != nil {
 		return err
 	}
@@ -171,7 +178,9 @@ func Undone(action string, err error) string {
 // SetCommit lets a test stand in for a disk that fails. commit is what
 // would be done.
 func (s *Store) SetCommit(f func(commit func() error) error) {
+	s.mu.Lock()
 	s.commit = func(tx *bolt.Tx) error { return f(tx.Commit) }
+	s.mu.Unlock()
 }
 
 // Tx is a transaction on the store.

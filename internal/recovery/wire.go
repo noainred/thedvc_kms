@@ -3,6 +3,7 @@ package recovery
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,13 +34,9 @@ type refused struct {
 
 func (r *refused) Error() string { return "the recovery server: " + r.text }
 
-func newWire(address string, own link, known func([32]byte) error) (*wire, error) {
-	cert, err := stream.Pair(own.Cert, own.key)
-	if err != nil {
-		return nil, err
-	}
+func newWire(address string, own tls.Certificate, known func([32]byte) error) *wire {
 	t := &http.Transport{
-		TLSClientConfig:       stream.TLS(cert, known),
+		TLSClientConfig:       stream.TLS(own, known),
 		TLSHandshakeTimeout:   5 * time.Second,
 		MaxConnsPerHost:       3,
 		IdleConnTimeout:       90 * time.Second,
@@ -48,7 +45,7 @@ func newWire(address string, own link, known func([32]byte) error) (*wire, error
 	}
 	// No proxy: whatever the environment says, this goes where it was told.
 	return &wire{base: "https://" + address, http: &http.Client{Transport: t,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (w *wire) close() { w.http.CloseIdleConnections() }

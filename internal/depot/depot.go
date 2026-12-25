@@ -3,8 +3,8 @@
 //
 //	streams/ID/stream.json    how the stream begins
 //	streams/ID/000001.start   how far it was when this part began
-//	streams/ID/000001.frames  what came since, each frame with its time and
-//	                          a checksum
+//	streams/ID/000001.frames  what came since: the frames that came at one
+//	                          time are one unit, with that time and a checksum
 //	streams/ID/000001.copy    a whole copy of the key node, made after this
 //	                          part began
 //	streams/ID/000001.json    and when it was complete
@@ -128,9 +128,15 @@ const (
 	dirStreams  = "streams"
 	fileCurrent = "current"
 	fileOpening = "stream.json"
-	recordHead  = 8 + 4
-	recordTail  = sha256.Size
+	dirNew      = "new" // a stream that is being begun, in dirStreams
+
+	unitHead = 8 + 8 // unitMark, and the length of the time and the frames
+	unitTail = sha256.Size
+	maxUnit  = 8 + stream.MaxFrame + 64
 )
+
+// unitMark is what a unit begins with. It is there to be looked for.
+var unitMark = []byte("\xd7dvc\x1aUn\x01")
 
 func partName(n int, ext string) string { return fmt.Sprintf("%06d.%s", n, ext) }
 
@@ -212,12 +218,9 @@ func (d *Depot) resume(id string) (*current, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.size, err = records(f, func(at time.Time, fr stream.Frame) error {
-		h, err := c.head(fr.Kind)
-		if err != nil {
-			return err
-		}
-		if !follows(*h, fr) {
+	c.size, err = units(f, func(at time.Time, fr stream.Frame) error {
+		h, other := c.heads(fr.Kind)
+		if !fr.Follows(*h, *other) {
 			return ErrNext
 		}
 		*h, c.empty, c.last = fr.Head, false, at
@@ -225,8 +228,9 @@ func (d *Depot) resume(id string) (*current, error) {
 	})
 	if errors.Is(err, errTorn) {
 		// The end of a write that a crash cut off. Nobody was told that it
-		// is here.
-		d.cfg.Logf("the last record of %s was cut off and is taken away", f.Name())
+		// is here. Were it something else, the key node, which knows what it
+		// was told, would notice.
+		d.cfg.Logf("the last write to %s did not get to the disk whole and is taken away", f.Name())
 		err = errors.Join(f.Truncate(c.size), f.Sync())
 	}
 	if err != nil {
@@ -249,17 +253,13 @@ func (d *Depot) resume(id string) (*current, error) {
 	return c, nil
 }
 
-func (c *current) head(kind byte) (*stream.Head, error) {
-	switch kind {
-	case stream.Change:
-		return &c.change, nil
-	case stream.Audit:
-		return &c.audit, nil
+// heads returns the last frame of a kind, and that of the other kind.
+func (c *current) heads(kind byte) (h, other *stream.Head) {
+	if kind == stream.Audit {
+		return &c.audit, &c.change
 	}
-	return nil, ErrBad
+	return &c.change, &c.audit
 }
-
-func follows(h stream.Head, f stream.Frame) bool { return f.Number == h.Number+1 && f.Prev == h.Mark }
 
 var partRE = regexp.MustCompile(`^([0-9]{6,9})\.start$`)
 
@@ -280,59 +280,122 @@ func partsOf(dir string) ([]int, error) {
 }
 
 var (
-	errTorn    = errors.New("the last record is cut off")
-	errDamaged = errors.New("a record is damaged")
+	errTorn = errors.New("the last write is not whole")
+	// ErrDamaged reports a file that is not what it was.
+	ErrDamaged = errors.New("this is damaged")
+	errUnit    = errors.New("not a whole unit")
 )
 
-// records reads a file of frames and returns how long the part of it is
-// that holds whole records.
-func records(r io.Reader, fn func(time.Time, stream.Frame) error) (good int64, err error) {
-	br := bufio.NewReaderSize(r, 1<<20)
-	for {
-		head, err := br.Peek(recordHead)
-		if len(head) == 0 && err == io.EOF {
-			return good, nil
-		}
-		if err == io.EOF {
-			return good, errTorn
-		} else if err != nil {
-			return good, err
-		}
-		size := int64(binary.BigEndian.Uint32(head[8:]))
-		if size > stream.MaxFrame {
-			return good, errDamaged
-		}
-		whole, err := io.ReadAll(io.LimitReader(br, recordHead+size+recordTail))
-		if err != nil {
-			return good, err
-		}
-		if int64(len(whole)) < recordHead+size+recordTail {
-			return good, errTorn
-		}
-		body := whole[:len(whole)-recordTail]
-		if sum := sha256.Sum256(body); !bytes.Equal(sum[:], whole[len(body):]) {
-			// At the very end it may be a write of which the last pages are
-			// missing although the file is as long as it was to be.
-			if _, err := br.Peek(1); err == io.EOF {
-				return good, errTorn
-			}
-			return good, errDamaged
-		}
-		f, err := stream.Read(bytes.NewReader(body[8:]))
-		if err != nil {
-			return good, err
-		}
-		if err := fn(time.Unix(0, int64(binary.BigEndian.Uint64(body))).UTC(), f); err != nil {
-			return good, err
-		}
-		good += int64(len(whole))
+// units goes through a file of frames and returns how long the part of it
+// is that holds whole units.
+//
+// A unit is what came at one time and was then on the disk before the key
+// node was told so, and before the next was written. So if there is a whole
+// one after one that is not, the disk lost something that was there. If
+// there is none, it is the last write, which a crash cut off: a disk may
+// have some pages of it and not others, in any order.
+func units(f *os.File, fn func(time.Time, stream.Frame) error) (good int64, err error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
 	}
+	end := fi.Size() // a server may be adding to it
+	br := bufio.NewReaderSize(io.NewSectionReader(f, 0, end), 1<<20)
+	for good < end {
+		body, err := readUnit(br)
+		if errors.Is(err, errUnit) {
+			later, err := unitAfter(f, good, end)
+			if err != nil {
+				return good, err
+			}
+			if later {
+				return good, fmt.Errorf("%w at byte %d", ErrDamaged, good)
+			}
+			return good, errTorn
+		}
+		if err != nil {
+			return good, err
+		}
+		at := time.Unix(0, int64(binary.BigEndian.Uint64(body))).UTC()
+		for r := bytes.NewReader(body[8:]); ; {
+			fr, err := stream.Read(r)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return good, err
+			}
+			if err := fn(at, fr); err != nil {
+				return good, err
+			}
+		}
+		good += int64(unitHead + len(body) + unitTail)
+	}
+	return good, nil
 }
 
-func record(b []byte, at time.Time, f *stream.Frame) []byte {
-	from := len(b)
-	b = f.Append(binary.BigEndian.AppendUint64(b, uint64(at.UnixNano())))
-	sum := sha256.Sum256(b[from:])
+// readUnit returns the time and the frames in the unit that r is at.
+func readUnit(r io.Reader) ([]byte, error) {
+	whole := make([]byte, unitHead)
+	if _, err := io.ReadFull(r, whole); err == io.EOF || err == io.ErrUnexpectedEOF {
+		return nil, errUnit
+	} else if err != nil {
+		return nil, err
+	}
+	size := binary.BigEndian.Uint64(whole[8:])
+	if !bytes.HasPrefix(whole, unitMark) || size < 8 || size > maxUnit {
+		return nil, errUnit
+	}
+	// How long it says it is is not believed before that much is there.
+	rest, err := io.ReadAll(io.LimitReader(r, int64(size)+unitTail))
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) < int(size)+unitTail {
+		return nil, errUnit
+	}
+	h := sha256.New()
+	h.Write(whole)
+	h.Write(rest[:size])
+	if !bytes.Equal(h.Sum(nil), rest[size:]) {
+		return nil, errUnit
+	}
+	return rest[:size], nil
+}
+
+// unitAfter reports whether a whole unit is anywhere after from.
+func unitAfter(f *os.File, from, end int64) (bool, error) {
+	buf := make([]byte, 1<<20)
+	for at := from + 1; at < end; at += int64(len(buf) - len(unitMark) + 1) {
+		n, err := f.ReadAt(buf[:min(int64(len(buf)), end-at)], at)
+		if err != nil && err != io.EOF {
+			return false, err
+		}
+		for i := 0; ; i++ {
+			j := bytes.Index(buf[i:n], unitMark)
+			if j < 0 {
+				break
+			}
+			i += j
+			if _, err := readUnit(io.NewSectionReader(f, at+int64(i), end-at-int64(i))); err == nil {
+				return true, nil
+			} else if !errors.Is(err, errUnit) {
+				return false, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// unit is how frames are kept.
+func unit(at time.Time, frames []stream.Frame) []byte {
+	b := append(bytes.Clone(unitMark), make([]byte, 8)...)
+	b = binary.BigEndian.AppendUint64(b, uint64(at.UnixNano()))
+	for i := range frames {
+		b = frames[i].Append(b)
+	}
+	binary.BigEndian.PutUint64(b[8:], uint64(len(b)-unitHead))
+	sum := sha256.Sum256(b)
 	return append(b, sum[:]...)
 }
 
@@ -435,28 +498,66 @@ func (d *Depot) Begin(b stream.Begin) (stream.State, error) {
 	if err := d.room(0); err != nil {
 		return d.state(), err
 	}
-	dir := filepath.Join(d.cfg.Dir, dirStreams, b.Opening.ID)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := d.prepare(b.Opening); err != nil {
 		return d.state(), fmt.Errorf("depot: %w", err)
 	}
-	c := &current{Opening: b.Opening, dir: dir, change: stream.Head{Number: b.Opening.Change}, audit: stream.Head{Number: b.Opening.Audit}}
-	err := writeFile(filepath.Join(dir, fileOpening), b.Opening.JSON())
-	if err == nil {
-		err = c.next(d.cfg.Now().UTC())
-	}
-	if err == nil {
-		err = errors.Join(syncDir(filepath.Dir(dir)), writeFile(filepath.Join(d.cfg.Dir, fileCurrent), []byte(c.ID+"\n")))
-	}
+	c, err := d.resume(b.Opening.ID)
 	if err != nil {
-		if c.f != nil {
-			c.f.Close()
-		}
+		return d.state(), fmt.Errorf("depot: %w", err)
+	}
+	if err := writeFile(filepath.Join(d.cfg.Dir, fileCurrent), []byte(c.ID+"\n")); err != nil {
+		c.f.Close()
 		return d.state(), fmt.Errorf("depot: %w", err)
 	}
 	d.shut()
 	d.cur = c
 	d.cfg.Logf("a stream begins: %s, of the key node in region %q, for the key shares of the set %s", c.ID, c.Region, c.Set)
 	return d.state(), nil
+}
+
+// prepare makes the directory of a stream. It is there whole or not at all.
+//
+// It may be there already, from a try that was cut off before it counted:
+// the key node asks for the same stream until it gets an answer. That one
+// is taken, if nothing is in it. A key node that somebody else has taken
+// over must not get to begin a stream of before anew.
+func (d *Depot) prepare(o stream.Opening) error {
+	home := filepath.Join(d.cfg.Dir, dirStreams)
+	dir := filepath.Join(home, o.ID)
+	switch raw, err := os.ReadFile(filepath.Join(dir, fileOpening)); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	default:
+		parts, err := partsOf(dir)
+		if err != nil {
+			return err
+		}
+		fi, err := os.Stat(filepath.Join(dir, partName(1, "frames")))
+		if _, cerr := os.Stat(filepath.Join(dir, partName(1, "json"))); err != nil || fi.Size() != 0 || !errors.Is(cerr, os.ErrNotExist) || len(parts) != 1 || !bytes.Equal(raw, o.JSON()) {
+			return fmt.Errorf("%w: it was here before", ErrStream)
+		}
+		return nil
+	}
+	tmp := filepath.Join(home, dirNew)
+	if err := errors.Join(os.RemoveAll(tmp), os.Mkdir(tmp, 0o700)); err != nil {
+		return err
+	}
+	c := &current{Opening: o, dir: tmp, change: stream.Head{Number: o.Change}, audit: stream.Head{Number: o.Audit}}
+	err := writeFile(filepath.Join(tmp, fileOpening), o.JSON())
+	if err == nil {
+		err = c.next(d.cfg.Now().UTC())
+	}
+	if err == nil {
+		err = errors.Join(c.f.Close(), syncDir(tmp))
+	}
+	if err == nil {
+		err = os.Rename(tmp, dir)
+	}
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(tmp))
+	}
+	return syncDir(home)
 }
 
 // next begins another part.
@@ -508,22 +609,18 @@ func (d *Depot) Add(id string, r io.Reader) (stream.State, error) {
 	if err != nil {
 		return d.state(), err
 	}
-	change, log := c.change, c.audit
-	var b []byte
-	for i := range frames {
-		f, h := &frames[i], &change
-		if f.Kind == stream.Audit {
-			h = &log
-		}
-		if !follows(*h, *f) {
-			return d.state(), ErrNext
-		}
-		*h = f.Head
-		b = record(b, now, f)
-	}
-	if len(b) == 0 {
+	if len(frames) == 0 {
 		return d.state(), nil
 	}
+	next := current{change: c.change, audit: c.audit}
+	for i := range frames {
+		h, other := next.heads(frames[i].Kind)
+		if !frames[i].Follows(*h, *other) {
+			return d.state(), ErrNext
+		}
+		*h = frames[i].Head
+	}
+	b := unit(now, frames)
 	if err := d.room(int64(len(b))); err != nil {
 		return d.state(), err
 	}
@@ -542,7 +639,7 @@ func (d *Depot) Add(id string, r io.Reader) (stream.State, error) {
 		return d.state(), fmt.Errorf("depot: %w", err)
 	}
 	c.size += int64(len(b))
-	c.change, c.audit, c.last, c.empty = change, log, now, false
+	c.change, c.audit, c.last, c.empty = next.change, next.audit, now, false
 	return d.state(), nil
 }
 

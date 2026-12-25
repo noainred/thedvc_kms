@@ -10,7 +10,7 @@ import (
 func TestStandbyEvent(t *testing.T) {
 	r := ready(t)
 	for what, want := range map[string][]string{
-		StandbySet: {jung, kim, park}, StandbyOff: {jung, kim, park}, StandbyForeign: {jung, kim, park}, StandbyBehind: {jung, kim, park},
+		StandbySet: {jung, kim, park}, StandbyOff: {jung, kim, park}, StandbyForeign: {jung, kim, park}, StandbyBehind: {jung, kim, park}, StandbyLess: {jung, kim, park},
 		StandbyLost: {kim, park}, StandbyFull: {kim, park}, StandbyRefused: {kim, park}, StandbyCopy: {kim, park}, StandbyBack: {kim, park},
 	} {
 		r.mails = nil

@@ -185,7 +185,12 @@ func VaultKey(region string) string { return vaultKeyPrefix + region }
 // isSystemKey reports whether the key node itself needs the key: the keys
 // made at initialization. They can be rotated and disabled, never deleted.
 func (c *Core) isSystemKey(name string) bool {
-	return name == AuditKey || name == OTPSeedKey || name == MailCredKey || name == VaultKey(c.region)
+	for _, k := range c.systemKeys() {
+		if k.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // holdsValuesOf reports whether the values encrypted with a key are stored

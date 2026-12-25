@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -263,4 +265,60 @@ func TestTLS(t *testing.T) {
 	if code, out := wrong.ask("GET", stream.PathState, nil); code != 0 || !strings.Contains(out, stream.ErrPeer.Error()) {
 		t.Errorf("another server: %d %s", code, out)
 	}
+}
+
+// A key node that says nothing may be the one that cannot tell anybody.
+func TestSilence(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var said []string
+	d, err := Open(Config{Dir: dir, Keep: DefaultKeep, MinFree: 1, Free: free, Logf: func(f string, a ...any) {
+		mu.Lock()
+		said = append(said, fmt.Sprintf(f, a...))
+		mu.Unlock()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	own, err := LoadOwn(dir, "recovery-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(dir, filePeer), Peer{Key: strings.Repeat("ab", 32), Name: "kr"}); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(d, own, "recovery-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.mute = 200 * time.Millisecond
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Serve(ctx, ln) }()
+	defer func() { stop(); <-done }()
+	wait := func(text string) {
+		t.Helper()
+		for range 200 {
+			mu.Lock()
+			all := strings.Join(said, "\n")
+			mu.Unlock()
+			if strings.Count(all, "nothing has come") > 1 {
+				t.Fatalf("said more than once:\n%s", all)
+			}
+			if strings.Contains(all, text) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("not said: %s", text)
+	}
+	wait("nothing has come from the key node")
+	time.Sleep(100 * time.Millisecond)
+	d.State(true)
+	wait("the key node is there again")
 }

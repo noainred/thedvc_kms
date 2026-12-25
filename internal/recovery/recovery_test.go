@@ -106,7 +106,8 @@ type node struct {
 	mu   sync.Mutex
 	told []recovery.Notice
 	skew time.Duration
-	fail error // of whole copies
+	fail error  // of whole copies
+	of   string // the stream they say they are of, if not the right one
 }
 
 func newNode(t *testing.T) *node {
@@ -145,13 +146,16 @@ func (n *node) open() {
 	n.link, err = recovery.New(recovery.Config{Store: n.store, Audit: n.log, Core: n.core, Version: "1", Work: n.dir, Logf: n.t.Logf, Now: n.now,
 		Whole: func(path string) (recovery.Whole, error) {
 			n.mu.Lock()
-			fail := n.fail
+			fail, of := n.fail, n.of
 			n.mu.Unlock()
 			if fail != nil {
 				return recovery.Whole{}, fail
 			}
 			m, err := backup.Whole(path, bcfg)
-			return recovery.Whole{Made: m.Created, Set: m.Set, Seq: m.AuditSeq}, err
+			if of != "" {
+				m.Stream = of
+			}
+			return recovery.Whole{Made: m.Created, Set: m.Set, Seq: m.AuditSeq, Stream: m.Stream}, err
 		},
 		Tell: func(_ kms.Actor, w recovery.Notice) { n.mu.Lock(); n.told = append(n.told, w); n.mu.Unlock() }})
 	if err != nil {
@@ -254,7 +258,7 @@ func (n *node) audit() string {
 func restored(t *testing.T, s *server, shares [][]byte, until time.Time) (*node, backup.Restored) {
 	t.Helper()
 	var out bytes.Buffer
-	if _, err := depot.Export(&out, s.dir, "", until); err != nil {
+	if _, err := depot.Export(&out, s.dir, depot.Pick{Until: until}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -503,7 +507,7 @@ func TestAKeyIsNeverOnlyHere(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if _, err := depot.Export(&out, s.dir, "", time.Time{}); err != nil {
+		if _, err := depot.Export(&out, s.dir, depot.Pick{}); err != nil {
 			t.Fatal(err)
 		}
 		keys, err := n.core.ListKeys()
@@ -625,7 +629,7 @@ func TestRekey(t *testing.T) {
 	n.synced(s)
 
 	var out bytes.Buffer
-	if _, err := depot.Export(&out, s.dir, "", time.Time{}); err != nil {
+	if _, err := depot.Export(&out, s.dir, depot.Pick{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := restore(t.TempDir(), bytes.NewReader(out.Bytes()), old, true); err == nil {
@@ -679,7 +683,7 @@ func TestPutBack(t *testing.T) {
 	}
 	// What was lost here is still there.
 	var out bytes.Buffer
-	if _, err := depot.Export(&out, s.dir, was.Stream, time.Time{}); err != nil {
+	if _, err := depot.Export(&out, s.dir, depot.Pick{Stream: was.Stream}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -809,7 +813,7 @@ func TestBundleChanged(t *testing.T) {
 	first := s.state().Stream
 	open := func(stream string) (o stream2, whole []byte, frames []stream.Frame) {
 		var out bytes.Buffer
-		if _, err := depot.Export(&out, s.dir, stream, time.Time{}); err != nil {
+		if _, err := depot.Export(&out, s.dir, depot.Pick{Stream: stream}); err != nil {
 			t.Fatal(err)
 		}
 		return parts(t, &out)

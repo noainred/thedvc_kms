@@ -163,7 +163,7 @@ func TestRecoveryEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := depot.Export(f, there, "", time.Time{}); err != nil {
+	if _, err := depot.Export(f, there, depot.Pick{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {

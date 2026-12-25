@@ -166,7 +166,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	away, err := recovery.New(recovery.Config{Store: store, Audit: auditLog, Core: core, Version: version, Mark: string(cfg.raw), Work: cfg.DataDir, Tell: tellStandby, Logf: log.Printf,
 		Whole: func(path string) (recovery.Whole, error) {
 			m, err := backup.Whole(path, whole)
-			return recovery.Whole{Made: m.Created, Set: m.Set, Seq: m.AuditSeq}, err
+			return recovery.Whole{Made: m.Created, Set: m.Set, Seq: m.AuditSeq, Stream: m.Stream}, err
 		}})
 	if err != nil {
 		return err
@@ -175,7 +175,8 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	awayCtx, stopAway := context.WithCancel(context.Background())
 	awayDone := make(chan struct{})
 	go func() { defer close(awayDone); away.Run(awayCtx) }()
-	defer func() { stopAway(); <-awayDone }()
+	// Sealed before that ends, so that the recovery server hears of it too.
+	defer func() { core.Seal(kms.System); stopAway(); <-awayDone }()
 
 	adminLn, err := localsock.Listen(cfg.AdminSocket)
 	if err != nil {

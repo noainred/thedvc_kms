@@ -365,6 +365,7 @@ type Tail struct {
 	f   *os.File
 	off int64
 	seq uint64 // of the last line read
+	sum string // its hash
 }
 
 // Tail returns one that begins after the given entry.
@@ -382,9 +383,14 @@ func (l *Log) Tail(after uint64) (*Tail, error) {
 	t := &Tail{l: l, f: f}
 	// The entries are numbered from one, a line each.
 	br := bufio.NewReaderSize(f, 1<<20)
-	for t.seq < after {
+	var from int64
+	for begin := true; t.seq < after; {
+		if begin {
+			from = t.off
+		}
 		line, err := br.ReadSlice('\n')
 		t.off += int64(len(line))
+		begin = err == nil
 		switch {
 		case err == bufio.ErrBufferFull:
 			continue
@@ -394,8 +400,33 @@ func (l *Log) Tail(after uint64) (*Tail, error) {
 		}
 		t.seq++
 	}
+	if after > 0 {
+		line := make([]byte, t.off-from)
+		if _, err := f.ReadAt(line, from); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("audit: reading entry %d: %w", after, err)
+		}
+		if err := t.mark(line); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
 	return t, nil
 }
+
+// mark remembers the hash of the line that was read last.
+func (t *Tail) mark(line []byte) error {
+	var e Entry
+	if err := json.Unmarshal(line, &e); err != nil || e.Seq != t.seq {
+		return fmt.Errorf("%w: line %d is not entry %d", ErrCorrupt, t.seq, t.seq)
+	}
+	t.sum = e.Hash
+	return nil
+}
+
+// Hash is that of the last entry read, or of the one the tail began after.
+// It stands for all entries up to there.
+func (t *Tail) Hash() string { return t.sum }
 
 // Next returns the next lines, without their line ending: as many as there
 // are and fit, but one at least if there is one. The first has the number
@@ -406,6 +437,11 @@ func (t *Tail) Next(size int) (first uint64, lines [][]byte, err error) {
 	t.l.mu.Unlock()
 	br := bufio.NewReader(io.NewSectionReader(t.f, t.off, end-t.off))
 	first = t.seq + 1
+	defer func() {
+		if n := len(lines); n > 0 && err == nil {
+			err = t.mark(lines[n-1])
+		}
+	}()
 	for {
 		line, err := br.ReadBytes('\n')
 		if err == io.EOF && len(line) == 0 {

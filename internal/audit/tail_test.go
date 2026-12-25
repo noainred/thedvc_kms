@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,15 +40,37 @@ func TestTail(t *testing.T) {
 		}
 		got = append(got, lines...)
 	}
+	raw, _ := os.ReadFile(path)
+	hash := func(n int) string {
+		var e Entry
+		if n > 0 {
+			if err := json.Unmarshal(bytes.Split(raw, []byte("\n"))[n-1], &e); err != nil || e.Seq != uint64(n) {
+				t.Fatal(err)
+			}
+		}
+		return e.Hash
+	}
+	if tail.Hash() != hash(2) {
+		t.Error("the hash of the entry it begins after")
+	}
 	next(1, 3, 1)
+	if tail.Hash() != hash(3) {
+		t.Error("the hash after one line")
+	}
 	next(1<<20, 4, 2)
+	if tail.Hash() != hash(5) {
+		t.Error("the hash after two lines")
+	}
+	if all, err := l.Tail(0); err != nil || all.Hash() != "" {
+		t.Errorf("from the beginning: %v", err)
+	}
 	next(1<<20, 6, 0)
 	add(2)
 	next(1<<20, 6, 2)
 	if told != 7 {
 		t.Errorf("told %d times", told)
 	}
-	raw, _ := os.ReadFile(path)
+	raw, _ = os.ReadFile(path)
 	lines := bytes.SplitAfterN(raw, []byte("\n"), 3)
 	if want := bytes.TrimSuffix(lines[2], []byte("\n")); !bytes.Equal(bytes.Join(got, []byte("\n")), want) {
 		t.Error("the lines are not those of the file")

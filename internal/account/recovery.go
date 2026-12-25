@@ -19,7 +19,8 @@ const (
 	StandbyCopy    = "copy"    // changes get there, whole copies do not
 	StandbyForeign = "foreign" // another key node sends there as this one
 	StandbyBack    = "back"    // it gets there again
-	StandbyBehind  = "behind"  // it has more than this key node
+	StandbyBehind  = "behind"  // it has something this key node has not
+	StandbyLess    = "less"    // it has less than it said it had
 )
 
 // StandbyNotice is what people are told about it.
@@ -49,7 +50,7 @@ func (d *Directory) StandbyEvent(a kms.Actor, n StandbyNotice) error {
 		out := outcome{action: "recovery.mail", detail: map[string]string{"what": n.What}}
 		var err error
 		switch n.What {
-		case StandbySet, StandbyOff, StandbyForeign, StandbyBehind:
+		case StandbySet, StandbyOff, StandbyForeign, StandbyBehind, StandbyLess:
 			err = tellWatchers(tx, m, "", &out)
 		default:
 			err = each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {

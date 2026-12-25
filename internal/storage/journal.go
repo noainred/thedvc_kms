@@ -26,6 +26,7 @@ const (
 	outboxOn   = "on"   // the journal is kept
 	outboxHead = "head" // the number of the last change
 	outboxSize = "size" // of the entries that wait, in bytes
+	outboxLast = "last" // the number the library gave to the last transaction
 )
 
 // BucketRecovery holds where the changes go and how far they are. Like the
@@ -83,6 +84,27 @@ func (t *Tx) note(w Write) {
 	}
 	t.seen[at] = len(t.writes)
 	t.writes = append(t.writes, w)
+}
+
+// mine notes that a transaction is one of this program. The library counts
+// all of them.
+func mine(tx *bolt.Tx) error {
+	return set(tx.Bucket([]byte(bucketOutbox)), outboxLast, uint64(tx.ID()))
+}
+
+// since looks, when the store is opened, whether every change up to the
+// transaction was went through this package. If not, an earlier version
+// that knows of no journal was at work, or another program: what it changed
+// is in no entry, and the journal has a gap.
+func since(tx *bolt.Tx, was int) error {
+	out := tx.Bucket([]byte(bucketOutbox))
+	if out.Get([]byte(outboxOn)) != nil && count(out, outboxLast) != uint64(was) {
+		n := headOf(out) + 1
+		if err := errors.Join(drop(out, n), set(out, outboxHead, n)); err != nil {
+			return err
+		}
+	}
+	return mine(tx)
 }
 
 // Confirm says that this change must not be made here before it is safe

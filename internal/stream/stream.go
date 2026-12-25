@@ -6,9 +6,11 @@
 // one before it, and nothing about what is in it. Whoever has the key
 // shares of the key node can put the store and the log together again from
 // a whole copy (a backup, see package backup) and the frames after it, and
-// notices a frame that was changed, left out, put in or moved. That frames
-// are missing from the end cannot be seen from what is there; the time of
-// the last one tells.
+// notices a frame that was changed, left out, put in or moved. Each frame
+// also says how far the other kind had come, so that a change cannot be
+// given out without its entry in the log, nor an entry without its change.
+// That frames are missing from the end cannot be seen from what is there;
+// the time of the last one tells.
 //
 // This form is this project's own, out of standard parts: AES-256-GCM,
 // HMAC-SHA-256 and HKDF. It has not been reviewed independently yet.
@@ -45,7 +47,7 @@ const MaxFrame = 80 << 20
 const Format = 1
 
 const (
-	headLen  = 1 + 1 + 8 + 32 + 32
+	headLen  = 1 + 1 + (8 + 32) + 32 + (8 + 32)
 	nonceLen = 12
 	tagLen   = 16
 	minFrame = headLen + nonceLen + tagLen
@@ -94,7 +96,14 @@ type Opening struct {
 	Audit  uint64 `json:"audit"`
 }
 
-var idRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var (
+	idRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	// What the key node says about itself ends up in the log of the recovery
+	// server and on the screen of whoever looks there.
+	setRE     = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
+	regionRE  = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+	versionRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+~_-]{0,63}$`)
+)
 
 // ValidID reports whether s can be the ID of a stream or of a copy in it.
 func ValidID(s string) bool { return idRE.MatchString(s) }
@@ -111,7 +120,8 @@ func (o Opening) Check() error {
 	switch {
 	case o.Format != Format:
 		return fmt.Errorf("stream: form %d is not one this program knows", o.Format)
-	case !ValidID(o.ID), len(o.Key) == 0, len(o.Key) > 256, o.Threshold < 1, o.Threshold > 255, len(o.Set) > 64, len(o.Version) > 64, len(o.Region) > 64:
+	case !ValidID(o.ID), len(o.Key) == 0, len(o.Key) > 256, o.Threshold < 1, o.Threshold > 255,
+		!setRE.MatchString(o.Set), !regionRE.MatchString(o.Region), !versionRE.MatchString(o.Version):
 		return errors.New("stream: not the beginning of a stream, or damaged")
 	}
 	return nil
@@ -176,10 +186,17 @@ func (k *Key) Follow(kind byte, h Head, plain []byte) Head {
 
 // Frame is one frame. It says in the open which one it is.
 type Frame struct {
-	Kind byte
-	Prev Mark
-	Head // its own number and mark
-	box  []byte
+	Kind  byte
+	Prev  Mark
+	Head       // its own number and mark
+	Other Head // the last one of the other kind before it
+	box   []byte
+}
+
+// Follows reports whether f is the one that comes next: h is the last frame
+// of its kind, and other that of the other kind.
+func (f *Frame) Follows(h, other Head) bool {
+	return f.Number == h.Number+1 && f.Prev == h.Mark && f.Other == other
 }
 
 // head is the part of a frame that is not encrypted.
@@ -188,15 +205,17 @@ func (f *Frame) head() []byte {
 	b = append(b, Format, f.Kind)
 	b = binary.BigEndian.AppendUint64(b, f.Number)
 	b = append(b, f.Prev[:]...)
-	return append(b, f.Mark[:]...)
+	b = append(b, f.Mark[:]...)
+	b = binary.BigEndian.AppendUint64(b, f.Other.Number)
+	return append(b, f.Other.Mark[:]...)
 }
 
-// Seal makes the frame after h.
-func (k *Key) Seal(kind byte, h Head, plain []byte) (Frame, error) {
+// Seal makes the frame after h. other is the last one of the other kind.
+func (k *Key) Seal(kind byte, h, other Head, plain []byte) (Frame, error) {
 	if len(plain) > MaxFrame-minFrame {
 		return Frame{}, fmt.Errorf("stream: %d bytes are too many for a frame", len(plain))
 	}
-	f := Frame{Kind: kind, Prev: h.Mark, Head: k.Follow(kind, h, plain)}
+	f := Frame{Kind: kind, Prev: h.Mark, Head: k.Follow(kind, h, plain), Other: other}
 	// Random, not the number: a key node put back from an earlier state
 	// may come to the same number with something else. A stream is far too
 	// short for two of them to be the same.
@@ -261,6 +280,8 @@ func parse(b []byte) (Frame, error) {
 	f.Number = binary.BigEndian.Uint64(b[2:])
 	copy(f.Prev[:], b[10:])
 	copy(f.Mark[:], b[42:])
+	f.Other.Number = binary.BigEndian.Uint64(b[74:])
+	copy(f.Other.Mark[:], b[82:])
 	f.box = b[headLen:]
 	if f.Number == 0 {
 		return Frame{}, ErrFrame

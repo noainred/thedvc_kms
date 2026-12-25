@@ -38,6 +38,7 @@ type Server struct {
 	name string
 	logf func(string, ...any)
 	busy chan struct{}
+	mute time.Duration // of the key node, before that is said
 
 	mu    sync.Mutex
 	said  string // the last refusal in the log, and when
@@ -50,7 +51,7 @@ func NewServer(d *Depot, own Own, name string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{d: d, door: &door{dir: d.cfg.Dir, now: d.cfg.Now, peer: peer}, own: own, name: name, logf: d.cfg.Logf, busy: make(chan struct{}, atOnce)}, nil
+	return &Server{d: d, door: &door{dir: d.cfg.Dir, now: d.cfg.Now, peer: peer}, own: own, name: name, logf: d.cfg.Logf, busy: make(chan struct{}, atOnce), mute: silentFor}, nil
 }
 
 // Peer returns the key node this server was paired with, or nil.
@@ -77,7 +78,7 @@ func (s *Server) Serve(ctx context.Context, raw net.Listener) error {
 	go func() { errc <- srv.Serve(tls.NewListener(door.Wrap(raw), stream.TLS(s.own.Cert, s.door.known))) }()
 	sweep := time.NewTicker(sweepEvery)
 	defer sweep.Stop()
-	look := time.NewTicker(silentFor / 5)
+	look := time.NewTicker(s.mute / 5)
 	defer look.Stop()
 	silent, began := false, time.Now()
 	for {
@@ -96,9 +97,9 @@ func (s *Server) Serve(ctx context.Context, raw net.Listener) error {
 			if since.IsZero() {
 				since = began
 			}
-			if gone := time.Since(since) > silentFor; gone != silent {
+			if gone := time.Since(since) > s.mute; gone != silent {
 				if silent = gone; gone {
-					s.logf("warning: nothing has come from the key node for %s", silentFor)
+					s.logf("warning: nothing has come from the key node for %s", s.mute)
 				} else {
 					s.logf("the key node is there again")
 				}

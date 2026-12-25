@@ -37,6 +37,12 @@ func (s *sender) head(kind byte) *stream.Head {
 	}
 	return &s.change
 }
+func (s *sender) other(kind byte) stream.Head {
+	if kind == stream.Audit {
+		return s.change
+	}
+	return s.audit
+}
 
 func open(t *testing.T, dir string, c *clock) *Depot {
 	t.Helper()
@@ -50,7 +56,7 @@ func open(t *testing.T, dir string, c *clock) *Depot {
 
 func begin(t *testing.T, d *Depot, change, audit uint64) *sender {
 	t.Helper()
-	s := &sender{t: t, d: d, o: stream.Opening{Format: stream.Format, ID: stream.NewID(), Set: "0a0b0c0d", Threshold: 3, Key: []byte("wrapped"), Change: change, Audit: audit}}
+	s := &sender{t: t, d: d, o: stream.Opening{Format: stream.Format, ID: stream.NewID(), Set: "0a0b0c0d", Region: "kr", Version: "1", Threshold: 3, Key: []byte("wrapped"), Change: change, Audit: audit}}
 	s.change.Number, s.audit.Number = change, audit
 	var err error
 	if s.key, err = stream.NewKey(bytes.Repeat([]byte{7}, stream.KeySize), s.o.ID); err != nil {
@@ -68,7 +74,7 @@ func (s *sender) frames(kind byte, texts ...string) []byte {
 	h := *s.head(kind)
 	var b []byte
 	for _, text := range texts {
-		f, err := s.key.Seal(kind, h, []byte(text))
+		f, err := s.key.Seal(kind, h, s.other(kind), []byte(text))
 		if err != nil {
 			s.t.Fatal(err)
 		}
@@ -133,11 +139,17 @@ func hashOf(text string) string {
 func bundle(t *testing.T, key *stream.Key, dir, id string, until time.Time) (whole string, texts []string, x Exported) {
 	t.Helper()
 	var out bytes.Buffer
-	x, err := Export(&out, dir, id, until)
+	x, err := Export(&out, dir, Pick{Stream: id, Until: until})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := stream.OpenBundle(&out)
+	whole, texts = unbundle(t, key, &out)
+	return whole, texts, x
+}
+
+func unbundle(t *testing.T, key *stream.Key, out io.Reader) (whole string, texts []string) {
+	t.Helper()
+	b, err := stream.OpenBundle(out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +164,7 @@ func bundle(t *testing.T, key *stream.Key, dir, id string, until time.Time) (who
 	for {
 		f, err := b.Frame()
 		if err == io.EOF {
-			return string(raw), texts, x
+			return string(raw), texts
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -175,7 +187,7 @@ func TestDepot(t *testing.T) {
 	s := begin(t, d, 41, 7)
 	s.send(stream.Audit, "a8")
 	s.send(stream.Change, "c42", "c43")
-	if _, err := Export(io.Discard, dir, "", time.Time{}); !errors.Is(err, ErrNone) {
+	if _, err := Export(io.Discard, dir, Pick{}); !errors.Is(err, ErrNone) {
 		t.Errorf("export without a whole copy: %v", err)
 	}
 	// What comes while a whole copy is on its way is in the same part.
@@ -198,7 +210,7 @@ func TestDepot(t *testing.T) {
 	if _, texts, _ := bundle(t, s.key, dir, "", middle); strings.Join(texts, " ") != "c44" {
 		t.Errorf("until the middle: %q", texts)
 	}
-	if _, err := Export(io.Discard, dir, "", c.now.Add(-3*time.Hour)); !errors.Is(err, ErrNone) {
+	if _, err := Export(io.Discard, dir, Pick{Until: c.now.Add(-3 * time.Hour)}); !errors.Is(err, ErrNone) {
 		t.Errorf("before the first copy: %v", err)
 	}
 
@@ -409,7 +421,14 @@ func TestDamaged(t *testing.T) {
 	d := open(t, dir, c)
 	s := begin(t, d, 0, 0)
 	s.copy("whole")
-	s.send(stream.Change, "one", "two", "three")
+	c.pass(time.Hour)
+	s.send(stream.Change, "one", "two")
+	last := c.now
+	c.pass(time.Hour)
+	at := s.d.cur.size
+	s.send(stream.Change, "three")
+	c.pass(time.Hour)
+	s.send(stream.Audit, "four")
 	d.Close()
 	file := filepath.Join(dir, "streams", s.o.ID, "000001.frames")
 	raw, _ := os.ReadFile(file)
@@ -425,12 +444,27 @@ func TestDamaged(t *testing.T) {
 		if now, _ := os.ReadFile(file); !bytes.Equal(now, b) {
 			t.Errorf("byte %d: the file was changed", at)
 		}
-		if _, err := Export(io.Discard, dir, "", time.Time{}); err == nil {
+		if _, err := Export(io.Discard, dir, Pick{}); err == nil {
 			t.Errorf("byte %d: given out", at)
 		}
 		if _, err := Check(dir); err == nil {
 			t.Errorf("byte %d: not noticed", at)
 		}
+	}
+	// What came before it can be had, if somebody asks for just that.
+	b := bytes.Clone(raw)
+	b[at+20] ^= 1
+	os.WriteFile(file, b, 0o600)
+	if _, err := Export(io.Discard, dir, Pick{}); !errors.Is(err, ErrDamaged) || !strings.Contains(err.Error(), last.Local().Format("15:04:05")) {
+		t.Errorf("it does not say up to when it is good: %v", err)
+	}
+	var out bytes.Buffer
+	x, err := Export(&out, dir, Pick{ToDamage: true})
+	if err != nil || x.Damage == nil || x.Changes != 2 || x.Entries != 0 || !x.Last.Equal(last) {
+		t.Errorf("up to the damage: %+v, %v", x, err)
+	}
+	if _, texts := unbundle(t, s.key, &out); strings.Join(texts, " ") != "one two" {
+		t.Errorf("up to the damage: %q", texts)
 	}
 	os.WriteFile(file, raw, 0o600)
 	os.WriteFile(filepath.Join(dir, "streams", s.o.ID, "000001.copy"), []byte("whale"), 0o600)
@@ -543,9 +577,218 @@ func TestClockAhead(t *testing.T) {
 	ahead = 400 * 24 * time.Hour
 	d.Sweep()
 	d.Sweep()
-	if all, _ := Copies(dir); len(all) != 4 {
+	if all, _, _ := Copies(dir); len(all) != 4 {
 		t.Errorf("%d copies left", len(all))
 	}
 }
 
 func set(t time.Time, by time.Duration) time.Time { return t.Round(0).Add(by) }
+
+// A crash while a stream is being begun. The key node asks for the same
+// one until it gets an answer.
+func TestBegunHalfWay(t *testing.T) {
+	c := &clock{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	dir := t.TempDir()
+	d := open(t, dir, c)
+	a := begin(t, d, 1, 1)
+	a.copy("whole")
+	a.send(stream.Change, "one")
+	next := a.o
+	next.ID = stream.NewID()
+	streams := filepath.Join(dir, dirStreams)
+	// Before it had its name.
+	if err := errors.Join(os.Mkdir(filepath.Join(streams, dirNew), 0o700), os.WriteFile(filepath.Join(streams, dirNew, fileOpening), []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d = open(t, dir, c)
+	if _, err := d.Begin(stream.Begin{Opening: next, After: a.o.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// After that, and before it counted.
+	d.Close()
+	if err := os.WriteFile(filepath.Join(dir, fileCurrent), []byte(a.o.ID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d = open(t, dir, c)
+	if st := d.State(false); st.Stream != a.o.ID {
+		t.Fatalf("%+v", st)
+	}
+	other := next
+	other.Threshold++
+	if _, err := d.Begin(stream.Begin{Opening: other, After: a.o.ID}); !errors.Is(err, ErrStream) {
+		t.Errorf("another one of that name: %v", err)
+	}
+	st, err := d.Begin(stream.Begin{Opening: next, After: a.o.ID})
+	if err != nil || st.Stream != next.ID || st.Change.Number != 1 {
+		t.Fatalf("%+v, %v", st, err)
+	}
+	// A key node in the wrong hands does not get to begin an old one anew.
+	if _, err := d.Begin(stream.Begin{Opening: a.o, After: next.ID}); !errors.Is(err, ErrStream) {
+		t.Errorf("an old one: %v", err)
+	}
+	if _, texts, _ := bundle(t, a.key, dir, a.o.ID, time.Time{}); strings.Join(texts, " ") != "one" {
+		t.Errorf("what the old one has now: %q", texts)
+	}
+}
+
+// A crash of this server: of the last write any pages can be missing. What
+// was acknowledged is there, and the stream goes on after it.
+func TestPagesMissing(t *testing.T) {
+	c := &clock{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	for name, spoil := range map[string]func(b []byte) []byte{
+		"all of them":         func(b []byte) []byte { clear(b); return b },
+		"the first":           func(b []byte) []byte { clear(b[:4096]); return b },
+		"one in the middle":   func(b []byte) []byte { clear(b[4096:8192]); return b },
+		"the last":            func(b []byte) []byte { clear(b[8192:]); return b },
+		"some, and it is cut": func(b []byte) []byte { clear(b[:4096]); return b[:9000] },
+	} {
+		dir := t.TempDir()
+		d := open(t, dir, c)
+		s := begin(t, d, 0, 0)
+		s.copy("whole")
+		s.send(stream.Change, "one", "two")
+		at, good := s.change, d.cur.size
+		file := d.cur.f.Name()
+		s.send(stream.Change, strings.Repeat("a", 5000), strings.Repeat("b", 5000), strings.Repeat("c", 5000))
+		d.Close()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, append(bytes.Clone(raw[:good]), spoil(bytes.Clone(raw[good:]))...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, texts, _ := bundle(t, s.key, dir, "", time.Time{}); strings.Join(texts, " ") != "one two" {
+			t.Errorf("%s: given out: %q", name, texts)
+		}
+		d = open(t, dir, c)
+		if st := d.State(false); st.Change != at {
+			t.Errorf("%s: %+v", name, st)
+		}
+		s.d, s.change = d, at
+		s.send(stream.Change, "three")
+		if _, texts, _ := bundle(t, s.key, dir, "", time.Time{}); strings.Join(texts, " ") != "one two three" {
+			t.Errorf("%s: then: %q", name, texts)
+		}
+	}
+}
+
+// A file of an old stream that cannot be read is in the way of nothing
+// else, and nothing of that stream is cleared away.
+func TestUnreadable(t *testing.T) {
+	for _, name := range []string{"000001.json", fileOpening} {
+		c := &clock{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+		dir := t.TempDir()
+		d := open(t, dir, c)
+		a := begin(t, d, 1, 1)
+		a.copy("whole a")
+		c.pass(time.Hour)
+		b := begin(t, d, 1, 1)
+		b.copy("whole b")
+		b.send(stream.Change, "one")
+		if err := os.WriteFile(filepath.Join(dir, dirStreams, a.o.ID, name), []byte("\x00\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, texts, _ := bundle(t, b.key, dir, "", time.Time{}); strings.Join(texts, " ") != "one" {
+			t.Errorf("%s: given out: %q", name, texts)
+		}
+		if _, err := Export(io.Discard, dir, Pick{Stream: a.o.ID}); !errors.Is(err, ErrNone) || !strings.Contains(err.Error(), a.o.ID) {
+			t.Errorf("%s: that stream: %v", name, err)
+		}
+		if all, err := Check(dir); err == nil || len(all) != 1 {
+			t.Errorf("%s: not noticed: %v", name, err)
+		}
+		gone := filepath.Join(dir, dirStreams, b.o.ID, "000001.start")
+		for range 4 {
+			c.pass(30 * 24 * time.Hour)
+			b.send(stream.Change, "more")
+			b.copy("whole again")
+			if err := d.Sweep(); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: nothing else is cleared away: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, dirStreams, a.o.ID)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A stream began, and there is no whole copy of it yet.
+func TestNewerWithoutACopy(t *testing.T) {
+	c := &clock{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	dir := t.TempDir()
+	d := open(t, dir, c)
+	a := begin(t, d, 1, 1)
+	a.copy("whole")
+	c.pass(time.Hour)
+	b := begin(t, d, 1, 1)
+	b.send(stream.Change, "one")
+	if _, _, x := bundle(t, a.key, dir, "", time.Time{}); x.Stream != a.o.ID || x.Newer != b.o.ID {
+		t.Errorf("not said: %+v", x)
+	}
+	if _, _, x := bundle(t, a.key, dir, a.o.ID, time.Time{}); x.Newer != "" {
+		t.Errorf("said about what was asked for: %+v", x)
+	}
+	b.copy("whole b")
+	if _, _, x := bundle(t, b.key, dir, "", time.Time{}); x.Stream != b.o.ID || x.Newer != "" {
+		t.Errorf("then: %+v", x)
+	}
+}
+
+// What a key node says about itself goes to a log and a screen here.
+func TestWhatAnOpeningSays(t *testing.T) {
+	c := &clock{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	d := open(t, t.TempDir(), c)
+	good := stream.Opening{Format: stream.Format, ID: stream.NewID(), Set: "0a0b0c0d", Region: "kr", Version: "1.2.3-rc1+7", Threshold: 3, Key: []byte("wrapped")}
+	for what, change := range map[string]func(o *stream.Opening){
+		"key shares": func(o *stream.Opening) { o.Set = "0a\n2026/12/01 paired with the key node" },
+		"region":     func(o *stream.Opening) { o.Region = "kr\x1b[2J" },
+		"version":    func(o *stream.Opening) { o.Version = "1 \x1b]0;x\a" },
+		"no region":  func(o *stream.Opening) { o.Region = "" },
+	} {
+		o := good
+		change(&o)
+		if _, err := d.Begin(stream.Begin{Opening: o}); !errors.Is(err, ErrBad) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if _, err := d.Begin(stream.Begin{Opening: good}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A frame says where the other kind was. One that does not fit is not taken.
+func TestTheOtherKind(t *testing.T) {
+	c := &clock{time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	d := open(t, t.TempDir(), c)
+	s := begin(t, d, 3, 7)
+	s.send(stream.Audit, "entry 8")
+	for name, other := range map[string]stream.Head{"before": {Number: 7}, "after": {Number: 9}, "of another": {Number: 8, Mark: stream.Mark{1}}} {
+		f, err := s.key.Seal(stream.Change, s.change, other, []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Add(s.o.ID, bytes.NewReader(f.Append(nil))); !errors.Is(err, ErrNext) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	s.send(stream.Change, "change 4")
+}
+
+// The key of this server is nobody else's to read.
+func TestOwnKeyIsPrivate(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadOwn(dir, "recovery-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, fileOwn), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOwn(dir, "recovery-1"); err == nil {
+		t.Error("a key others can read is used")
+	}
+}

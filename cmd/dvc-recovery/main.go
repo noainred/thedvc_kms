@@ -190,9 +190,12 @@ func status(cfg *Config, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	all, err := depot.Copies(cfg.Dir)
+	all, bad, err := depot.Copies(cfg.Dir)
 	if err != nil {
 		return err
+	}
+	for _, u := range bad {
+		fmt.Fprintf(out, "careful: something here cannot be read: %v\n", u)
 	}
 	if peer == nil {
 		fmt.Fprintln(out, "No key node is paired with this server yet (\"dvc-recovery pair\").")
@@ -222,7 +225,7 @@ func list(out io.Writer, all []depot.Held) error {
 // export makes the file with the rights of whoever runs this, and has it
 // filled with those of the service: nothing in its directory is followed by
 // root.
-func export(cfg *Config, cfgPath, path, before, id string, out io.Writer) (err error) {
+func export(cfg *Config, cfgPath, path string, w wanted, out io.Writer) (err error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -232,12 +235,12 @@ func export(cfg *Config, cfgPath, path, before, id string, out io.Writer) (err e
 			os.Remove(path)
 		}
 	}()
-	cmd := exec.Command("/proc/self/exe", exportInto, "-config", cfgPath, "-before", before, "-stream", id, path)
+	cmd := exec.Command("/proc/self/exe", exportInto, "-config", cfgPath, "-before", w.before, "-stream", w.stream, "-to-damage="+strconv.FormatBool(w.toDamage), path)
 	switch handed, err := become.Hand(cmd, cfg.Dir); {
 	case err != nil:
 		return err
 	case !handed:
-		return fill(f, cfg, path, before, id, out)
+		return fill(f, cfg, path, w, out)
 	}
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = out, &said, []*os.File{f}
@@ -254,15 +257,21 @@ func export(cfg *Config, cfgPath, path, before, id string, out io.Writer) (err e
 // is open as number 3.
 const exportInto = "export-into"
 
-func fill(f *os.File, cfg *Config, path, before, id string, out io.Writer) (err error) {
-	var until time.Time
-	if before != "" {
-		if until, err = parseTime(before); err != nil {
+// wanted is what was asked for.
+type wanted struct {
+	before, stream string
+	toDamage       bool
+}
+
+func fill(f *os.File, cfg *Config, path string, w wanted, out io.Writer) (err error) {
+	p := depot.Pick{ToDamage: w.toDamage}
+	if w.before != "" {
+		if p.Until, err = parseTime(w.before); err != nil {
 			return err
 		}
 	}
-	if id != "" {
-		all, err := depot.Copies(cfg.Dir)
+	if id := w.stream; id != "" {
+		all, _, err := depot.Copies(cfg.Dir)
 		if err != nil {
 			return err
 		}
@@ -278,9 +287,12 @@ func fill(f *os.File, cfg *Config, path, before, id string, out io.Writer) (err 
 		if full == "" {
 			return fmt.Errorf("no stream with a whole copy begins with %q", id)
 		}
-		id = full
+		p.Stream = full
 	}
-	x, err := depot.Export(f, cfg.Dir, id, until)
+	x, err := depot.Export(f, cfg.Dir, p)
+	if errors.Is(err, depot.ErrDamaged) {
+		return fmt.Errorf("%w. With -to-damage, what came before that is given out", err)
+	}
 	if err = errors.Join(err, f.Sync()); err != nil {
 		return err
 	}
@@ -296,6 +308,12 @@ Take it to the server that is to be the key node, and run
 
   kmsd restore %s
 `, path, when(last), when(x.Received), x.Changes, x.Entries, x.Set, filepath.Base(path))
+	if x.Damage != nil {
+		fmt.Fprintf(out, "\ncareful: this is not everything. What came after that is damaged: %v\n", x.Damage)
+	}
+	if x.Newer != "" {
+		fmt.Fprintf(out, "\ncareful: this is not the last that came. The key node began the stream %s after it,\nof which there is no whole copy yet, so that nothing can be restored from it. Compare\nwith the audit log of the key node, if there is anything left of that.\n", x.Newer[:min(8, len(x.Newer))])
+	}
 	return nil
 }
 
@@ -320,10 +338,12 @@ to put another key node together from.
   dvc-recovery check     read the configuration, and stop
   dvc-recovery pair      make a code to pair a key node with this server
   dvc-recovery status    show who sends, and what is here
-  dvc-recovery export [-before TIME] [-stream ID] FILE
+  dvc-recovery export [-before TIME] [-stream ID] [-to-damage] FILE
                          write what "kmsd restore" puts a key node back from:
                          the last of everything, or what was here at a time
-                         such as "2026-12-25 14:30"
+                         such as "2026-12-25 14:30". When something is damaged
+                         nothing is written, unless -to-damage asks for what
+                         came before that
   dvc-recovery verify    read everything that is here and check it
   dvc-recovery version
 
@@ -335,9 +355,13 @@ func run(cmd string, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.Usage = usage
 	cfgPath := fs.String("config", defaultConfigPath, "")
-	before, id, words := new(string), new(string), 0
+	var w wanted
+	words := 0
 	if cmd == "export" || cmd == exportInto {
-		before, id, words = fs.String("before", "", ""), fs.String("stream", "", ""), 1
+		fs.StringVar(&w.before, "before", "", "")
+		fs.StringVar(&w.stream, "stream", "", "")
+		fs.BoolVar(&w.toDamage, "to-damage", false, "")
+		words = 1
 	}
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -359,9 +383,9 @@ func run(cmd string, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "The configuration can be read. This is %s, on %s, keeping %d days in %s.\n", cfg.Name, cfg.Listen, *cfg.KeepDays, cfg.Dir)
 		return nil
 	case "export":
-		return export(cfg, *cfgPath, fs.Arg(0), *before, *id, out)
+		return export(cfg, *cfgPath, fs.Arg(0), w, out)
 	case exportInto:
-		return fill(os.NewFile(3, fs.Arg(0)), cfg, fs.Arg(0), *before, *id, out)
+		return fill(os.NewFile(3, fs.Arg(0)), cfg, fs.Arg(0), w, out)
 	}
 	// What these write belongs to the service.
 	if err := become.Owner(cfg.Dir, false); err != nil {

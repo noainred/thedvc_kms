@@ -230,9 +230,22 @@ func TestRekey(t *testing.T) {
 			if _, err := n.core.RotateKey(tester, VaultKey("kr")); err != nil {
 				t.Fatal(err)
 			}
+			var before uint64
+			journal := func(on bool) {
+				if err := n.store.Update(func(tx *storage.Tx) (err error) { before, err = tx.KeepJournal(on); return err }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			journal(true)
 			if err := n.core.FinishHandover(tester, h.ID, HandoverRekey); err != nil {
 				t.Fatal(err)
 			}
+			// Whoever follows the journal with the shares of before cannot go
+			// on from here.
+			if err := n.store.View(func(tx *storage.Tx) error { _, err := tx.Waiting(before, 1<<20); return err }); !errors.Is(err, storage.ErrOverrun) {
+				t.Errorf("the journal goes on over a new root key: %v", err)
+			}
+			journal(false)
 			if n.core.KeySet() == set {
 				t.Fatal("the root key is the same")
 			}

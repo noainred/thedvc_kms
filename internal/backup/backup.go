@@ -28,6 +28,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/recovery"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -71,6 +72,8 @@ type Manifest struct {
 	AuditHash string    `json:"audit_hash"`
 	StoreSize int64     `json:"store_size"`
 	AuditSize int64     `json:"audit_size"`
+	// Stream is the one to the recovery server that went on then.
+	Stream string `json:"stream,omitempty"`
 }
 
 // Source is what a backup is made of.
@@ -105,6 +108,9 @@ func Write(w io.Writer, s Source) (Manifest, kms.StoredKeyring, error) {
 	m := Manifest{Format: formatOne, Created: s.Now.UTC(), Version: s.Version, Region: s.Region,
 		Set: s.Key.Set(), Threshold: s.Key.Threshold(), AuditSeq: log.Seq, AuditHash: log.Hash,
 		StoreSize: store.Size(), AuditSize: log.Size}
+	if m.Stream, err = recovery.StreamIn(store.Tx()); err != nil {
+		return Manifest{}, nil, err
+	}
 	first, err := json.Marshal(m)
 	if err != nil {
 		return Manifest{}, nil, err
