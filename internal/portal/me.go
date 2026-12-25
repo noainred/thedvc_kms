@@ -64,10 +64,11 @@ var steps = map[string]string{
 	"account.request.approve": "재인증 · 계정 신청 승인", "account.request.reject": "재인증 · 계정 신청 거부",
 	"account.change.request": "재인증 · 계정 변경 요청", "account.change.approve": "재인증 · 계정 변경 승인", "account.change.reject": "재인증 · 계정 변경 거부",
 	"account.unlock": "재인증 · 잠금 해제", "account.otp.start": "재인증 · OTP 재등록", "account.otp.change": "새 OTP 등록",
-	"account.recovery.new": "재인증 · 복구 코드 재발급",
+	"account.recovery.new": "재인증 · 복구 코드 재발급", "account.password.change": "비밀번호 변경",
 }
 
-var means = map[string]string{"password": "비밀번호", "otp": "OTP 앱", "otp+mail": "OTP 앱 · 이메일", "otp+recovery": "OTP 앱 · 복구 코드"}
+var means = map[string]string{"password": "비밀번호", "otp": "OTP 앱", "otp+mail": "OTP 앱 · 이메일", "otp+recovery": "OTP 앱 · 복구 코드",
+	"password+otp": "비밀번호 · OTP 앱"}
 
 func (p *Portal) event(e keyclient.AuthEvent) eventView {
 	v := eventView{At: e.At.In(p.cfg.Location).Format("01-02 15:04:05"), What: steps[e.What], How: means[e.How], From: e.From, Result: "성공", Kind: "g"}
@@ -95,14 +96,16 @@ func (p *Portal) methods(s keyclient.Self) []methodView {
 		}
 		return ""
 	}
-	otp := methodView{Name: "OTP 앱 (TOTP)", Detail: p.day(s.OTPSet) + " 등록", Used: last("otp", "otp+mail", "otp+recovery"),
+	pw := methodView{Name: "비밀번호", Detail: p.day(s.PasswordSet) + " 설정", Used: last("otp+mail", "otp+recovery", "password+otp"),
+		State: "사용 중", Kind: "g", Href: "/me/password", Action: "변경"}
+	otp := methodView{Name: "OTP 앱 (TOTP)", Detail: p.day(s.OTPSet) + " 등록", Used: last("otp", "otp+mail", "otp+recovery", "password+otp"),
 		State: "기본 수단", Kind: "g", Href: "/me/otp", Action: "재등록"}
 	rc := methodView{Name: "복구 코드", Detail: fmt.Sprintf("%d개 남음 · %s 발급", s.RecoveryCodes, p.day(s.RecoverySet)), Used: last("otp+recovery"),
 		State: "보관 중", Href: "/me/recovery", Action: "재발급"}
 	if s.RecoveryCodes == 0 {
 		rc.State, rc.Kind = "모두 사용함", "a"
 	}
-	out := []methodView{otp, rc}
+	out := []methodView{pw, otp, rc}
 	for i := range out {
 		if out[i].UsedMono = out[i].Used != ""; !out[i].UsedMono {
 			// The history holds the last ten times only.
@@ -162,7 +165,7 @@ func (p *Portal) me(w http.ResponseWriter, r *http.Request, me signin.Person) {
 type confirmView struct {
 	view
 	Head, Lead, Action, Button, Warn string
-	IPForm                           bool
+	IPForm, PasswordForm             bool
 	NowIP, IP, Reason                string
 }
 
@@ -281,6 +284,38 @@ func (p *Portal) otpPost(w http.ResponseWriter, r *http.Request, me signin.Perso
 		http.Redirect(w, r, "/me", http.StatusSeeOther)
 	default:
 		p.notice(w, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
+	}
+}
+
+// ---- another password
+
+var passwordConfirm = confirmView{Head: "비밀번호 변경", Lead: "지금 쓰는 비밀번호와 OTP로 본인을 확인하고 새 비밀번호로 바꿉니다.", Action: "/me/password", Button: "비밀번호 바꾸기", PasswordForm: true,
+	Warn: "바꾸면 다른 화면에 로그인된 것은 모두 끝납니다. 바뀐 사실은 메일로도 알려 드립니다. 지금 비밀번호를 잊었다면 보안 관리자에게 MFA 초기화를 요청하세요."}
+
+func (p *Portal) passwordForm(w http.ResponseWriter, r *http.Request, me signin.Person) {
+	p.confirm(w, http.StatusOK, passwordConfirm, "", "")
+}
+
+func (p *Portal) passwordPost(w http.ResponseWriter, r *http.Request, me signin.Person) {
+	f, ok := p.form(w, r)
+	if !ok {
+		return
+	}
+	again := func(status int, text, bad string) { p.confirm(w, status, passwordConfirm, text, bad) }
+	next := f.Get("password")
+	if next != f.Get("password2") {
+		again(http.StatusUnprocessableEntity, "새 비밀번호 두 칸이 서로 다릅니다.", "password")
+		return
+	}
+	err := p.cfg.Keys.ChangePassword(r.Context(), me.Key, f.Get("current"), next, strings.TrimSpace(f.Get("otp")))
+	switch {
+	case err == nil:
+		p.in.Back(w, r, "/me", "비밀번호를 바꿨습니다. 다른 화면의 로그인은 모두 끝났습니다.", false)
+	case keyclient.Mismatch(err):
+		// Which of the two was wrong is not said.
+		again(http.StatusUnprocessableEntity, "지금 비밀번호나 OTP가 맞지 않습니다. 한 번 쓴 OTP는 다시 쓸 수 없으니 다음 번호가 나오면 넣어 주세요. 5번 틀리면 15분 동안 잠깁니다.", "current")
+	default:
+		p.refused(w, r, err, again)
 	}
 }
 

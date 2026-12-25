@@ -549,11 +549,12 @@ func (s *Server) accountRoutes(add route) {
 		}
 		out := struct {
 			accountOut
+			PasswordSet *time.Time          `json:"password_set,omitempty"`
 			OTPSet      *time.Time          `json:"otp_set,omitempty"`
 			RecoverySet *time.Time          `json:"recovery_set,omitempty"`
 			Recent      []account.AuthEvent `json:"recent"`
 			Changes     []changeOut         `json:"changes"`
-		}{accountOut: acctOut(me.AccountInfo), OTPSet: when(me.OTPSet), RecoverySet: when(me.RecoverySet), Recent: me.Recent, Changes: []changeOut{}}
+		}{accountOut: acctOut(me.AccountInfo), PasswordSet: when(me.PasswordSet), OTPSet: when(me.OTPSet), RecoverySet: when(me.RecoverySet), Recent: me.Recent, Changes: []changeOut{}}
 		for _, q := range me.Changes {
 			out.Changes = append(out.Changes, chgOut(q))
 		}
@@ -585,6 +586,18 @@ func (s *Server) accountRoutes(add route) {
 			return nil, err
 		}
 		return done, d.OTPFinish(c.actor, c.door(), in.Session, in.Source, in.OTP)
+	}))
+	add("POST /v1/accounts/self/password", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			Password    string `json:"password"`
+			NewPassword string `json:"new_password"`
+			OTP         string `json:"otp"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return done, d.ChangePassword(c.actor, c.door(), in.Session, in.Source, in.Password, in.NewPassword, in.OTP)
 	}))
 	add("POST /v1/accounts/self/recovery", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {

@@ -580,13 +580,24 @@ func TestAccountRoutes(t *testing.T) {
 		t.Fatalf("new recovery codes: %d", code)
 	}
 
+	const next = "Another-Pass-77?"
+	if code := call(t, portal, "POST", u+"/v1/accounts/self/password", mine(m{"password": pw + "x", "new_password": next, "otp": otp(han)}), nil); code != 403 {
+		t.Fatalf("another password with a wrong one: %d", code)
+	}
+	if code := call(t, monitor, "POST", u+"/v1/accounts/self/password", mine(m{"password": pw, "new_password": next, "otp": otp(han)}), nil); code != 403 {
+		t.Fatalf("another password through a node without that right: %d", code)
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/self/password", mine(m{"password": pw, "new_password": next, "otp": otp(han)}), nil); code != 200 {
+		t.Fatalf("another password: %d", code)
+	}
+
 	// Nothing a person typed or was mailed is in the answers' log or in
 	// the audit log.
 	raw, err := os.ReadFile(filepath.Join(f.dir, "audit.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, secret := range map[string]string{"password": pw, "recovery code": recovery[0], "new recovery code": fresh.RecoveryCodes[0], "session": hs.Session, "OTP seed": strings.SplitN(strings.SplitN(uris[han], "secret=", 2)[1], "&", 2)[0]} {
+	for what, secret := range map[string]string{"password": pw, "new password": next, "recovery code": recovery[0], "new recovery code": fresh.RecoveryCodes[0], "session": hs.Session, "OTP seed": strings.SplitN(strings.SplitN(uris[han], "secret=", 2)[1], "&", 2)[0]} {
 		if strings.Contains(string(raw), secret) {
 			t.Errorf("the audit log holds the %s", what)
 		}

@@ -252,7 +252,7 @@ func (d *Directory) ActivationFinish(a kms.Actor, code, password, otp string) ([
 		}
 		acct.Password, acct.OTP, acct.OTPStep, acct.PendingOTP = pwCipher, otpCipher, step, ""
 		acct.Recovery, acct.RecoveryLeft, acct.ActivationID = rcCipher, len(shown), ""
-		acct.OTPSet, acct.RecoverySet = now, now
+		acct.PasswordSet, acct.OTPSet, acct.RecoverySet = now, now, now
 		acct.State, acct.Activated = StateActivated, now
 		out := outcome{action: action, target: act.Email, detail: map[string]string{"ip": acct.IP}}
 		// After an MFA reset, those who approved the reset are told, not

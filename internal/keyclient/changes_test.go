@@ -120,6 +120,17 @@ func TestAccountsThroughTheClient(t *testing.T) {
 		t.Fatalf("new recovery codes: %d %v", len(codes), err)
 	}
 
+	pw := n.Password(han.Email)
+	if err := c.ChangePassword(ctx, ph, pw+"x", "Another-Pass-77?", n.NextOTP(han.Email)); !keyclient.Mismatch(err) {
+		t.Fatalf("another password with a wrong one: %v", err)
+	}
+	if err := c.ChangePassword(ctx, ph, pw, pw, n.NextOTP(han.Email)); !keyclient.Invalid(err) || keyclient.Reason(err) != "password.same" {
+		t.Fatalf("the same password: %v", err)
+	}
+	if err := c.ChangePassword(ctx, ph, pw, "Another-Pass-77?", n.NextOTP(han.Email)); err != nil {
+		t.Fatal(err)
+	}
+
 	// Closing and opening an account.
 	if err := c.Lock(ctx, pp, han.Email, "확인 중"); err != nil {
 		t.Fatal(err)

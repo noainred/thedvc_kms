@@ -106,7 +106,7 @@ func (c *Client) RejectChange(ctx context.Context, p Person, id, otp, reason str
 type AuthEvent struct {
 	At   time.Time `json:"at"`
 	What string    `json:"what"`
-	How  string    `json:"how"` // password, otp, otp+mail, otp+recovery
+	How  string    `json:"how"` // password, otp, otp+mail, otp+recovery, password+otp
 	From string    `json:"from"`
 	OK   bool      `json:"ok"`
 }
@@ -114,6 +114,7 @@ type AuthEvent struct {
 // Self is an account as its owner sees it.
 type Self struct {
 	Account
+	PasswordSet *time.Time      `json:"password_set"`
 	OTPSet      *time.Time      `json:"otp_set"`
 	RecoverySet *time.Time      `json:"recovery_set"`
 	Recent      []AuthEvent     `json:"recent"`  // newest first
@@ -148,6 +149,16 @@ func (c *Client) OTPFinish(ctx context.Context, p Person, otp string) error {
 		Person
 		OTP string `json:"otp"`
 	}{p, otp}, nil)
+}
+
+// ChangePassword puts another password in the place of the current one.
+func (c *Client) ChangePassword(ctx context.Context, p Person, current, next, otp string) error {
+	return c.post(ctx, "/v1/accounts/self/password", struct {
+		Person
+		Password    string `json:"password"`
+		NewPassword string `json:"new_password"`
+		OTP         string `json:"otp"`
+	}{p, current, next, otp}, nil)
 }
 
 // NewRecoveryCodes asks for new recovery codes; the old ones are void.

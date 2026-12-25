@@ -595,7 +595,8 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 			// is logged in as it is logged in no longer. It is set up anew
 			// with the code mailed to its own address, like a new account.
 			subj.Password, subj.OTP, subj.PendingOTP, subj.Recovery, subj.RecoveryLeft = "", "", "", "", 0
-			subj.OTPSet, subj.RecoverySet, subj.PendingBy, subj.PendingUntil = time.Time{}, time.Time{}, "", time.Time{}
+			subj.PasswordSet, subj.OTPSet, subj.RecoverySet = time.Time{}, time.Time{}, time.Time{}
+			subj.PendingBy, subj.PendingUntil = "", time.Time{}
 			subj.Failures, subj.LockedUntil = 0, time.Time{}
 			subj.State, subj.ResetBy = StateActivating, by
 			if err := putActivation(tx, subj, is); err != nil {

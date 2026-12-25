@@ -263,7 +263,7 @@ func TestTexts(t *testing.T) {
 	kinds := []string{account.MailSignupCode, account.MailReceipt, account.MailApprovalRequest, account.MailApproved, account.MailRejected, account.MailLoginCode,
 		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest,
 		account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult, account.MailMFAReset,
-		account.MailOTPChanged, account.MailRecoveryNew, account.MailUndelivered}
+		account.MailOTPChanged, account.MailPassword, account.MailRecoveryNew, account.MailUndelivered}
 	for _, kind := range kinds {
 		m := base
 		m.Kind = kind

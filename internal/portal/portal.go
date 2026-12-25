@@ -49,6 +49,7 @@ type Keys interface {
 	Self(ctx context.Context, p keyclient.Person) (keyclient.Self, error)
 	OTPStart(ctx context.Context, p keyclient.Person, otp string) (keyclient.Activation, error)
 	OTPFinish(ctx context.Context, p keyclient.Person, otp string) error
+	ChangePassword(ctx context.Context, p keyclient.Person, current, next, otp string) error
 	NewRecoveryCodes(ctx context.Context, p keyclient.Person, otp string) ([]string, error)
 	AskChange(ctx context.Context, p keyclient.Person, otp string, in keyclient.Change) (keyclient.ChangeReceipt, error)
 }
@@ -172,6 +173,8 @@ func (p *Portal) Handler() http.Handler {
 	mux.HandleFunc("GET /me", p.in.Page(p.me))
 	mux.HandleFunc("GET /me/otp", p.in.Page(p.otpForm))
 	mux.HandleFunc("POST /me/otp", p.in.Page(p.otpPost))
+	mux.HandleFunc("GET /me/password", p.in.Page(p.passwordForm))
+	mux.HandleFunc("POST /me/password", p.in.Page(p.passwordPost))
 	mux.HandleFunc("GET /me/recovery", p.in.Page(p.recoveryForm))
 	mux.HandleFunc("POST /me/recovery", p.in.Page(p.recoveryPost))
 	mux.HandleFunc("POST /me/recovery/done", p.in.Page(p.recoveryDone))
@@ -259,6 +262,7 @@ var faults = map[string][2]string{
 	"reason.characters":     {"reason", "신청 사유에 쓸 수 없는 문자가 있습니다."},
 	"approvers":             {"", "결재할 사람이 모자라 지금은 신청할 수 없습니다. 보안 관리자에게 알려 주세요."},
 	"password":              {"password", "비밀번호는 12자 이상이고 영문, 숫자, 기호를 모두 포함해야 합니다."},
+	"password.same":         {"password", "지금 쓰는 비밀번호와 다르게 정해 주세요."},
 }
 
 // say turns the key node's refusal into what the page says, the field

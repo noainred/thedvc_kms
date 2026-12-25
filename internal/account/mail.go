@@ -22,14 +22,15 @@ const (
 
 	// Changes to an account that exists: its IP, its roles, its approval
 	// right, its MFA. The board names them; they are worded in the mailer.
-	MailChangeReceipt = "change-receipt" // to who asked, with the approvers
-	MailChangeRequest = "change-request" // to every approver who may decide it
-	MailChangeNotice  = "change-notice"  // to the account it is about, when someone else asked
-	MailChangeResult  = "change-result"  // to who asked and to the account it is about
-	MailMFAReset      = "mfa-reset"      // to the account, with a new activation code
-	MailOTPChanged    = "otp-changed"    // to the account, when it registered another OTP app
-	MailRecoveryNew   = "recovery-new"   // to the account, when it had new recovery codes made
-	MailUndelivered   = "undelivered"    // to the operators: a mail could not be delivered
+	MailChangeReceipt = "change-receipt"   // to who asked, with the approvers
+	MailChangeRequest = "change-request"   // to every approver who may decide it
+	MailChangeNotice  = "change-notice"    // to the account it is about, when someone else asked
+	MailChangeResult  = "change-result"    // to who asked and to the account it is about
+	MailMFAReset      = "mfa-reset"        // to the account, with a new activation code
+	MailOTPChanged    = "otp-changed"      // to the account, when it registered another OTP app
+	MailPassword      = "password-changed" // to the account, when it chose another password
+	MailRecoveryNew   = "recovery-new"     // to the account, when it had new recovery codes made
+	MailUndelivered   = "undelivered"      // to the operators: a mail could not be delivered
 )
 
 // Mail is one mail to send. What it says is put into words by the mailer;

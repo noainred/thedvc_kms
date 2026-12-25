@@ -52,6 +52,9 @@ func (refuser) OTPStart(context.Context, keyclient.Person, string) (keyclient.Ac
 	return keyclient.Activation{OTPURI: "otpauth://totp/x?secret=AAAA"}, nil
 }
 func (refuser) OTPFinish(context.Context, keyclient.Person, string) error { return errRefused }
+func (refuser) ChangePassword(context.Context, keyclient.Person, string, string, string) error {
+	return errRefused
+}
 func (refuser) NewRecoveryCodes(context.Context, keyclient.Person, string) ([]string, error) {
 	return []string{"<b>", "AAAAA-BBBBB"}, nil
 }
@@ -88,13 +91,14 @@ func FuzzRequest(f *testing.F) {
 	f.Add("POST", "/signup", "name=<script>alert(1)</script>&email=\"><svg onload=x>", "", "")
 	f.Add("GET", "/static/../templates/layout.html", "", "", "")
 	f.Add("POST", "/activate/done", "%zz", "x", "y")
-	for _, path := range []string{"/me", "/me/otp", "/me/recovery", "/me/ip", "/login", "/login/code?with=recovery"} {
+	for _, path := range []string{"/me", "/me/otp", "/me/password", "/me/recovery", "/me/ip", "/login", "/login/code?with=recovery"} {
 		f.Add("GET", path, "", cookieSession, stubSession)
 	}
 	f.Add("GET", "/me", "", cookieSession, "x")
 	f.Add("POST", "/login", "email=a@corp.example&password=x", "", "")
 	f.Add("POST", "/me/otp", "action=start&otp=123456", cookieSession, stubSession)
 	f.Add("POST", "/me/otp", "action=finish&otp=123456", cookieSession, stubSession)
+	f.Add("POST", "/me/password", "current=a&password=<b>&password2=<b>&otp=1", cookieSession, stubSession)
 	f.Add("POST", "/me/recovery", "otp=123456", cookieSession, stubSession)
 	f.Add("POST", "/me/ip", "otp=1&ip=<b>&reason=\"><svg onload=x>", cookieSession, stubSession)
 	f.Add("POST", "/logout", "", cookieSession, stubSession)

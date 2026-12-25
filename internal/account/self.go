@@ -20,6 +20,7 @@ const PendingOTPTTL = 10 * time.Minute
 // SelfInfo is an account as its owner sees it.
 type SelfInfo struct {
 	AccountInfo
+	PasswordSet time.Time
 	OTPSet      time.Time
 	RecoverySet time.Time
 	Recent      []AuthEvent  // newest first
@@ -70,7 +71,7 @@ func (d *Directory) Self(a kms.Actor, door, token, source string) (SelfInfo, err
 		if err != nil {
 			return err
 		}
-		out = SelfInfo{AccountInfo: acct.info(), OTPSet: acct.OTPSet, RecoverySet: acct.RecoverySet}
+		out = SelfInfo{AccountInfo: acct.info(), PasswordSet: acct.PasswordSet, OTPSet: acct.OTPSet, RecoverySet: acct.RecoverySet}
 		for i := len(acct.Recent) - 1; i >= 0; i-- {
 			out.Recent = append(out.Recent, acct.Recent[i])
 		}
@@ -195,18 +196,104 @@ func (d *Directory) OTPFinish(a kms.Actor, door, token, source, otp string) erro
 		acct.OTP, acct.OTPStep, acct.OTPSet = cipher, step, now
 		acct.PendingOTP, acct.PendingBy, acct.PendingUntil, acct.PendingTries = "", "", time.Time{}, 0
 		acct.note(AuthEvent{At: now, What: action, How: "otp", From: a.From, OK: true})
-		mine := keyOf(token)
-		if err := each(tx, storage.BucketAcctAux, auxSession, func(key string, s *session) error {
-			if s.Email != id.Email || key == auxSession+mine {
+		if err := endOthers(tx, id.Email, token); err != nil {
+			return outcome{}, err
+		}
+		out := outcome{action: action, target: id.Email}
+		out.mails = []Mail{{Kind: MailOTPChanged, To: id.Email, Name: acct.Name, Account: id.Email, At: now}}
+		return out, put(tx, storage.BucketAccounts, id.Email, acct)
+	})
+}
+
+// endOthers ends every session of an account but the one with the token.
+func endOthers(tx *storage.Tx, email, token string) error {
+	mine := auxSession + keyOf(token)
+	return each(tx, storage.BucketAcctAux, auxSession, func(key string, s *session) error {
+		if s.Email != email || key == mine {
+			return nil
+		}
+		return tx.Delete(storage.BucketAcctAux, key)
+	})
+}
+
+// ChangePassword puts another password in the place of the one in use.
+// It takes the current one and an OTP: neither a browser left open nor a
+// password somebody else has come to know is enough. A wrong password
+// counts towards the lock as it does at a login, and the OTP that came
+// with it is used up. The account's other sessions end, and logins that
+// got as far as the second step with the old password are void.
+func (d *Directory) ChangePassword(a kms.Actor, door, token, source, current, next, otp string) error {
+	id, err := d.Session(a, door, token, source)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	const action = "account.password.change"
+	a.From = sourceOf(source)
+	if err := CheckPassword(next); err != nil {
+		return err
+	}
+	if next == current {
+		return invalidAs("password.same", "the new password is the one in use")
+	}
+	who, step, err := d.reauth(a, id.Email, otp, action, id.Email, func(*account) bool { return true })
+	if err != nil {
+		return err
+	}
+	stored, err := d.open(a, "password", who.Email, who.Password)
+	if err != nil {
+		return err
+	}
+	right := d.checkPassword(stored, current)
+	wipe(stored)
+	now := d.now().UTC()
+	if !right {
+		return d.change(a, func(tx *storage.Tx) (outcome, error) {
+			acct, err := get[account](tx, storage.BucketAccounts, who.Email)
+			if err != nil {
+				return outcome{}, err
+			}
+			acct.OTPStep = step
+			if err := put(tx, storage.BucketAccounts, who.Email, acct); err != nil {
+				return outcome{}, err
+			}
+			out := outcome{action: action, target: who.Email, result: ErrCode, detail: map[string]string{"account": who.Email, "reason": "wrong current password"}}
+			return out, countFailure(tx, who.Email, AuthEvent{At: now, What: action, How: "password", From: a.From}, &out)
+		})
+	}
+	hash, err := d.hashPassword(next)
+	if err != nil {
+		return err
+	}
+	defer wipe(hash)
+	cipher, err := d.seal(a, "password", who.Email, hash)
+	if err != nil {
+		return err
+	}
+	return d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, How: "password+otp", From: a.From}); err != nil {
+			return outcome{}, err
+		}
+		acct, err := get[account](tx, storage.BucketAccounts, who.Email)
+		if err != nil {
+			return outcome{}, err
+		}
+		acct.Password, acct.PasswordSet = cipher, now
+		if err := endOthers(tx, who.Email, token); err != nil {
+			return outcome{}, err
+		}
+		if err := each(tx, storage.BucketAcctAux, auxTicket, func(key string, t *ticket) error {
+			if t.Email != who.Email {
 				return nil
 			}
 			return tx.Delete(storage.BucketAcctAux, key)
 		}); err != nil {
 			return outcome{}, err
 		}
-		out := outcome{action: action, target: id.Email}
-		out.mails = []Mail{{Kind: MailOTPChanged, To: id.Email, Name: acct.Name, Account: id.Email, At: now}}
-		return out, put(tx, storage.BucketAccounts, id.Email, acct)
+		out := outcome{action: action, target: who.Email}
+		out.mails = []Mail{{Kind: MailPassword, To: who.Email, Name: acct.Name, Account: who.Email, At: now}}
+		return out, put(tx, storage.BucketAccounts, who.Email, acct)
 	})
 }
 

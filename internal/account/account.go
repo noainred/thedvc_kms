@@ -274,6 +274,7 @@ type account struct {
 	Failures     int       `json:"failures,omitempty"`
 	LockedUntil  time.Time `json:"locked_until,omitempty"`
 
+	PasswordSet  time.Time   `json:"password_set,omitempty"`  // when the password in use was chosen
 	OTPSet       time.Time   `json:"otp_set,omitempty"`       // when the OTP in use was registered
 	RecoverySet  time.Time   `json:"recovery_set,omitempty"`  // when the recovery codes were issued
 	PendingUntil time.Time   `json:"pending_until,omitempty"` // a new OTP being registered from the settings page
@@ -288,7 +289,7 @@ type account struct {
 type AuthEvent struct {
 	At   time.Time `json:"at"`
 	What string    `json:"what"`           // the action of the audit record: account.login, account.request.approve, …
-	How  string    `json:"how"`            // password, otp, otp+mail, otp+recovery
+	How  string    `json:"how"`            // password, otp, otp+mail, otp+recovery, password+otp
 	From string    `json:"from,omitempty"` // the address it came from
 	OK   bool      `json:"ok"`
 }

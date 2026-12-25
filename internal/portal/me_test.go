@@ -54,7 +54,7 @@ func TestOwnSettings(t *testing.T) {
 	t.Parallel()
 	r := newMember(t)
 	// Without a login there is nothing to see or do.
-	for _, path := range []string{"/me", "/me/otp", "/me/recovery", "/me/ip"} {
+	for _, path := range []string{"/me", "/me/otp", "/me/password", "/me/recovery", "/me/ip"} {
 		if _, page, _ := r.get(path); !strings.Contains(page, "<h1>로그인</h1>") {
 			t.Errorf("%s without a login is not the login page", path)
 		}
@@ -74,7 +74,7 @@ func TestOwnSettings(t *testing.T) {
 	page = r.login(han)
 	keep(t, "me", page)
 	clean(t, "me", page)
-	has(t, "own settings", page, "han.dr", hanIP, "OTP 앱 (TOTP)", "6개 남음", "보관 중", "OTP 앱 · 이메일", "127.0.0.1", "접속 IP 변경 신청", contact)
+	has(t, "own settings", page, "han.dr", hanIP, "비밀번호", "OTP 앱 (TOTP)", "6개 남음", "보관 중", "OTP 앱 · 이메일", "127.0.0.1", "접속 IP 변경 신청", contact)
 	lacks(t, "own settings", page, "내 변경 요청", "jung.ciso", "FIDO2 보안키", "방화벽 적용됨")
 
 	// Out, and the session is no longer good for anybody who kept it.
@@ -180,6 +180,49 @@ func TestAnotherAuthenticatorApp(t *testing.T) {
 	}
 	if _, page, _ = r.get("/me/otp"); strings.Contains(page, "<svg xmlns") {
 		t.Error("the QR code is still shown after giving up")
+	}
+}
+
+func TestAnotherPassword(t *testing.T) {
+	t.Parallel()
+	r := newMember(t)
+	r.login(han)
+	other := r.client.Jar
+	r.login(han)
+	_, page, _ := r.get("/me/password")
+	keep(t, "password", page)
+	clean(t, "password", page)
+	const next = "Another-Pass-77?"
+	change := func(current, a, b, otp string) (int, string) {
+		status, page, _ := r.post("/me/password", url.Values{"current": {current}, "password": {a}, "password2": {b}, "otp": {otp}})
+		for _, typed := range []string{current, a} {
+			if strings.Contains(page, typed) {
+				t.Errorf("the page gives back a password")
+			}
+		}
+		return status, page
+	}
+	for _, c := range []struct{ what, current, a, b, otp, want string }{
+		{"two that differ", hanPassword, next, next + "x", r.node.NextOTP(han), "서로 다릅니다"},
+		{"a weak one", hanPassword, "short-1", "short-1", r.node.NextOTP(han), "12자 이상이고"},
+		{"the same one", hanPassword, hanPassword, hanPassword, r.node.NextOTP(han), "다르게 정해 주세요"},
+		{"a wrong OTP", hanPassword, next, next, "000000", "지금 비밀번호나 OTP가 맞지 않습니다"},
+		{"a wrong password", hanPassword + "x", next, next, r.node.NextOTP(han), "지금 비밀번호나 OTP가 맞지 않습니다"},
+	} {
+		if status, page := change(c.current, c.a, c.b, c.otp); status != http.StatusUnprocessableEntity || !strings.Contains(page, c.want) {
+			t.Errorf("%s: %d", c.what, status)
+		}
+	}
+	_, page = change(hanPassword, next, next, r.node.NextOTP(han))
+	has(t, "after the change", page, "비밀번호를 바꿨습니다", "비밀번호 변경", "비밀번호 · OTP 앱")
+	r.node.WaitMail(han, `비밀번호가 바뀌었습니다`)
+	mine := r.client.Jar
+	r.client.Jar = other
+	_, page, _ = r.get("/me")
+	has(t, "the other browser", page, "로그인 시간이 끝났습니다")
+	r.client.Jar = mine
+	if text := r.logText() + r.node.Audit(); strings.Contains(text, next) || strings.Contains(text, hanPassword) {
+		t.Error("a log holds a password")
 	}
 }
 

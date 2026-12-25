@@ -233,6 +233,106 @@ func TestNewRecoveryCodes(t *testing.T) {
 	}
 }
 
+func TestAnotherPassword(t *testing.T) {
+	r := ready(t)
+	r.account()
+	console := r.login(DoorConsole, han, hanIP)
+	id := r.login(DoorPortal, han, cafe)
+	const next = "Another-Pass-77?"
+	change := func(current, to, otp string) error {
+		return r.d.ChangePassword(portal, DoorPortal, id.Session, cafe, current, to, otp)
+	}
+	r.mails = nil
+	otp := r.otp(han)
+	if err := change(goodPassword, "short-1", otp); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("a weak one: %v", err)
+	}
+	if err := change(goodPassword, goodPassword, otp); Reason(err) != "password.same" {
+		t.Fatalf("the same one: %v", err)
+	}
+	if err := change(goodPassword, next, "000000"); !errors.Is(err, ErrCode) {
+		t.Fatalf("a wrong OTP: %v", err)
+	}
+	// A wrong password uses the OTP up, so that one OTP is one guess.
+	if err := change(goodPassword+"x", next, otp); !errors.Is(err, ErrCode) {
+		t.Fatalf("a wrong password: %v", err)
+	}
+	if err := change(goodPassword, next, otp); !errors.Is(err, ErrCode) {
+		t.Fatalf("the same OTP again: %v", err)
+	}
+	if err := r.d.ChangePassword(portal, DoorPortal, id.Session, "198.51.100.7", goodPassword, next, r.otp(han)); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("from another address: %v", err)
+	}
+	r.noMail(MailPassword, han)
+
+	id = r.login(DoorPortal, han, cafe)
+	console = r.login(DoorConsole, han, hanIP)
+	// Someone who has the old password is waiting at the second step.
+	tk, err := r.d.LoginStart(portal, DoorPortal, han, goodPassword, "198.51.100.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := r.mail(MailLoginCode, han).Code
+	if err := change(goodPassword, next, r.otp(han)); err != nil {
+		t.Fatal(err)
+	}
+	r.mail(MailPassword, han)
+	if s := r.self(id, cafe); s.PasswordSet != r.clock.UTC() || !s.Recent[0].OK || s.Recent[0].How != "password+otp" {
+		t.Fatalf("self afterwards: %v %+v", s.PasswordSet, s.Recent[0])
+	}
+	if _, err := r.d.Session(portal, DoorConsole, console.Session, hanIP); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("another session: %v", err)
+	}
+	if _, err := r.d.LoginFinish(portal, DoorPortal, tk, r.otp(han), code, "", "198.51.100.7"); err == nil {
+		t.Fatal("a login begun with the old password went through")
+	}
+	in := func(password string) error {
+		r.tick(time.Minute)
+		r.mails = nil
+		tk, err := r.d.LoginStart(portal, DoorPortal, han, password, cafe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := "000000"
+		for _, m := range r.mails {
+			if m.Kind == MailLoginCode {
+				code = m.Code
+			}
+		}
+		_, err = r.d.LoginFinish(portal, DoorPortal, tk, r.otp(han), code, "", cafe)
+		return err
+	}
+	if err := in(goodPassword); err == nil {
+		t.Fatal("the old password still logs in")
+	}
+	if err := in(next); err != nil {
+		t.Fatalf("the new password: %v", err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(r.dir, "audit.log"))
+	if strings.Contains(string(raw), next) || strings.Contains(string(raw), goodPassword) {
+		t.Fatal("a password is in the audit log")
+	}
+	r.audited(`"action":"account.password.change"`, `"reason":"wrong current password"`)
+}
+
+// Guessing the password from an open session locks the account like
+// guessing it at the login does.
+func TestGuessingFromASessionLocks(t *testing.T) {
+	r := ready(t)
+	r.account()
+	id := r.login(DoorPortal, han, cafe)
+	r.mails = nil
+	for i := 0; i < LoginFailures; i++ {
+		if err := r.d.ChangePassword(portal, DoorPortal, id.Session, cafe, "Wrong-Password-1!", "Another-Pass-77?", r.otp(han)); !errors.Is(err, ErrCode) {
+			t.Fatalf("guess %d: %v", i, err)
+		}
+	}
+	r.mail(MailLocked, park)
+	if err := r.d.ChangePassword(portal, DoorPortal, id.Session, cafe, goodPassword, "Another-Pass-77?", r.otp(han)); !errors.Is(err, ErrCode) {
+		t.Fatalf("the right one while locked: %v", err)
+	}
+}
+
 // Through the portal, open to any address, nobody asks about another
 // account, whatever their role.
 func TestThePortalTakesOnlyIPChanges(t *testing.T) {

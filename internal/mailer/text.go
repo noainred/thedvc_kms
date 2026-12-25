@@ -192,6 +192,10 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		subject = "OTP가 다시 등록됐습니다"
 		add("%s 계정의 OTP가 %s에 다시 등록됐습니다. 앞서 쓰던 인증 앱의 번호는 더 쓸 수 없습니다.", short(m.Account), at)
 		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
+	case account.MailPassword:
+		subject = "비밀번호가 바뀌었습니다"
+		add("%s 계정의 비밀번호가 %s에 바뀌었습니다. 앞의 비밀번호는 더 쓸 수 없고, 다른 화면에 로그인돼 있던 것은 모두 로그아웃됐습니다.", short(m.Account), at)
+		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
 	case account.MailRecoveryNew:
 		subject = "복구 코드가 다시 발급됐습니다"
 		add("%s 계정의 복구 코드가 %s에 다시 발급됐습니다. 앞서 받은 복구 코드는 모두 쓸 수 없습니다.", short(m.Account), at)
