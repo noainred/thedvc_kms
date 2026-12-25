@@ -232,11 +232,7 @@ func TestScrubUnderLoad(t *testing.T) {
 				}); err != nil {
 					t.Error(err)
 				}
-				s.View(func(tx *Tx) error {
-					// A read within a read must not wait for a scrub that
-					// waits for it.
-					return s.View(func(tx *Tx) error { tx.Get(BucketSys, "a"); return nil })
-				})
+				s.View(func(tx *Tx) error { tx.Get(BucketSys, "a"); return nil })
 				if i%20 == 0 {
 					if snap, err := s.Snapshot(func() error { return nil }); err != nil {
 						t.Error(err)
@@ -277,5 +273,32 @@ func TestScrubUnderLoad(t *testing.T) {
 	s.View(func(tx *Tx) error { return tx.ForEach(BucketVault, func(string, []byte) error { n++; return nil }) })
 	if n != workers*each {
 		t.Fatalf("%d of %d changes are left", n, workers*each)
+	}
+}
+
+// The file grows past what it was mapped with while a backup is read from
+// it. Nobody waits for the backup to end.
+func TestGrowsWhileItIsRead(t *testing.T) {
+	s, _ := open(t)
+	snap, err := s.Snapshot(func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		for i := 0; i < 64 && err == nil; i++ {
+			err = s.Update(func(tx *Tx) error { return tx.Put(BucketVault, fmt.Sprint(i), make([]byte, 64<<10)) })
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("a change waits for a backup that is being read")
 	}
 }

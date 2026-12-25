@@ -21,9 +21,10 @@ const (
 	BucketChanges  = "account-changes"  // requests to change an account: its IP, its roles, its approval right, its MFA
 	BucketAcctAux  = "account-aux"      // counters, activation codes, login tickets, sessions, mail delivery states
 	BucketMail     = "mail"             // the key node's encrypted login at the mail server
+	BucketNodes    = "nodes"            // the certificates of the node CA and of the nodes
 )
 
-var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketChanges, BucketAcctAux, BucketMail}
+var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketChanges, BucketAcctAux, BucketMail, BucketNodes}
 
 // Store is an open store file.
 type Store struct {
@@ -46,9 +47,15 @@ type Store struct {
 // it finds then.
 var ErrInDoubt = errors.New("storage: the disk did not confirm a change; whether it was kept shows only after the next start")
 
+// options are how a store file is opened. The library maps the file into
+// memory, and when the file outgrows that, a change waits for everyone who
+// reads, and everyone who comes to read waits for the change. The address
+// space for a far larger file than a key node will have costs nothing.
+var options = bolt.Options{Timeout: 2 * time.Second, InitialMmapSize: 256 << 20}
+
 // Open opens the store at path, creating it if it does not exist.
 func Open(path string) (*Store, error) {
-	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 2 * time.Second})
+	db, err := bolt.Open(path, 0o600, &options)
 	if err != nil {
 		return nil, fmt.Errorf("storage: opening %s: %w", path, err)
 	}
@@ -74,8 +81,10 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// View runs fn in a read-only transaction.
+// View runs fn in a read-only transaction. There must be no other
+// transaction inside fn: it could wait for a change that waits for fn.
 func (s *Store) View(fn func(*Tx) error) error {
+	defer s.enter()()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.db.View(func(tx *bolt.Tx) error { return fn(&Tx{tx}) })
@@ -83,8 +92,9 @@ func (s *Store) View(fn func(*Tx) error) error {
 
 // Update runs fn in a read-write transaction. The changes are kept only if
 // fn returns nil; any error undoes all of them, with one exception:
-// ErrInDoubt.
+// ErrInDoubt. There must be no other transaction inside fn.
 func (s *Store) Update(fn func(*Tx) error) error {
+	defer s.enter()()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.InDoubt() {

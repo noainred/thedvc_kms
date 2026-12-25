@@ -47,8 +47,8 @@ func (s *Store) Scrub() error {
 	if !s.ScrubDue() {
 		return nil
 	}
-	// Not Lock: it would keep out those who come after it while it waits
-	// for those before, and a reader who reads within a read never ends.
+	// Not Lock: it would keep out everybody who comes while it waits for
+	// those before, and one of them may be a backup being written.
 	for end := time.Now().Add(scrubWait); !s.mu.TryLock(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			return errors.New("storage: the store is in use; it is written anew later")
@@ -62,7 +62,7 @@ func (s *Store) Scrub() error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("storage: %w", err)
 	}
-	next, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 2 * time.Second})
+	next, err := bolt.Open(path, 0o600, &options)
 	if err != nil {
 		return fmt.Errorf("storage: writing the store anew: %w", err)
 	}
