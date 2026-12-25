@@ -387,6 +387,12 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 			return out, nil
 		}
 		acct.Before, acct.State, acct.LockReason = acct.State, StateLocked, reason
+		// Whoever is logged in as this account is logged in no longer.
+		ended, err := endSessions(tx, func(s *session) bool { return s.Email == email })
+		if err != nil {
+			return outcome{}, err
+		}
+		out.detail["sessions_ended"] = strconv.Itoa(ended)
 		return out, put(tx, storage.BucketAccounts, email, acct)
 	})
 }
@@ -490,6 +496,8 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		why = "no source address"
 	case door == DoorConsole && src != acct.IP:
 		why = "not the account's IP"
+	case door == DoorConsole && !consoleRole(acct):
+		why = "no role for the console"
 	}
 	raw, err := d.random(32)
 	if err != nil {
@@ -628,7 +636,7 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 		}
 		return Identity{}, d.refuse(a, action, "", "the first step had failed", ErrCode)
 	}
-	if !acct.usable() || acct.lockedAt(now) {
+	if !acct.usable() || acct.lockedAt(now) || (door == DoorConsole && !consoleRole(acct)) {
 		return Identity{}, d.refuse(a, action, t.Email, "the account cannot log in now", ErrCode)
 	}
 	seed, err := d.open(a, "otp", acct.Email, acct.OTP)
@@ -705,8 +713,12 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 			out.detail["recovery_left"] = strconv.Itoa(len(left))
 		}
 		acct.LastLogin = now
+		token, err := d.newSession(tx, acct, t.Door, t.Source, now, &out)
+		if err != nil {
+			return outcome{}, err
+		}
 		id = Identity{Door: t.Door, Email: acct.Email, Name: acct.Name, Roles: append([]string{}, acct.Roles...),
-			Approver: acct.Approver, IP: acct.IP, FirstLogin: first}
+			Approver: acct.Approver, IP: acct.IP, FirstLogin: first, Session: token, Until: now.Add(SessionIdle)}
 		if err := tx.Delete(storage.BucketAcctAux, key); err != nil {
 			return outcome{}, err
 		}

@@ -37,6 +37,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/portal"
+	"github.com/noainred/thedvc_kms/internal/web"
 )
 
 var version = "dev"
@@ -131,7 +132,7 @@ func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, e
 // serve runs the portal until ctx is done. If ready is not nil it gets
 // the address the portal listens on once it does.
 func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
-	locked, noCore := harden()
+	locked, noCore := web.Harden()
 	if !locked {
 		log.Print("warning: memory is not locked; a password in a request could reach swap. Give the service CAP_IPC_LOCK or raise its memlock limit")
 	}

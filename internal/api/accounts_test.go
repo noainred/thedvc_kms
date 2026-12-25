@@ -116,7 +116,8 @@ func TestAccountRoutes(t *testing.T) {
 		{"name": "김○○", "email": "kim.storage@corp.example", "phone": "02-555-0103", "ip": "10.20.1.15", "roles": []string{"user", "operator"}, "approver": true},
 	}
 	var errOut struct {
-		Error string `json:"error"`
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
 	}
 	// Not before a test mail was taken by the mail server: the codes
 	// of the first administrators go out by mail, once.
@@ -192,13 +193,47 @@ func TestAccountRoutes(t *testing.T) {
 		}
 		return fin.RecoveryCodes
 	}
+	const han = "han.dr@corp.example"
+	ipOf := map[string]string{han: "10.20.2.31"}
 	for _, a := range admins {
 		email := a["email"].(string)
+		ipOf[email] = a["ip"].(string)
 		activate(email, box.take(t, account.MailActivationCode, email).Code)
+	}
+	// who logs a person in at the console and returns what a request made
+	// for them carries: their session and the address they are at.
+	sessions := map[string]string{}
+	who := func(email string, more m) m {
+		t.Helper()
+		if sessions[email] == "" {
+			var start struct {
+				Ticket string `json:"ticket"`
+			}
+			if c := call(t, gate, "POST", u+"/v1/accounts/login/start", m{"email": email, "password": pw, "source": ipOf[email]}, &start); c != 200 {
+				t.Fatalf("login of %s: %d", email, c)
+			}
+			var id struct {
+				Session string `json:"session"`
+			}
+			in := m{"ticket": start.Ticket, "otp": otp(email), "mail_code": box.take(t, account.MailLoginCode, email).Code, "source": ipOf[email]}
+			if c := call(t, gate, "POST", u+"/v1/accounts/login/finish", in, &id); c != 200 || id.Session == "" {
+				t.Fatalf("login of %s: %d", email, c)
+			}
+			sessions[email] = id.Session
+		}
+		out := m{"session": sessions[email], "source": ipOf[email]}
+		for k, v := range more {
+			out[k] = v
+		}
+		return out
+	}
+	// The approvers log in before they decide anything: a login uses up
+	// an OTP, and an OTP worked out before it is refused after it.
+	for _, a := range admins {
+		who(a["email"].(string), nil)
 	}
 
 	// An application through the portal.
-	han := "han.dr@corp.example"
 	app := m{"name": "한○○", "email": han, "dept": "스토리지운영팀", "phone": "02-555-0131", "ip": "10.20.2.31", "role": "operator", "reason": "DR 센터 노드 운영"}
 	if code := call(t, gate, "POST", u+"/v1/accounts/signup", app, nil); code != 403 {
 		t.Fatalf("an application through a gate node: %d", code)
@@ -239,29 +274,96 @@ func TestAccountRoutes(t *testing.T) {
 		t.Fatalf("requests: %d %+v", code, reqs)
 	}
 	approve := "/v1/accounts/requests/R-0001/approve"
-	if code := call(t, portal, "POST", u+approve, m{"approver": "jung.ciso@corp.example", "otp": otp("jung.ciso@corp.example")}, nil); code != 403 {
+	if code := call(t, portal, "POST", u+approve, who("jung.ciso@corp.example", m{"otp": otp("jung.ciso@corp.example")}), nil); code != 403 {
 		t.Fatalf("an approval through the portal: %d", code)
 	}
-	if code := call(t, gate, "POST", u+approve, m{"approver": "jung.ciso@corp.example", "otp": "000000"}, nil); code != 403 {
+	if code := call(t, gate, "POST", u+approve, who("jung.ciso@corp.example", m{"otp": "000000"}), nil); code != 403 {
 		t.Fatalf("an approval without the OTP: %d", code)
 	}
 	var one requestOut
-	if code := call(t, gate, "POST", u+approve, m{"approver": "jung.ciso@corp.example", "otp": otp("jung.ciso@corp.example")}, &one); code != 200 || len(one.Approvals) != 1 {
+	if code := call(t, gate, "POST", u+approve, who("jung.ciso@corp.example", m{"otp": otp("jung.ciso@corp.example")}), &one); code != 200 || len(one.Approvals) != 1 {
 		t.Fatalf("first approval: %d %+v", code, one)
 	}
-	if code := call(t, gate, "POST", u+approve, m{"approver": "jung.ciso@corp.example", "otp": otp("jung.ciso@corp.example")}, nil); code != 403 {
+	if code := call(t, gate, "POST", u+approve, who("jung.ciso@corp.example", m{"otp": otp("jung.ciso@corp.example")}), nil); code != 403 {
 		t.Fatalf("the same approver again: %d", code)
 	}
-	if code := call(t, gate, "POST", u+"/v1/accounts/requests/R-0404/approve", m{"approver": "kim.storage@corp.example", "otp": otp("kim.storage@corp.example")}, nil); code != 404 {
+	if code := call(t, gate, "POST", u+"/v1/accounts/requests/R-0404/approve", who("kim.storage@corp.example", m{"otp": otp("kim.storage@corp.example")}), nil); code != 404 {
 		t.Fatalf("an application that does not exist: %d", code)
 	}
-	if code := call(t, gate, "POST", u+approve, m{"approver": "kim.storage@corp.example", "otp": otp("kim.storage@corp.example")}, &one); code != 200 || one.State != account.ReqApproved {
+	if code := call(t, gate, "POST", u+approve, who("kim.storage@corp.example", m{"otp": otp("kim.storage@corp.example")}), &one); code != 200 || one.State != account.ReqApproved {
 		t.Fatalf("second approval: %d %+v", code, one)
 	}
-	if code := call(t, gate, "POST", u+"/v1/accounts/requests/R-0001/reject", m{"approver": "park.sec@corp.example", "otp": otp("park.sec@corp.example"), "reason": "x"}, nil); code != 409 {
+	if code := call(t, gate, "POST", u+"/v1/accounts/requests/R-0001/reject", who("park.sec@corp.example", m{"otp": otp("park.sec@corp.example"), "reason": "x"}), nil); code != 409 {
 		t.Fatalf("rejecting what was approved: %d", code)
 	}
 	recovery := activate(han, box.take(t, account.MailApproved, han).Code)
+
+	// A decision is made for whoever holds the session, and a node cannot
+	// name the person any other way.
+	app2 := m{"name": "윤○○", "email": "yoon.audit@corp.example", "dept": "정보보호팀", "phone": "02-555-0141", "ip": "10.20.3.7", "role": "auditor", "reason": "분기 감사"}
+	var h2 struct {
+		Handle string `json:"handle"`
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/signup", app2, &h2); code != 200 {
+		t.Fatalf("second application: %d", code)
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/signup/verify", m{"handle": h2.Handle, "code": box.take(t, account.MailSignupCode, "yoon.audit@corp.example").Code}, nil); code != 200 {
+		t.Fatalf("second application: %d", code)
+	}
+	approve2 := u + "/v1/accounts/requests/R-0002/approve"
+	const jung = "jung.ciso@corp.example"
+	if code := call(t, gate, "POST", approve2, m{"approver": jung, "otp": otp(jung)}, nil); code != 400 {
+		t.Fatalf("an approval that names the approver: %d", code)
+	}
+	if code := call(t, gate, "POST", approve2, m{"otp": otp(jung), "source": ipOf[jung]}, &errOut); code != 401 || errOut.Reason != "session" {
+		t.Fatalf("an approval without a session: %d %+v", code, errOut)
+	}
+	if code := call(t, gate, "POST", approve2, m{"session": "nobody-has-this", "source": ipOf[jung], "otp": otp(jung)}, nil); code != 401 {
+		t.Fatalf("an approval with a made-up session: %d", code)
+	}
+	var me struct {
+		Email    string     `json:"email"`
+		Approver bool       `json:"approver"`
+		Session  string     `json:"session"`
+		Until    *time.Time `json:"until"`
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/session", who(jung, nil), &me); code != 200 || me.Email != jung || !me.Approver || me.Session != "" || me.Until == nil {
+		t.Fatalf("session: %d %+v", code, me)
+	}
+	if code := call(t, monitor, "POST", u+"/v1/accounts/session", who(jung, nil), nil); code != 403 {
+		t.Fatalf("a session asked about by a node without the login right: %d", code)
+	}
+	// A console session is no session at the portal's door, and asking
+	// there does not end it.
+	if code := call(t, portal, "POST", u+"/v1/accounts/session", who(jung, nil), nil); code != 401 {
+		t.Fatalf("a console session at the portal's door: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/session", who(jung, nil), nil); code != 200 {
+		t.Fatalf("the session ended when the portal asked: %d", code)
+	}
+	// The session of one approver, used from where another sits, is
+	// refused and ended.
+	stolen := who(jung, m{"otp": otp(jung)})
+	stolen["source"] = ipOf["park.sec@corp.example"]
+	if code := call(t, gate, "POST", approve2, stolen, nil); code != 401 {
+		t.Fatalf("a session used from another address: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/session", who(jung, nil), nil); code != 401 {
+		t.Fatalf("the session lived on: %d", code)
+	}
+	delete(sessions, jung)
+	who(jung, nil)
+	if code := call(t, gate, "POST", approve2, who(jung, m{"otp": otp(jung)}), nil); code != 200 {
+		t.Fatalf("an approval after a new login: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/logout", m{"session": sessions[jung]}, nil); code != 200 {
+		t.Fatalf("logout: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/session", who(jung, nil), nil); code != 401 {
+		t.Fatalf("logged out and still logged in: %d", code)
+	}
+	delete(sessions, jung)
+	who(jung, nil)
 
 	// Logins. The gate node's door is the console: only from the
 	// account's IP. The door is the client's, not the request's.
@@ -316,10 +418,10 @@ func TestAccountRoutes(t *testing.T) {
 	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
 		t.Fatalf("allowed IPs: %d %v", code, ips.IPs)
 	}
-	if code := call(t, gate, "POST", u+"/v1/accounts/lock", m{"by": "kim.storage@corp.example", "email": han, "reason": "부서 이동"}, nil); code != 403 {
+	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("kim.storage@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 403 {
 		t.Fatalf("a lock by someone who is not a security administrator: %d", code)
 	}
-	if code := call(t, gate, "POST", u+"/v1/accounts/lock", m{"by": "park.sec@corp.example", "email": han, "reason": "부서 이동"}, nil); code != 200 {
+	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("park.sec@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 200 {
 		t.Fatalf("lock: %d", code)
 	}
 	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 3 {
@@ -327,7 +429,7 @@ func TestAccountRoutes(t *testing.T) {
 	}
 	// Unlocking is an approver's decision, with the approver's OTP.
 	unlock := func(c *http.Client, approver, code string) int {
-		return call(t, c, "POST", u+"/v1/accounts/unlock", m{"approver": approver, "otp": code, "email": han}, nil)
+		return call(t, c, "POST", u+"/v1/accounts/unlock", who(approver, m{"otp": code, "email": han}), nil)
 	}
 	if code := unlock(portal, "jung.ciso@corp.example", otp("jung.ciso@corp.example")); code != 403 {
 		t.Fatalf("an unlock through the portal: %d", code)
@@ -344,7 +446,7 @@ func TestAccountRoutes(t *testing.T) {
 	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
 		t.Fatalf("allowed IPs after the unlock: %d %v", code, ips.IPs)
 	}
-	if code := call(t, gate, "POST", u+"/v1/accounts/lock", m{"by": "park.sec@corp.example", "email": han, "reason": "부서 이동"}, nil); code != 200 {
+	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("park.sec@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 200 {
 		t.Fatalf("lock again: %d", code)
 	}
 	var list struct {

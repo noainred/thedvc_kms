@@ -526,6 +526,15 @@ func TestApprovalRules(t *testing.T) {
 	if len(list) != 2 || list[0].ID != rcpt.ID || len(list[0].Warnings) != 1 || list[0].Warnings[0] != WarnIPOutside {
 		t.Fatalf("requests: %+v", list)
 	}
+	// Without management networks nothing was checked, and the list
+	// says so: it does not read as "inside".
+	nets := r.d.nets
+	r.d.nets = nil
+	list, _, _ = r.d.Requests()
+	r.d.nets = nets
+	if len(list[0].Warnings) != 1 || list[0].Warnings[0] != WarnNetsUnset {
+		t.Fatalf("requests without management networks: %+v", list[0].Warnings)
+	}
 
 	// Only someone with the approval right, and only with a fresh OTP.
 	_, err = r.d.Approve(portal, rcpt.ID, han, r.otp(han))
@@ -856,6 +865,9 @@ func (r *rig) records(fn func()) map[string]int {
 	}
 	n := map[string]int{}
 	for _, line := range strings.Split(strings.TrimSpace(string(after[len(before):])), "\n") {
+		if line == "" {
+			continue // nothing was written
+		}
 		var ev struct {
 			Action string `json:"action"`
 		}

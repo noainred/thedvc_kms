@@ -118,7 +118,8 @@ func invalidAs(reason, format string, args ...any) error {
 
 // Reason names what was wrong with what a person typed: "email",
 // "email.domain", "phone", "ip", "role", "password", "mismatch" for a
-// code, password or OTP that did not match, or a field with
+// code, password or OTP that did not match, "session" for a login that
+// is no longer good, or a field with
 // what was wrong with it, as "name.required", "reason.long",
 // "department.characters". It is empty when the error has no such name.
 // The names are part of the key API: a screen turns them into its text.
@@ -131,6 +132,8 @@ func Reason(err error) string {
 		return "password"
 	case errors.Is(err, ErrCode):
 		return "mismatch"
+	case errors.Is(err, ErrNoSession):
+		return "session"
 	}
 	return ""
 }
@@ -371,8 +374,11 @@ type Receipt struct {
 
 // Doors a login comes in by.
 const (
-	DoorPortal  = "portal"  // the account pages: from any address
-	DoorConsole = "console" // device access: only from the account's own IP
+	DoorPortal = "portal" // the account pages: from any address
+	// The management console: only from the account's own IP, and only
+	// for an account with a role there or the approval right. The door
+	// to the devices comes with device access; it is not built.
+	DoorConsole = "console"
 )
 
 // Identity is who logged in.
@@ -384,6 +390,8 @@ type Identity struct {
 	Approver   bool
 	IP         string
 	FirstLogin bool
+	Session    string    // the token of the session, at a login only
+	Until      time.Time // when the session ends if it is not used again
 }
 
 type activation struct {

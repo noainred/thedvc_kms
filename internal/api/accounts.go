@@ -103,6 +103,32 @@ func reqOut(r account.RequestInfo) requestOut {
 
 type route func(pattern, perm string, keyScoped bool, h handler)
 
+// sessionIn is how a request names the person it is made for: by the
+// session the key node gave that person at their login, and the address
+// their request came from. A node cannot name a person by mail address:
+// it can only pass on a session somebody holds.
+type sessionIn struct {
+	Session string `json:"session"`
+	Source  string `json:"source"`
+}
+
+type identityOut struct {
+	Email      string     `json:"email"`
+	Name       string     `json:"name"`
+	Roles      []string   `json:"roles"`
+	Approver   bool       `json:"approver"`
+	IP         string     `json:"ip"`
+	Door       string     `json:"door"`
+	FirstLogin bool       `json:"first_login"`
+	Session    string     `json:"session,omitempty"`
+	Until      *time.Time `json:"until,omitempty"`
+}
+
+func idOut(id account.Identity) identityOut {
+	return identityOut{Email: id.Email, Name: id.Name, Roles: id.Roles, Approver: id.Approver, IP: id.IP, Door: id.Door,
+		FirstLogin: id.FirstLogin, Session: id.Session, Until: when(id.Until)}
+}
+
 func (s *Server) accountRoutes(add route) {
 	// with wraps a handler that needs the directory.
 	with := func(h func(d *account.Directory, c caller, r *http.Request) (any, error)) handler {
@@ -329,15 +355,29 @@ func (s *Server) accountRoutes(add route) {
 		if err != nil {
 			return nil, err
 		}
-		return struct {
-			Email      string   `json:"email"`
-			Name       string   `json:"name"`
-			Roles      []string `json:"roles"`
-			Approver   bool     `json:"approver"`
-			IP         string   `json:"ip"`
-			Door       string   `json:"door"`
-			FirstLogin bool     `json:"first_login"`
-		}{id.Email, id.Name, id.Roles, id.Approver, id.IP, id.Door, id.FirstLogin}, nil
+		return idOut(id), nil
+	}))
+	// Who a session belongs to, asked on every request a person makes
+	// after their login.
+	add("POST /v1/accounts/session", PermAccountsLogin, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in sessionIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		id, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		return idOut(id), nil
+	}))
+	add("POST /v1/accounts/logout", PermAccountsLogin, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			Session string `json:"session"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return done, d.Logout(c.actor, c.client.Door, in.Session)
 	}))
 
 	// What the screens list.
@@ -386,13 +426,17 @@ func (s *Server) accountRoutes(add route) {
 	// checks: a caller cannot approve in someone's name without it.
 	add("POST /v1/accounts/requests/{id}/approve", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
-			Approver string `json:"approver"`
-			OTP      string `json:"otp"`
+			sessionIn
+			OTP string `json:"otp"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		info, err := d.Approve(c.actor, r.PathValue("id"), in.Approver, in.OTP)
+		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		info, err := d.Approve(c.actor, r.PathValue("id"), who.Email, in.OTP)
 		if err != nil {
 			return nil, err
 		}
@@ -400,14 +444,18 @@ func (s *Server) accountRoutes(add route) {
 	}))
 	add("POST /v1/accounts/requests/{id}/reject", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
-			Approver string `json:"approver"`
-			OTP      string `json:"otp"`
-			Reason   string `json:"reason"`
+			sessionIn
+			OTP    string `json:"otp"`
+			Reason string `json:"reason"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		info, err := d.Reject(c.actor, r.PathValue("id"), in.Approver, in.OTP, in.Reason)
+		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		info, err := d.Reject(c.actor, r.PathValue("id"), who.Email, in.OTP, in.Reason)
 		if err != nil {
 			return nil, err
 		}
@@ -418,35 +466,47 @@ func (s *Server) accountRoutes(add route) {
 	// Unlocking opens an account, so it is an approver's decision.
 	add("POST /v1/accounts/unlock", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
-			Approver string `json:"approver"`
-			OTP      string `json:"otp"`
-			Email    string `json:"email"`
+			sessionIn
+			OTP   string `json:"otp"`
+			Email string `json:"email"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return struct{}{}, d.Unlock(c.actor, in.Approver, in.OTP, in.Email)
+		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, d.Unlock(c.actor, who.Email, in.OTP, in.Email)
 	}))
 	add("POST /v1/accounts/lock", PermAccountsManage, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
-			By     string `json:"by"`
+			sessionIn
 			Email  string `json:"email"`
 			Reason string `json:"reason"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return done, d.Lock(c.actor, in.By, in.Email, in.Reason)
+		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		return done, d.Lock(c.actor, who.Email, in.Email, in.Reason)
 	}))
 	add("POST /v1/accounts/activation/resend", PermAccountsManage, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
-			By    string `json:"by"`
+			sessionIn
 			Email string `json:"email"`
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return done, d.ResendActivation(c.actor, in.By, in.Email)
+		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		return done, d.ResendActivation(c.actor, who.Email, in.Email)
 	}))
 }
 
@@ -465,6 +525,8 @@ func classifyAccount(err error) (int, string) {
 		return http.StatusConflict, strings.TrimPrefix(err.Error(), "api: ")
 	case errors.Is(err, errNoAccounts):
 		return http.StatusServiceUnavailable, "accounts are not set up on this key node"
+	case errors.Is(err, account.ErrNoSession):
+		return http.StatusUnauthorized, "not logged in"
 	case errors.Is(err, account.ErrCode):
 		return http.StatusForbidden, "that did not match"
 	case errors.Is(err, account.ErrWeakPassword):

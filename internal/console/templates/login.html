@@ -1,0 +1,9 @@
+{{define "body"}}<div><h1>로그인</h1><p class="lead">계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.</p></div>
+{{template "alert" .}}
+<form class="form" method="post" action="/login">
+<div class="fld"><label for="id">계정 (회사 이메일)</label><input class="in" id="id" name="email" type="email" placeholder="name@{{.Domain}}" maxlength="254" autocomplete="username" required autofocus></div>
+<div class="fld"><label for="pw">비밀번호</label><input class="in" id="pw" name="password" type="password" maxlength="128" autocomplete="current-password" required></div>
+<button class="btn" type="submit">다음 · 인증번호 받기</button>
+</form>
+<div class="split"><span class="q">처음인가요?</span><span class="links"><a href="{{.PortalURL}}/activate">계정 활성화</a><a href="{{.PortalURL}}/signup">계정 신청</a></span></div>
+<p class="note">계정 신청과 활성화는 포털에서 합니다. 관리 콘솔에는 관리 역할이나 결재 권한이 있는 계정이, 신청할 때 적은 IP의 PC에서만 로그인할 수 있습니다. 로그인과 결재는 모두 기록됩니다.</p>{{end}}

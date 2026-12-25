@@ -1,0 +1,26 @@
+{{define "page"}}<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/static/ui.css">
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header class="top">
+<div class="bar">
+<div class="brand"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS</div>
+<nav class="areas" aria-label="관리 콘솔 영역">{{range .Areas}}{{if .Built}}<a class="area{{if .On}} on{{end}}" href="{{.Href}}"{{if .On}} aria-current="true"{{end}}>{{.Label}}</a>{{else}}<span class="area off" aria-disabled="true" title="아직 만들지 않은 메뉴입니다">{{.Label}}</span>{{end}}{{end}}</nav>
+<span class="right"><span class="chip">{{.Zone}}</span><span class="linkoff off" aria-disabled="true" title="아직 만들지 않은 화면입니다">장비 접속 화면</span><span class="who">{{.Who}}</span><form method="post" action="/logout"><button class="out" type="submit">로그아웃</button></form></span>
+</div>
+<div class="menuline"><nav class="menu" aria-label="메뉴">{{range .Menu}}{{if .Built}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}}</a>{{else}}<span class="off" aria-disabled="true" title="아직 만들지 않은 메뉴입니다">{{.Label}}</span>{{end}}{{end}}</nav></div>
+</header>
+<main class="page">
+{{template "body" .}}
+</main>
+</body>
+</html>
+{{end}}
+{{define "alert"}}{{if .Error}}<div class="err" role="alert">{{.Error}}</div>{{end}}{{if .Notice}}<div class="ok" role="status">{{.Notice}}</div>{{end}}{{end}}

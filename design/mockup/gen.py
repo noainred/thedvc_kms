@@ -66,7 +66,7 @@ a{{color:#1D4ED8;text-decoration:none}}a:hover{{color:#1E3A8A}}
 <div style="max-width: 1280px; margin: 0 auto; padding: 8px 32px; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 32px">
 <div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS</div>
 <nav aria-label="관리 콘솔 영역" style="display: flex; flex-wrap: wrap; gap: 8px">{tabs}</nav>
-<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 16px">{zone}<a href="Targets.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">장비 접속 화면</a></span>
+<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 16px">{zone}<a href="Targets.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">장비 접속 화면</a><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #374151">park.sec</span><a href="Login.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font-size: 14px; font-weight: 500; white-space: nowrap; box-sizing: border-box">로그아웃</a></span>
 </div>
 <div style="border-top: 1px solid #EEF0F4"><div style="max-width: 1280px; margin: 0 auto; padding: 0 32px; box-sizing: border-box"><nav aria-label="메뉴" style="display: flex; flex-wrap: wrap; gap: 0 24px">{links}</nav></div></div>
 </header>
@@ -344,8 +344,11 @@ renderVals() { return {}; }
 inp='height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%'
 
 # ======== account request flow
-def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443',note=''):
+def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443',note='',second=''):
     # note: a caption under the card, about the board and not part of the screen
+    # second: another state of the same screen, drawn beside the first
+    if second:
+        return bare2(name,title,inner,second,h,maxw,zone,note)
     col='; flex-direction: column; gap: 16px' if note else ''
     cap=f'\n<p style="margin: 0; width: 100%; max-width: {maxw}px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
     doc=head.replace('<title>키 관리 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center{col}">
@@ -396,6 +399,35 @@ pbtn='height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4E
 T=True
 def sif(v,ph,x): return f'<sc-if value="{{{{ {v} }}}}" hint-placeholder-val="{{{{ {ph} }}}}">{x}</sc-if>'
 
+def bare2(name,title,a,b,h,maxw,zone,note):
+    brand=f'<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto">{chip(zone,'n')}</span></div>'
+    card=f'width: 100%; max-width: {maxw}px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px'
+    cap=f'<p style="margin: 0; width: 100%; max-width: {2*maxw+32}px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
+    doc=head.replace('<title>키 관리 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="{card}">
+{brand}
+{a}
+</main>
+<section aria-label="거부할 때" style="{card}">
+{brand}
+{b}
+</section>
+</div>
+{cap}
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
+class Component extends DCLogic {{
+renderVals() {{ return {{}}; }}
+}}
+</script>
+</body>
+</html>
+"""
+    open(os.path.join(R,name+'.dc.html'),'w').write(doc)
+    P.append((name,title,h))
+
 # ---- Login (console)
 lg1=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">로그인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.</p></div>
 {fld('id','계정 (회사 이메일)','email','name@[회사 도메인]')}
@@ -407,12 +439,18 @@ lg2=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">2단계 �
 {fld('otp','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 보안 키(FIDO2)를 등록했다면 OTP 대신 쓸 수 있습니다')}
 {fld('ec','이메일 인증번호 6자리','text','000000','계정 주소로 보냈습니다 · 5분 동안 유효')}
 <a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
-<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" onClick="{{{{ recover }}}}" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
 <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드는 메일을 받을 수 없을 때 이메일 인증번호를 대신합니다. 5분, 5번, 15분은 가정한 값입니다.</p>"""
-bare('Login','로그인 · OTP와 이메일 인증',sif('a','true',lg1)+sif('b','false',lg2),900,"""state = { step: 0 };
+lg3=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">2단계 인증</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">메일을 받을 수 없을 때는 복구 코드가 이메일 인증번호를 대신합니다. OTP는 그대로 필요합니다.</p></div>
+{fld('otp2','OTP 6자리','text','000000','인증 앱에 표시된 번호')}
+{fld('rc','복구 코드','text','XXXXX-XXXXX','계정을 활성화할 때 받은 코드 가운데 하나 · 한 번 쓴 코드는 다시 쓸 수 없습니다')}
+<a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" onClick="{{{{ next }}}}" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">이메일 인증번호로 로그인</button></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드를 쓰면 남은 개수가 하나 줄어듭니다.</p>"""
+bare('Login','로그인 · OTP와 이메일 인증',sif('a','true',lg1)+sif('b','false',lg2)+sif('c','false',lg3),900,"""state = { step: 0 };
 renderVals() {
 const s = this.state.step;
-return { a: s === 0, b: s === 1, next: () => this.setState({ step: 1 }) };
+return { a: s === 0, b: s === 1, c: s === 2, next: () => this.setState({ step: 1 }), recover: () => this.setState({ step: 2 }) };
 }""",420,'장비 접속 · 9443')
 # ---- Process
 body=sec('정상 흐름',table([('단계',12,L),('신청자',22,L),('시스템',26,L),('결재자',20,L),('보내는 메일',20,L)],[
@@ -470,6 +508,22 @@ renderVals() {
 const s = this.state.step;
 return { s0: s === 0, s1: s === 1, s2: s === 2, toCode: () => this.setState({ step: 1 }), toDone: () => this.setState({ step: 2 }) };
 }""")
+# ---- Decide: an approval or a rejection is confirmed with an OTP
+def drows(rows): return '<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7">'+''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in rows)+'</div>'
+dsum=[('접수 번호',mono('R-0031')),('신청자','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('신청 역할','운영자'),('신청 IP',mono('10.20.2.31')),('승인 현황','1 / 2 · jung.ciso'),('결재하는 사람',mono('park.sec'))]
+back='<a href="Requests.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">결재 목록으로 돌아가기</a>'
+dA=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">승인 확인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 신청을 승인합니다. 결재할 때마다 OTP로 본인을 다시 확인합니다.</p></div>
+{drows(dsum)}
+{fld('d-otp','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다')}
+<a href="Requests.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">승인</a>
+{back}"""
+dB=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">거부 확인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 신청을 거부합니다. 사유는 신청자에게 메일로 갑니다. 한 명이 거부하면 신청은 끝납니다.</p></div>
+{drows(dsum)}
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="d-why" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="d-why" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical">담당 업무 확인이 필요합니다. 부서장 확인 뒤 다시 신청해 주세요.</textarea></div>
+{fld('d-otp2','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다')}
+<a href="Requests.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #B91C1C; color: #FFFFFF; font-size: 15px; font-weight: 500">거부</a>
+{back}"""
+bare('Decide','결재 확인 · OTP',dA,980,maxw=480,zone='관리 콘솔 · 9444',second=dB,note='설명: 결재 화면에서 승인을 누르면 왼쪽, 거부를 누르면 오른쪽 화면이 열립니다. 무엇을 결재하는지 다시 보여 주고 그 아래에서 OTP를 받습니다. OTP가 틀리면 같은 화면에 안내가 뜨고, 다른 결재자가 먼저 처리한 신청이면 그렇게 알리고 목록으로 돌아갑니다.')
 # ---- Signup, refused: what a portal page looks like when something typed was not accepted
 def fldv(i,l,typ,val,hint='',bad=False):
     h2=f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else ''
@@ -489,16 +543,21 @@ refused=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정
 <a href="Login.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">로그인으로 돌아가기</a>"""
 bare('SignupRefused','계정 신청 · 거부됐을 때',refused,1380,note='설명: 포털의 다른 화면도 같습니다. 입력이 거부되면 제목 아래에 이유를 한 줄로 알리고, 해당 칸의 테두리를 붉게 하고, 입력한 내용은 그대로 둡니다. 비밀번호와 코드는 다시 채워 주지 않습니다. 코드가 틀렸을 때는 틀렸다는 것만 알립니다.')
 # ---- Requests (admin)
-act=sif('pending','true','<span style="display: inline-flex; gap: 8px"><button type="button" onClick="{{ approve }}" style="height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">승인</button>'+btn('거부','r')+'</span>')+sif('approved','false',chip('승인 완료 · 통보 메일 발송'))
+def abtn(t,k='b',fill=False):
+    c={'b':'#1D4ED8','r':'#B91C1C'}[k]
+    bg,fg=(c,'#FFFFFF') if fill else ('#FFFFFF',c)
+    return f'<a href="Decide.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid {c}; background: {bg}; color: {fg}; font-size: 14px; font-weight: 500; white-space: nowrap; box-sizing: border-box">{t}</a>'
+def rlink(t): return f'<a href="#detail" style="font-family: \'JetBrains Mono\', monospace; font-size: 13px">{t}</a>'
+act=sif('pending','true','<span style="display: inline-flex; gap: 8px">'+abtn('승인',fill=True)+abtn('거부','r')+'</span>')+sif('approved','false',chip('승인 완료 · 통보 메일 발송'))
 prog=sif('pending','true',chip('1 / 2 · jung.ciso','a'))+sif('approved','false',chip('2 / 2'))
 body=stats([('계정 신청 대기','{{ waiting }}','이메일 인증을 마친 신청만'),('이메일 인증 대기','1','목록에 올리지 않음 · 24시간 뒤 삭제'),('활성화 대기','{{ activating }}','승인됐지만 MFA 미등록'),('메일 발송 실패','1','R-0030 · 재시도 중')])
 body+=sec('계정 신청 대기',table([('접수 번호',9,L),('계정',10,L),('신청 역할',8,L),('소속',11,L),('신청 IP',11,L),('이메일',9,L),('접수 시각',10,L),('승인',13,L),('동작',19,Rr)],[
- [mono('R-0031'),mono('han.dr'),'운영자','스토리지운영팀',mono('10.20.2.31'),chip('인증됨'),mono('12-24 09:20'),prog,act],
- [mono('R-0032'),mono('yoon.audit'),'감사자','정보보호팀',mono('10.20.1.21'),chip('인증됨'),mono('12-24 10:02'),chip('0 / 2','n'),'<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('거부','r')+'</span>'],
-],1120),'신청은 결재 권한이 있는 사람 전원에게 가고, 그중 서로 다른 2명이 승인해야 합니다. 지금 결재 권한 보유자는 3명입니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 거부할 때는 사유를 적어야 하며, 그 사유가 신청자에게 메일로 갑니다.')
+ [rlink('R-0031'),mono('han.dr'),'운영자','스토리지운영팀',mono('10.20.2.31'),chip('인증됨'),mono('12-24 09:20'),prog,act],
+ [rlink('R-0032'),mono('yoon.audit'),'감사자','정보보호팀',mono('10.20.1.21'),chip('인증됨'),mono('12-24 10:02'),chip('0 / 2','n'),'<span style="display: inline-flex; gap: 8px">'+abtn('승인')+abtn('거부','r')+'</span>'],
+],1120),'신청은 결재 권한이 있는 사람 전원에게 가고, 그중 서로 다른 2명이 승인해야 합니다. 지금 결재 권한 보유자는 3명입니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 거부할 때는 사유를 적어야 하며, 그 사유가 신청자에게 메일로 갑니다. 접수 번호를 누르면 아래 신청 상세가 그 건으로 바뀝니다. 승인이나 거부를 누르면 확인 화면으로 넘어가 OTP를 입력합니다.')
 det=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in [('신청자','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('전화번호','[전화번호]'),('신청 IP',mono('10.20.2.31')),('신청 역할','운영자'),('신청 사유','DR 센터 노드 운영 담당 배정'),('접수','12-24 09:20 · 만료 12-31')])
 chk=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('이메일 인증',chip('인증됨')),('회사 메일 주소',chip('일치')),('같은 메일의 기존 계정',chip('없음')),('신청 IP가 관리 대역 안',chip('일치')),('같은 IP를 쓰는 다른 계정',chip('없음')),('인사 정보 대조',chip('[연동 여부 미정]','n')),('1차 승인',chip('jung.ciso · 09:48'))])
-body+=sec('신청 상세 · R-0031',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px"><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">신청 내용</div>{det}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">확인 항목</div>{chk}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 10px"><div style="font-size: 16px; font-weight: 700">거부할 때</div><label for="rej" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="rej" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></textarea><div>{btn("사유를 적고 거부","r")}</div></div></div>')
+body+=sec('<span id="detail">신청 상세 · R-0031</span>',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px"><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">신청 내용</div>{det}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">확인 항목</div>{chk}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 10px"><div style="font-size: 16px; font-weight: 700">거부할 때</div><label for="rej" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="rej" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></textarea><div>{abtn("사유를 적고 거부","r")}</div></div></div>')
 ab2=lambda: '<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('거부','r')+'</span>'
 body+=sec('그 밖의 계정 · 권한 결재',table([('번호',8,L),('종류',12,L),('요청자',10,L),('내용 · 사유',33,L),('필요 인원',9,L),('승인 현황',12,L),('동작',16,Rr)],[
  [mono('C-0012'),'접속 IP 변경',mono('oh.san'),mono('10.20.1.22')+' → '+mono('10.20.1.44')+' · 자리 이동','1명',chip('0 / 1','n'),ab2()],
@@ -516,7 +575,7 @@ renderVals() {
 const d = this.state.ok;
 return { pending: !d, approved: d, waiting: d ? '1' : '2', activating: d ? '2' : '1', approve: () => this.setState({ ok: true }) };
 }"""
-P.append(page('Requests','계정 · 권한 결재','계정 · 권한 결재','신청자가 포털에서 올린 계정 신청과, 계정과 권한에 대한 그 밖의 요청을 확인하고 승인하거나 거부합니다. 결과는 요청자에게 메일로 알립니다.',body,1750,script3))
+P.append(page('Requests','계정 · 권한 결재','계정 · 권한 결재','신청자가 포털에서 올린 계정 신청과, 계정과 권한에 대한 그 밖의 요청을 확인하고 승인하거나 거부합니다. 결과는 요청자에게 메일로 알립니다.',body,1770,script3))
 # ---- Mails
 def mail(tag,to,subj,lines,extra=''):
     b=''.join(f'<p style="margin: 0; font-size: 14px; line-height: 1.7; color: #374151">{l}</p>' for l in lines)
@@ -987,7 +1046,7 @@ W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('포털 · 포트 8443 · 사내망 전체',['Signup','SignupRefused','Activate','RecoveryCodes','MfaSettings','MfaEnroll']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
- ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
+ ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Decide','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]

@@ -1,5 +1,6 @@
-/* The portal's pages, as drawn in design/mockup (the Signup, Activate and
-   RecoveryCodes boards). Everything a page needs comes from this server. */
+/* What the pages of the portal and the management console have in common,
+   as drawn in design/mockup. Everything a page needs comes from the server
+   that serves it. */
 @font-face{font-family:'Noto Sans KR';src:url(fonts/NotoSansKR.woff2) format('woff2');font-weight:400 700;font-display:swap}
 @font-face{font-family:'JetBrains Mono';src:url(fonts/JetBrainsMono.woff2) format('woff2');font-weight:400 500;font-display:swap}
 body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}

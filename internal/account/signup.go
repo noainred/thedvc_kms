@@ -38,6 +38,7 @@ type Application struct {
 const (
 	WarnIPShared  = "ip-shared"  // another account uses the same IP
 	WarnIPOutside = "ip-outside" // the IP is outside the management networks
+	WarnNetsUnset = "nets-unset" // no management networks are configured: the IP was not checked against any
 )
 
 // as names a person as the actor of a record, with the node the request
@@ -432,6 +433,8 @@ func (d *Directory) reqInfo(tx *storage.Tx, r *request) (RequestInfo, error) {
 		if !inside {
 			info.Warnings = append(info.Warnings, WarnIPOutside)
 		}
+	} else if len(d.nets) == 0 {
+		info.Warnings = append(info.Warnings, WarnNetsUnset)
 	}
 	return info, nil
 }
@@ -643,6 +646,16 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 		err = each(tx, storage.BucketAcctAux, auxTicket, func(key string, t *ticket) error {
 			if !now.Before(t.CodeExpires) {
 				n["tickets"]++
+				del = append(del, [2]string{storage.BucketAcctAux, key})
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		err = each(tx, storage.BucketAcctAux, auxSession, func(key string, s *session) error {
+			if over, _ := s.ended(now); over {
+				n["sessions"]++
 				del = append(del, [2]string{storage.BucketAcctAux, key})
 			}
 			return nil

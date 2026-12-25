@@ -125,6 +125,22 @@ func Mismatch(err error) bool {
 	return refused(err, http.StatusForbidden) && Reason(err) == "mismatch"
 }
 
+// NoSession reports that the session a request was made with is not
+// good: the person has to log in again.
+func NoSession(err error) bool { return refused(err, http.StatusUnauthorized) }
+
+// Denied reports a refusal by rule: the person may not do this.
+func Denied(err error) bool {
+	return refused(err, http.StatusForbidden) && Reason(err) != "mismatch"
+}
+
+// NotFound reports that what was named is not there.
+func NotFound(err error) bool { return refused(err, http.StatusNotFound) }
+
+// Conflict reports that what was named is not in a state for the act:
+// an application somebody else decided a moment ago.
+func Conflict(err error) bool { return refused(err, http.StatusConflict) }
+
 // Invalid reports that what was sent cannot be taken as it is.
 func Invalid(err error) bool { return refused(err, http.StatusBadRequest) }
 
@@ -156,6 +172,18 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return c.do(req, out)
+}
+
+func (c *Client) get(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return err
+	}
+	return c.do(req, out)
+}
+
+func (c *Client) do(req *http.Request, out any) error {
 	res, err := c.http.Do(req)
 	if err != nil {
 		// The error of a failed request can quote the address; it never

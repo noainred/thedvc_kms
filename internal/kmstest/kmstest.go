@@ -60,6 +60,7 @@ type Node struct {
 	caKey  *ecdsa.PrivateKey
 	serial int64
 	uris   map[string]string // the OTP address of each activated account
+	pass   map[string]string // and its password
 	read   int               // how many mails WaitMail has gone past
 }
 
@@ -70,7 +71,7 @@ var Admin = kms.Actor{Name: "local-admin", Source: "test"}
 // and unsealed, and has no accounts yet.
 func Start(t *testing.T, clients ...api.Client) *Node {
 	t.Helper()
-	n := &Node{t: t, Dir: t.TempDir(), clock: time.Now().UTC().Truncate(time.Second), serial: 1, uris: map[string]string{}}
+	n := &Node{t: t, Dir: t.TempDir(), clock: time.Now().UTC().Truncate(time.Second), serial: 1, uris: map[string]string{}, pass: map[string]string{}}
 	store, err := storage.Open(filepath.Join(n.Dir, "kms.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -304,7 +305,7 @@ func (n *Node) Approvers() []string {
 			n.t.Fatal(err)
 		}
 		n.mu.Lock()
-		n.uris[a.Email] = act.URI
+		n.uris[a.Email], n.pass[a.Email] = act.URI, fmt.Sprintf("Admin-Pass-%d!x", i)
 		n.mu.Unlock()
 		emails = append(emails, a.Email)
 	}
@@ -325,6 +326,64 @@ func (n *Node) Approve(id, approver string) {
 	if _, err := n.Directory.Approve(Admin, id, approver, OTP(n.t, uri, n.Now())); err != nil {
 		n.t.Fatal(err)
 	}
+}
+
+// Password is the password of an account this fixture activated.
+func (n *Node) Password(email string) string {
+	n.t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.pass[email] == "" {
+		n.t.Fatalf("%s is not an account this test activated", email)
+	}
+	return n.pass[email]
+}
+
+// NextOTP is what the authenticator app of an activated account shows
+// at the next step. The clock is moved there: an OTP is good once, so
+// each one asked for is new.
+func (n *Node) NextOTP(email string) string {
+	n.t.Helper()
+	n.Advance(30 * time.Second)
+	n.mu.Lock()
+	uri := n.uris[email]
+	n.mu.Unlock()
+	if uri == "" {
+		n.t.Fatalf("%s is not an account this test activated", email)
+	}
+	return OTP(n.t, uri, n.Now())
+}
+
+// Apply files an application and proves its mail address, as a person
+// does at the portal. It returns the number of the application.
+func (n *Node) Apply(app account.Application) string {
+	n.t.Helper()
+	handle, err := n.Directory.Signup(Admin, app)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	rc, err := n.Directory.VerifyEmail(Admin, handle, n.WaitMail(app.Email, `인증번호 · (\d{6})`))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return rc.ID
+}
+
+// Activate sets the password and the OTP of an account whose
+// application was approved, with the activation code it was mailed.
+func (n *Node) Activate(email, password string) {
+	n.t.Helper()
+	code := n.WaitMail(email, ActivationCodeRE)
+	act, err := n.Directory.ActivationStart(Admin, code)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if _, err := n.Directory.ActivationFinish(Admin, code, password, OTP(n.t, act.URI, n.Now())); err != nil {
+		n.t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.uris[email], n.pass[email] = act.URI, password
+	n.mu.Unlock()
 }
 
 // Audit returns the audit log as it is on disk.

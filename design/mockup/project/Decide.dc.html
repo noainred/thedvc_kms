@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>결재 확인 · OTP</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 980px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">관리 콘솔 · 9444</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">승인 확인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 신청을 승인합니다. 결재할 때마다 OTP로 본인을 다시 확인합니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">접수 번호</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">R-0031</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">신청자</span><span style="text-align: right">한○○ · 스토리지운영팀</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">계정 (이메일)</span><span style="text-align: right">han.dr@[회사 도메인]</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">신청 역할</span><span style="text-align: right">운영자</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">신청 IP</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">10.20.2.31</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">승인 현황</span><span style="text-align: right">1 / 2 · jung.ciso</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">결재하는 사람</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">park.sec</span></span></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="d-otp" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="d-otp" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<a href="Requests.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">승인</a>
+<a href="Requests.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">결재 목록으로 돌아가기</a>
+</main>
+<section aria-label="거부할 때" style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">관리 콘솔 · 9444</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">거부 확인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 신청을 거부합니다. 사유는 신청자에게 메일로 갑니다. 한 명이 거부하면 신청은 끝납니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">접수 번호</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">R-0031</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">신청자</span><span style="text-align: right">한○○ · 스토리지운영팀</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">계정 (이메일)</span><span style="text-align: right">han.dr@[회사 도메인]</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">신청 역할</span><span style="text-align: right">운영자</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">신청 IP</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">10.20.2.31</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">승인 현황</span><span style="text-align: right">1 / 2 · jung.ciso</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">결재하는 사람</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">park.sec</span></span></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="d-why" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="d-why" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical">담당 업무 확인이 필요합니다. 부서장 확인 뒤 다시 신청해 주세요.</textarea></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="d-otp2" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="d-otp2" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<a href="Requests.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #B91C1C; color: #FFFFFF; font-size: 15px; font-weight: 500">거부</a>
+<a href="Requests.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">결재 목록으로 돌아가기</a>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 992px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 결재 화면에서 승인을 누르면 왼쪽, 거부를 누르면 오른쪽 화면이 열립니다. 무엇을 결재하는지 다시 보여 주고 그 아래에서 OTP를 받습니다. OTP가 틀리면 같은 화면에 안내가 뜨고, 다른 결재자가 먼저 처리한 신청이면 그렇게 알리고 목록으로 돌아갑니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":980}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

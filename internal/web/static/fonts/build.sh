@@ -1,10 +1,10 @@
 #!/bin/sh
-# Makes the two font files the portal serves itself, so that a browser on
+# Makes the two font files the page servers (portal, console) serve themselves, so that a browser on
 # the company network asks nobody else for them. Both fonts are under the
 # SIL Open Font License; the licence texts are kept next to them.
 #
 # Kept: Latin, punctuation and every Hangul syllable. Left out: Hanja
-# and the other scripts, which the portal's pages do not use; a browser
+# and the other scripts, which the pages do not use; a browser
 # shows such a character in a font of its own.
 #
 # Needs: curl, python3 with fonttools and brotli (pip install fonttools brotli).

@@ -1,0 +1,173 @@
+package keyclient
+
+import (
+	"context"
+	"net/url"
+	"time"
+)
+
+// What the management console asks the key node. A request made for a
+// person carries that person's session and the address they are at; the
+// key node works out who it is. This node never names a person.
+
+// Identity is who is logged in.
+type Identity struct {
+	Email      string    `json:"email"`
+	Name       string    `json:"name"`
+	Roles      []string  `json:"roles"`
+	Approver   bool      `json:"approver"`
+	IP         string    `json:"ip"`
+	Door       string    `json:"door"`
+	FirstLogin bool      `json:"first_login"`
+	Session    string    `json:"session"` // at a login only
+	Until      time.Time `json:"until"`   // when the session ends if it is not used again
+}
+
+// Has reports whether the person holds a role.
+func (id Identity) Has(role string) bool {
+	for _, r := range id.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// Person is the session and address a request is made with.
+type Person struct {
+	Session string `json:"session"`
+	Source  string `json:"source"`
+}
+
+// LoginStart passes on a mail address and a password. The key node
+// answers with a ticket for the second step whether they were right or
+// not; only the mail it sends, or does not send, differs.
+func (c *Client) LoginStart(ctx context.Context, email, password, source string) (ticket string, err error) {
+	var out struct {
+		Ticket string `json:"ticket"`
+	}
+	err = c.post(ctx, "/v1/accounts/login/start", map[string]string{"email": email, "password": password, "source": source}, &out)
+	return out.Ticket, err
+}
+
+// LoginResend asks for the mail code again.
+func (c *Client) LoginResend(ctx context.Context, ticket, source string) error {
+	return c.post(ctx, "/v1/accounts/login/resend", map[string]string{"ticket": ticket, "source": source}, nil)
+}
+
+// LoginFinish passes on the OTP and the mail code, or a recovery code in
+// place of the mail code. The answer holds the session.
+func (c *Client) LoginFinish(ctx context.Context, ticket, otp, mailCode, recoveryCode, source string) (Identity, error) {
+	var id Identity
+	err := c.post(ctx, "/v1/accounts/login/finish", map[string]string{"ticket": ticket, "otp": otp, "mail_code": mailCode,
+		"recovery_code": recoveryCode, "source": source}, &id)
+	return id, err
+}
+
+// Session asks who a session belongs to.
+func (c *Client) Session(ctx context.Context, p Person) (Identity, error) {
+	var id Identity
+	err := c.post(ctx, "/v1/accounts/session", p, &id)
+	return id, err
+}
+
+// Logout ends a session.
+func (c *Client) Logout(ctx context.Context, session string) error {
+	return c.post(ctx, "/v1/accounts/logout", map[string]string{"session": session}, nil)
+}
+
+// Approval is one approver's yes.
+type Approval struct {
+	By string    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+// Request is an application for an account.
+type Request struct {
+	ID           string     `json:"id"`
+	Email        string     `json:"email"`
+	Name         string     `json:"name"`
+	Dept         string     `json:"dept"`
+	Phone        string     `json:"phone"`
+	IP           string     `json:"ip"`
+	Role         string     `json:"role"`
+	Reason       string     `json:"reason"`
+	State        string     `json:"state"` // pending, approved, rejected, expired
+	Received     time.Time  `json:"received"`
+	Expires      time.Time  `json:"expires"`
+	Closed       *time.Time `json:"closed"`
+	Approvals    []Approval `json:"approvals"`
+	Need         int        `json:"need"`
+	RejectedBy   string     `json:"rejected_by"`
+	RejectReason string     `json:"reject_reason"`
+	Warnings     []string   `json:"warnings"`
+}
+
+// Requests lists the applications, newest first, and counts those whose
+// mail address has not been confirmed.
+func (c *Client) Requests(ctx context.Context) (list []Request, unverified int, err error) {
+	var out struct {
+		Requests   []Request `json:"requests"`
+		Unverified int       `json:"unverified"`
+	}
+	err = c.get(ctx, "/v1/accounts/requests", &out)
+	return out.Requests, out.Unverified, err
+}
+
+// Account is an account as the users screen shows it.
+type Account struct {
+	Email    string   `json:"email"`
+	Name     string   `json:"name"`
+	Roles    []string `json:"roles"`
+	Approver bool     `json:"approver"`
+	State    string   `json:"state"` // activating, activated, active, locked
+}
+
+// Accounts lists every account.
+func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
+	var out struct {
+		Accounts []Account `json:"accounts"`
+	}
+	err := c.get(ctx, "/v1/accounts", &out)
+	return out.Accounts, err
+}
+
+// Approvers lists who holds the approval right and can use it.
+func (c *Client) Approvers(ctx context.Context) ([]Contact, error) {
+	var out struct {
+		Approvers []Contact `json:"approvers"`
+	}
+	err := c.get(ctx, "/v1/accounts/approvers", &out)
+	return out.Approvers, err
+}
+
+// Approve passes on an approval by the person the session belongs to,
+// with the OTP they typed for it.
+func (c *Client) Approve(ctx context.Context, p Person, id, otp string) (Request, error) {
+	var out Request
+	err := c.post(ctx, "/v1/accounts/requests/"+url.PathEscape(id)+"/approve", struct {
+		Person
+		OTP string `json:"otp"`
+	}{p, otp}, &out)
+	return out, err
+}
+
+// Reject passes on a rejection, with its reason.
+func (c *Client) Reject(ctx context.Context, p Person, id, otp, reason string) (Request, error) {
+	var out Request
+	err := c.post(ctx, "/v1/accounts/requests/"+url.PathEscape(id)+"/reject", struct {
+		Person
+		OTP    string `json:"otp"`
+		Reason string `json:"reason"`
+	}{p, otp, reason}, &out)
+	return out, err
+}
+
+// ResendActivation asks for a new activation code to be mailed to an
+// account that was approved and has not been activated.
+func (c *Client) ResendActivation(ctx context.Context, p Person, email string) error {
+	return c.post(ctx, "/v1/accounts/activation/resend", struct {
+		Person
+		Email string `json:"email"`
+	}{p, email}, nil)
+}
