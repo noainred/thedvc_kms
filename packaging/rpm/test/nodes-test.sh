@@ -193,13 +193,15 @@ old=$(pid dvc-gate)
 # Whoever clears the rules and kills what guards them in one go finds the
 # port shut all the same, before the service is back.
 killed=$(pid dvc-gate-firewall)
+started() { systemctl show -p ExecMainStartTimestampMonotonic --value dvc-gate-firewall; }
+before=$(started)
 # On a busy machine two seconds are over before the next line has run.
 mkdir -p /run/systemd/system/dvc-gate-firewall.service.d
 printf '[Service]\nRestartSec=6s\n' > /run/systemd/system/dvc-gate-firewall.service.d/test.conf
 systemctl daemon-reload
 kill -STOP "$killed"; nft delete table inet dvc_gate; kill -KILL "$killed"
 ok "killed, the port is shut at once" until_ok 1 table
-no "that was the service coming back" [ "$(pid dvc-gate-firewall)" -gt 0 ]
+is "and not by the service, which has not come back yet" "$before" "$(started)"
 ok "the firewall service comes back" until_ok 15 active dvc-gate-firewall
 rm -r /run/systemd/system/dvc-gate-firewall.service.d
 systemctl daemon-reload
