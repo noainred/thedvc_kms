@@ -51,8 +51,8 @@ func start(t *testing.T, config string) (*admin, func()) {
 	return a, stop
 }
 
-// typed is what somebody types at a terminal.
-func typed(t *testing.T, in ...string) *lines {
+// piped is what somebody types at a terminal.
+func piped(t *testing.T, in ...string) *lines {
 	t.Helper()
 	f, err := os.Open(os.DevNull) // not a terminal, so it is read as it is
 	if err != nil {
@@ -110,14 +110,14 @@ func TestBackupAndRestoreEndToEnd(t *testing.T) {
 	}
 
 	var said bytes.Buffer
-	if err := restore([]string{"-config", config, "-check", made[0]}, typed(t, out.Shares[2:5]...), &said); err != nil {
+	if err := restore([]string{"-config", config, "-check", made[0]}, piped(t, out.Shares[2:5]...), &said); err != nil {
 		t.Fatalf("a drill beside the running key node: %v", err)
 	}
 	if !strings.Contains(said.String(), "The backup is good") {
 		t.Errorf("the drill said:\n%s", said.String())
 	}
 	stop()
-	if err := restore([]string{"-config", config, made[0]}, typed(t, out.Shares...), &said); !errors.Is(err, backup.ErrInPlace) {
+	if err := restore([]string{"-config", config, made[0]}, piped(t, out.Shares...), &said); !errors.Is(err, backup.ErrInPlace) {
 		t.Fatalf("over a key node with keys: %v", err)
 	}
 
@@ -130,12 +130,12 @@ func TestBackupAndRestoreEndToEnd(t *testing.T) {
 		"no share":             {"hello", "hello", "hello"},
 		"the same share twice": {out.Shares[0], out.Shares[0], out.Shares[1]},
 	} {
-		if err := restore([]string{"-config", config, made[0]}, typed(t, in...), &said); err == nil {
+		if err := restore([]string{"-config", config, made[0]}, piped(t, in...), &said); err == nil {
 			t.Fatalf("%s: restored", name)
 		}
 	}
 	said.Reset()
-	if err := restore([]string{"-config", config, made[0]}, typed(t, out.Shares[1:4]...), &said); err != nil {
+	if err := restore([]string{"-config", config, made[0]}, piped(t, out.Shares[1:4]...), &said); err != nil {
 		t.Fatal(err)
 	}
 	if text := said.String(); !strings.Contains(text, "NOT in what was restored") || !strings.Contains(text, "vault.put") || !strings.Contains(text, "stg-02") {

@@ -91,7 +91,7 @@ func (s *Server) shareRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return done, s.core.FinishHandover(c.actor, in.ID)
+		return done, s.core.FinishHandover(c.actor, in.ID, kms.HandoverInit)
 	})
 	add("POST /v1/sys/share/show", permLocal, false, func(c caller, r *http.Request) (any, error) {
 		var in handover
@@ -130,7 +130,30 @@ func (s *Server) shareRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return done, s.core.DropHandover(c.actor, in.ID)
+		if s.accounts == nil {
+			return done, s.core.DropHandover(c.actor, in.ID)
+		}
+		return done, s.accounts.DropRekey(c.actor, in.ID)
+	})
+	// For whoever was mailed that the root key is being changed and wants
+	// it to end.
+	add("POST /v1/sys/rekey/stop", permLocal, false, func(c caller, r *http.Request) (any, error) {
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if s.accounts == nil {
+			return nil, errNoAccounts
+		}
+		was, err := s.accounts.StopRekey(c.actor, in.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Stopped bool `json:"stopped"`
+		}{was}, nil
 	})
 	add("GET /v1/sys/root-key", permLocal, false, func(caller, *http.Request) (any, error) {
 		return s.core.RootKey()

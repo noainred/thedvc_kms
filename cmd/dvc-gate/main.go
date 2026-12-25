@@ -18,6 +18,7 @@
 //
 //	dvc-gate server   [-config FILE]
 //	dvc-gate firewall [-config FILE]
+//	dvc-gate shut     [-config FILE]
 //	dvc-gate check    [-config FILE]
 //	dvc-gate version
 //
@@ -232,11 +233,25 @@ func keep(ctx context.Context, cfg *Config, g *firewall.Agent) error {
 	return nil
 }
 
+// shut leaves the console's port shut when the firewall service could not
+// do it itself: it was killed. systemd runs this after it, however it
+// ended.
+func shut(ctx context.Context, cfg *Config) error {
+	ctx, stop := context.WithTimeout(ctx, 20*time.Second)
+	defer stop()
+	rules := &firewall.NFT{Path: cfg.Firewall.NFT, Ports: firewall.Ports{Console: cfg.port}}
+	if err := rules.Apply(ctx, firewall.Lists{}); err != nil {
+		return fmt.Errorf("port %d could not be shut: %w", cfg.port, err)
+	}
+	return nil
+}
+
 func usage() {
 	fmt.Fprint(os.Stderr, `dvc-gate is the gate node of the DVC Gate KMS. It serves the management console.
 
   dvc-gate server   [-config FILE]   serve the management console
   dvc-gate firewall [-config FILE]   keep the console's port shut to other PCs than those allowed (needs CAP_NET_ADMIN)
+  dvc-gate shut     [-config FILE]   shut that port to everybody, once; run after the firewall service has ended
   dvc-gate check    [-config FILE]   read the configuration and the certificates, and stop
   dvc-gate version
 
@@ -258,7 +273,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 		return
-	case "server", "firewall", "check":
+	case "server", "firewall", "check", "shut":
 		if err = fs.Parse(args); err != nil {
 			break
 		}
@@ -283,6 +298,10 @@ func main() {
 		defer stop()
 		if cmd == "server" {
 			err = serve(ctx, cfg, nil)
+			break
+		}
+		if cmd == "shut" {
+			err = shut(ctx, cfg)
 			break
 		}
 		var g *firewall.Agent

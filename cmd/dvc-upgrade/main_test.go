@@ -254,3 +254,62 @@ func TestFindConfig(t *testing.T) {
 		t.Errorf("two files: %q", p)
 	}
 }
+
+// What is run as root and what root writes to: a script the restart
+// command is given, and the directory of the log.
+func TestRefusesAScriptOrALogOthersCanChange(t *testing.T) {
+	s, make := newSite(t)
+	var cfg map[string]any
+	raw, err := os.ReadFile(s.config)
+	if err == nil {
+		err = json.Unmarshal(raw, &cfg)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(key string, v any) {
+		t.Helper()
+		next := map[string]any{}
+		for k, was := range cfg {
+			next[k] = was
+		}
+		next[key] = v
+		raw, _ := json.Marshal(next)
+		if err := os.WriteFile(s.config, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := filepath.Join(s.dir, "open")
+	if err := os.Mkdir(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(open, 0o777)
+	script := filepath.Join(open, "restart.sh")
+	if err := os.WriteFile(script, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	set("restart", []string{"/bin/sh", script})
+	if _, err := s.run("status"); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Errorf("a script everybody can change: %v", err)
+	}
+	a := make("1.4.2")
+	install := []string{"install", "-manifest", a.Manifest, "-sig", a.Signatures, "-bundle", a.Bundle}
+	for what, log := range map[string]string{
+		"there already":      filepath.Join(open, "audit.log"),
+		"still to be made":   filepath.Join(open, "log", "deep", "audit.log"),
+		"by way of a link":   filepath.Join(s.dir, "to-open", "audit.log"),
+		"a log that is open": filepath.Join(s.dir, "ours", "audit.log"),
+	} {
+		os.Symlink(open, filepath.Join(s.dir, "to-open"))
+		os.Mkdir(filepath.Join(s.dir, "ours"), 0o755)
+		os.WriteFile(filepath.Join(s.dir, "ours", "audit.log"), nil, 0o600)
+		os.Chmod(filepath.Join(s.dir, "ours", "audit.log"), 0o666)
+		set("audit_log", log)
+		if _, err := s.run(install...); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+			t.Errorf("a log directory %s: %v", what, err)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(open, "*")); len(left) != 1 {
+		t.Errorf("something was made there: %v", left)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -102,20 +103,25 @@ func TestOnlySoManyConnections(t *testing.T) {
 			six = append(six, c)
 		}
 	}
+	// The network has its share: the next address in it gets the place of
+	// one that has two, the oldest first, and nothing beyond that.
+	five := knock("2001:db8:1::5")
+	if five == nil || !gone(six[0]) || gone(six[1]) {
+		t.Fatal("a newcomer in a network that has its share")
+	}
 	if knock("2001:db8:1::5") != nil {
-		t.Error("one IPv6 network got more than its share")
+		t.Error("a second one for the newcomer, though nobody has more than two")
 	}
-	// That makes ten. Two more, and then nobody gets in, whoever it is.
-	for i, want := range []string{"", "", "too many connections"} {
-		if why := d.enter(netip.AddrFrom4([4]byte{10, 20, 1, byte(20 + i)})); why != want {
-			t.Fatalf("connection %d in all: %q", 11+i, why)
-		}
-	}
-	d.leave(netip.MustParseAddr("10.20.1.20"))
-	d.leave(netip.MustParseAddr("10.20.1.21"))
+	five.Close()
 	for _, c := range six {
 		c.Close()
 	}
+	b.Close()
+	a.Close()
+	if len(d.open) != 0 || len(d.by) != 0 {
+		t.Fatalf("all are gone, and %d are counted: %v", len(d.open), d.by)
+	}
+	// Not one line for each.
 	if len(said) != 1 || !strings.Contains(said[0], "one address") {
 		t.Errorf("the log: %q", said)
 	}
@@ -129,6 +135,90 @@ func TestOnlySoManyConnections(t *testing.T) {
 	p.c <- &from{addr: "10.20.1.14"}
 	if got, err := ln.Accept(); err != nil || got.(*conn).from.String() != "10.20.1.14" {
 		t.Errorf("a peer without an address: %v %v", got, err)
+	}
+}
+
+func gone(c net.Conn) bool { return c.(*conn).Conn.(*from).gone() }
+
+// A few addresses cannot keep out everybody else by holding every place.
+func TestAFullHouse(t *testing.T) {
+	clock := time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC)
+	d := &Door{Total: 8, PerAddr: 4, now: func() time.Time { return clock }}
+	d.Wrap(nil)
+	come := func(addr string) *conn {
+		c := &conn{Conn: &from{addr: addr}, door: d, from: netip.MustParseAddr(addr)}
+		out, why := d.enter(c)
+		if out != nil {
+			out.Conn.Close()
+		} else if why != "" {
+			return nil
+		}
+		return c
+	}
+	var a, b []*conn
+	for i := 0; i < 4; i++ {
+		a, b = append(a, come("10.66.0.1")), append(b, come("10.66.0.2"))
+	}
+	node := come("10.20.1.5")
+	if node == nil || !gone(a[0]) || gone(b[0]) {
+		t.Fatal("two addresses hold every place and keep the third out")
+	}
+	// It gets a second, and then the others hold three: nobody gains from
+	// taking places from one another.
+	if come("10.20.1.5") == nil || come("10.20.1.5") != nil || len(d.open) != 8 {
+		t.Fatalf("places taken: %v", d.by)
+	}
+	// Whoever has shown who they are keeps the place, and the next time
+	// comes before anybody who has not.
+	Vouch(Context(context.Background(), node))
+	Vouch(context.Background()) // a request on something else
+	for _, addr := range []string{"10.66.0.3", "10.66.0.4", "10.66.0.5", "10.66.0.6", "10.66.0.7", "10.66.0.8", "10.66.0.9"} {
+		come(addr)
+	}
+	if gone(node) {
+		t.Fatal("a peer that is known lost its place")
+	}
+	if d.by[places(node.from)[0]] != 1 {
+		t.Fatalf("places taken: %v", d.by)
+	}
+	if come("10.66.0.77") != nil {
+		t.Fatal("one more, though everybody has one")
+	}
+	again := come("10.20.1.5")
+	if again == nil || len(d.open) != 8 {
+		t.Fatal("a known address is kept out by unknown ones")
+	}
+	clock = clock.Add(knownFor)
+	if come("10.20.1.5") != nil {
+		t.Fatal("known for ever")
+	}
+	// If everybody there is known, there is no room.
+	for _, c := range d.open {
+		Vouch(Context(context.Background(), c))
+	}
+	if come("10.20.1.6") != nil {
+		t.Fatal("a known peer lost its place")
+	}
+	for _, c := range slices.Clone(d.open) {
+		c.Close()
+		c.Close()
+	}
+	if len(d.open) != 0 || len(d.by) != 0 {
+		t.Fatalf("all are gone, and %d are counted: %v", len(d.open), d.by)
+	}
+	// A network of IPv6 addresses is one.
+	for i := 1; i <= 8; i++ {
+		come(fmt.Sprintf("2001:db8:1::%d", i))
+	}
+	if come("10.20.1.7") == nil || len(d.open) != 8 {
+		t.Fatal("a PC with many addresses keeps the others out")
+	}
+	for i := 0; i < knownMost+10; i++ {
+		c := &conn{door: d, from: netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})}
+		Vouch(context.WithValue(context.Background(), key{}, c))
+	}
+	if len(d.known) > knownMost {
+		t.Fatalf("%d addresses are known", len(d.known))
 	}
 }
 

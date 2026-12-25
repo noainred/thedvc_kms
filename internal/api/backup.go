@@ -27,6 +27,7 @@ type BackupStatus struct {
 	Dir      string      `json:"dir,omitempty"`
 	SameDisk bool        `json:"same_disk,omitempty"` // as the store: one broken disk takes both
 	Running  bool        `json:"running,omitempty"`
+	OldKey   bool        `json:"old_key,omitempty"` // the last one opens with the key shares of before the root key was changed
 	Last     backup.Last `json:"last"`
 }
 
@@ -42,7 +43,8 @@ func (s *Server) backupRoutes(add func(pattern, perm string, keyScoped bool, h h
 		if err != nil {
 			return nil, err
 		}
-		return BackupStatus{On: true, Dir: s.backups.Dir(), SameDisk: s.backups.SameDisk(), Running: s.backups.Running(), Last: last}, nil
+		set := s.core.KeySet() // empty while it is sealed
+		return BackupStatus{OldKey: last.Set != "" && set != "" && last.Set != set, On: true, Dir: s.backups.Dir(), SameDisk: s.backups.SameDisk(), Running: s.backups.Running(), Last: last}, nil
 	})
 	add("POST /v1/sys/backup", permLocal, false, func(c caller, _ *http.Request) (any, error) {
 		if s.backups == nil {

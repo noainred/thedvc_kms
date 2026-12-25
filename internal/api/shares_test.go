@@ -34,7 +34,7 @@ func TestSharesStayAtTheKeyNode(t *testing.T) {
 		t.Fatalf("the caller is not known: %d", code)
 	}
 	for _, p := range []string{"POST /v1/sys/init", "POST /v1/sys/init/begin", "POST /v1/sys/init/finish", "POST /v1/sys/share/show", "POST /v1/sys/share/confirm",
-		"POST /v1/sys/share/drop", "GET /v1/sys/root-key", "POST /v1/sys/rekey/plan", "POST /v1/sys/rekey/begin", "POST /v1/sys/rekey/finish"} {
+		"POST /v1/sys/share/drop", "GET /v1/sys/root-key", "POST /v1/sys/rekey/plan", "POST /v1/sys/rekey/begin", "POST /v1/sys/rekey/finish", "POST /v1/sys/rekey/stop"} {
 		method, path, _ := strings.Cut(p, " ")
 		if code := ask(method, path, `{"shares":5,"threshold":3}`); code != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", p, code)

@@ -42,6 +42,9 @@ func runServer(args []string) error {
 	return serve(ctx, cfg, nil)
 }
 
+// openStore is storage.Open; a test puts a failing disk in its place.
+var openStore = storage.Open
+
 // serve runs the key node until ctx is done. If ready is not nil it is
 // closed once the listeners are up.
 func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
@@ -57,7 +60,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 			return err
 		}
 	}
-	store, err := storage.Open(filepath.Join(cfg.DataDir, "kms.db"))
+	store, err := openStore(filepath.Join(cfg.DataDir, "kms.db"))
 	if err != nil {
 		return err
 	}
@@ -67,7 +70,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		return err
 	}
 	defer auditLog.Close()
-	core, err := kms.New(kms.Config{Store: store, Audit: auditLog, Region: cfg.Region})
+	core, err := kms.New(kms.Config{Store: store, Audit: auditLog, Region: cfg.Region, Logf: log.Printf})
 	if err != nil {
 		return err
 	}
@@ -160,7 +163,15 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		// in what is counted before anyone has shown a certificate.
 		door := &listen.Door{PerAddr: 2 * listen.PerAddr, Logf: func(f string, a ...any) { log.Printf("key API: "+f, a...) }}
 		ln := tls.NewListener(door.Wrap(raw), tlsCfg)
-		hs := newHTTPServer(srv.NetworkHandler())
+		h := srv.NetworkHandler()
+		hs := newHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// TLS has let nobody get this far without the certificate of a
+			// node. Those who do not get this far are the first to go when
+			// there is no more room.
+			listen.Vouch(r.Context())
+			h.ServeHTTP(w, r)
+		}))
+		hs.ConnContext = listen.Context
 		servers = append(servers, hs)
 		go func() { errc <- hs.Serve(ln) }()
 		log.Printf("key API: %s (TLS 1.3, client certificates required, %d client(s) listed)", ln.Addr(), len(cfg.Clients))
@@ -189,8 +200,24 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		defer t.Stop()
 		sweep = t.C
 	}
+	// What was taken out of the store and could not be scrubbed from its
+	// file at once.
+	scrub := time.NewTicker(time.Minute)
+	defer scrub.Stop()
 	for {
 		select {
+		case <-store.Doubt():
+			// Started again, the key node goes by what is on the disk. Until
+			// then nobody can tell, and nothing may build on a guess. It
+			// comes up sealed.
+			auditLog.Append(audit.Event{Actor: kms.System.Name, Action: "sys.store.in-doubt", Outcome: audit.OutcomeError,
+				Detail: map[string]string{"error": storage.ErrInDoubt.Error()}})
+			shutdown(servers)
+			return storage.ErrInDoubt
+		case <-scrub.C:
+			if err := store.Scrub(); err != nil {
+				log.Printf("what was removed is still in the store's file, encrypted: %v", err)
+			}
 		case <-sweep:
 			if _, err := dir.Sweep(kms.System); err != nil && !errors.Is(err, kms.ErrSealed) && !errors.Is(err, kms.ErrNotInitialized) {
 				log.Printf("accounts: clearing what ran out: %v", err)

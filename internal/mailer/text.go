@@ -271,19 +271,24 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		case account.RekeyBegun:
 			subject = "루트 키 교체를 시작했습니다"
 			add("키 노드 서버에서 루트 키를 바꾸고 키 조각을 새로 나누는 일을 시작했습니다. 새 조각을 모든 보관자가 받아 확인해야 바뀌고, 한 시간 안에 끝나지 않으면 아무것도 바뀌지 않습니다.")
+			add("멈춰야 한다면 키 노드 서버에서 kmsd rekey-stop 명령을 실행하거나, 승인한 사람의 계정을 잠가 주세요.")
 		case account.RekeyDone:
 			subject = "루트 키가 바뀌었습니다"
 			add("루트 키를 바꾸고 키 조각을 새로 나눴습니다. 앞의 조각으로는 키 노드를 열 수 없습니다. 이제부터 새 조각 %d개가 모여야 열립니다.", m.Need)
 			if m.Share != 0 {
-				add("이 메일을 받는 분은 %d번 조각을 보관합니다. 앞의 조각을 갖고 있다면 없애 주세요. 바뀌기 전에 만든 백업은 앞의 조각으로 열립니다.", m.Share)
-			} else {
-				add("앞의 조각을 갖고 있다면 없애 주세요. 바뀌기 전에 만든 백업은 앞의 조각으로 열립니다.")
+				add("이 메일을 받는 분은 %d번 조각을 보관합니다.", m.Share)
 			}
+			add("앞의 조각을 갖고 있다면, 새 조각으로 열리는 백업이 만들어진 것을 키 관리자에게 확인한 뒤 없애 주세요. 바뀌기 전에 만든 백업은 앞의 조각으로만 열립니다.")
+		case account.RekeyStopped:
+			subject = "루트 키 교체를 중단했습니다"
+			add("앞서 알린 루트 키 교체를 중단했습니다. 바뀐 것은 없습니다. 키 노드는 앞의 조각으로 열리고, 이번에 받은 새 조각은 쓸 수 없으니 없애 주세요. 중단한 때: %s", at)
 		default:
 			return "", "", fmt.Errorf("mail: a rekey mail with the result %q", m.Result)
 		}
 		add("사유: %s", m.Reason)
-		add("승인: %s · %s", shorts(m.By), at)
+		if len(m.By) != 0 {
+			add("승인: %s · %s", shorts(m.By), at)
+		}
 		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
 	case account.MailFirewall:
 		subject = "게이트 노드의 방화벽 규칙이 바뀌어 있었습니다"

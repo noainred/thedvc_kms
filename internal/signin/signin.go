@@ -363,6 +363,7 @@ func (s *Server) Page(h func(w http.ResponseWriter, r *http.Request, me Person))
 			s.cfg.Web.Logf("session: %v", err)
 			s.cfg.Refuse(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "로그인 상태를 확인하지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
 		default:
+			s.cfg.Web.Known(r)
 			h(w, r, Person{id, p})
 		}
 	}

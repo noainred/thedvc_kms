@@ -6,6 +6,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -26,8 +27,24 @@ var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, B
 
 // Store is an open store file.
 type Store struct {
-	db *bolt.DB
+	// mu is held for reading by whoever uses db. Only Scrub, which puts
+	// another file in its place, holds it for writing.
+	mu   sync.RWMutex
+	db   *bolt.DB
+	path string
+
+	once   sync.Once
+	doubt  chan struct{} // closed when it is not known what the file holds
+	commit func(*bolt.Tx) error
 }
+
+// ErrInDoubt is returned when a change was written and the disk then
+// failed to say that it is there to stay. Whether it is there after the
+// next start is not known. A disk that has failed once like this can claim
+// success the next time without having written anything, so the store takes
+// no more changes: the program has to be started again, and goes by what
+// it finds then.
+var ErrInDoubt = errors.New("storage: the disk did not confirm a change; whether it was kept shows only after the next start")
 
 // Open opens the store at path, creating it if it does not exist.
 func Open(path string) (*Store, error) {
@@ -47,21 +64,82 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("storage: preparing %s: %w", path, err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, path: path, doubt: make(chan struct{}), commit: (*bolt.Tx).Commit}, nil
 }
 
 // Close closes the store file.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.Close()
+}
 
 // View runs fn in a read-only transaction.
 func (s *Store) View(fn func(*Tx) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.db.View(func(tx *bolt.Tx) error { return fn(&Tx{tx}) })
 }
 
 // Update runs fn in a read-write transaction. The changes are kept only if
-// fn returns nil; any error undoes all of them.
+// fn returns nil; any error undoes all of them, with one exception:
+// ErrInDoubt.
 func (s *Store) Update(fn func(*Tx) error) error {
-	return s.db.Update(func(tx *bolt.Tx) error { return fn(&Tx{tx}) })
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.InDoubt() {
+		return ErrInDoubt
+	}
+	tx, err := s.db.Begin(true)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	defer tx.Rollback() // does nothing after a commit
+	id := tx.ID()
+	if err := fn(&Tx{tx}); err != nil {
+		return err
+	}
+	if err := s.commit(tx); err != nil {
+		// Whoever reads now sees either the state of before, and then the
+		// change never took place, or the new one.
+		seen := id
+		if verr := s.db.View(func(tx *bolt.Tx) error { seen = tx.ID(); return nil }); verr == nil && seen < id {
+			return fmt.Errorf("storage: the change could not be written: %w", err)
+		}
+		s.fail()
+		return fmt.Errorf("%w (%v)", ErrInDoubt, err)
+	}
+	return nil
+}
+
+func (s *Store) fail() { s.once.Do(func() { close(s.doubt) }) }
+
+// Doubt is closed when ErrInDoubt was returned: it is time to stop.
+func (s *Store) Doubt() <-chan struct{} { return s.doubt }
+
+// InDoubt reports whether ErrInDoubt was returned.
+func (s *Store) InDoubt() bool {
+	select {
+	case <-s.doubt:
+		return true
+	default:
+		return false
+	}
+}
+
+// Undone names the second audit record of a change whose first one was
+// written before the store failed to keep it.
+func Undone(action string, err error) string {
+	if errors.Is(err, ErrInDoubt) {
+		return action + ".in-doubt"
+	}
+	return action + ".reverted"
+}
+
+// SetCommit lets a test stand in for a disk that fails. commit is what
+// would be done.
+func (s *Store) SetCommit(f func(commit func() error) error) {
+	s.commit = func(tx *bolt.Tx) error { return f(tx.Commit) }
 }
 
 // Tx is a transaction on the store.
@@ -98,6 +176,12 @@ func (t *Tx) Delete(bucket, key string) error {
 	b := t.tx.Bucket([]byte(bucket))
 	if b == nil {
 		return errNoBucket
+	}
+	switch bucket {
+	case BucketVault, BucketMail, BucketAccounts, BucketRequests:
+		if err := t.Scrub(); err != nil {
+			return err
+		}
 	}
 	return b.Delete([]byte(key))
 }

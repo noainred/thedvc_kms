@@ -4,6 +4,7 @@
 //	kmsd status        show the seal state
 //	kmsd init          create the root key and hand out the key shares
 //	kmsd rekey         change the root key and hand out new key shares
+//	kmsd rekey-stop    break off a change of the root key that is under way
 //	kmsd unseal        enter one key share
 //	kmsd unseal-reset  forget the shares entered so far
 //	kmsd seal          drop all keys from memory
@@ -37,6 +38,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -45,6 +47,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/typed"
 )
 
 // version is set when a release is built:
@@ -119,6 +122,8 @@ func main() {
 		err = withAdmin(args, cmdEmergency)
 	case "rekey":
 		err = cmdRekey(args)
+	case "rekey-stop":
+		err = withAdmin(args, cmdRekeyStop)
 	case "backup":
 		err = withAdmin(args, cmdBackup)
 	case "restore":
@@ -157,6 +162,7 @@ func usage() {
   accounts-setup FILE  register the first administrators, once
   emergency ...        mend an account with key shares, when no approver can get in
   rekey HOLDER...      change the root key and give out new key shares
+  rekey-stop           break off a change of the root key that is under way
   backup        make a backup now
   restore FILE  put a key node back from a backup       (-check only tries it)
   version       print the version of this program
@@ -170,6 +176,9 @@ Commands other than server, restore and audit-verify use the local admin socket:
 // admin talks to the key node over its local admin socket.
 type admin struct {
 	http *http.Client
+
+	mu    sync.Mutex
+	leads string // the handover of key shares this command leads
 }
 
 func adminFlags(fs *flag.FlagSet) (socket, config *string) {
@@ -213,6 +222,18 @@ func withAdmin(args []string, fn func(*admin, []string) error) error {
 // errGone is in an error that trying again with other input cannot mend.
 var errGone = errors.New("")
 
+// refusal is an error the key node answered with.
+type refusal struct {
+	status int
+	text   string
+}
+
+func (r *refusal) Error() string { return r.text }
+
+func (r *refusal) Is(target error) bool {
+	return target == errGone && (r.status == http.StatusConflict || r.status >= 500)
+}
+
 func (a *admin) do(method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -240,10 +261,7 @@ func (a *admin) do(method, path string, in, out any) error {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			if resp.StatusCode == http.StatusConflict || resp.StatusCode >= 500 {
-				return fmt.Errorf("%w%s", errGone, e.Error)
-			}
-			return errors.New(e.Error)
+			return &refusal{resp.StatusCode, e.Error}
 		}
 		return fmt.Errorf("the key node answered %s", resp.Status)
 	}
@@ -297,6 +315,9 @@ func cmdStatus(a *admin, _ []string) error {
 }
 
 func cmdUnseal(a *admin, _ []string) error {
+	if err := protect(); err != nil {
+		return err
+	}
 	share, err := readSecretLine("Key share: ")
 	if err != nil {
 		return err
@@ -356,9 +377,7 @@ func (l *lines) secret(prompt string) (string, error) {
 	if !term.IsTerminal(fd) {
 		return l.line(prompt)
 	}
-	fmt.Fprint(os.Stderr, prompt)
-	b, err := term.ReadPassword(fd)
-	fmt.Fprintln(os.Stderr)
+	b, err := typed.Hidden(fd, os.Stderr, prompt)
 	return strings.TrimSpace(string(b)), err
 }
 

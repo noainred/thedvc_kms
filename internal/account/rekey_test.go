@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
 func (r *rig) rekeyOf(holders ...string) Rekey {
@@ -169,4 +170,105 @@ func TestRekeyIsRefused(t *testing.T) {
 	}
 	_, err := r.d.PlanRekey(good)
 	want(t, err, kms.ErrSealed)
+}
+
+// Between the approvals and the end an hour can pass. Whoever is locked in
+// it, or loses the right to approve, takes the change with them.
+func TestRekeyStandsOnPeople(t *testing.T) {
+	for name, c := range map[string]struct {
+		holders []string
+		who     string
+	}{
+		"an approver is locked": {[]string{jung, kim, han}, park},
+		"a holder is locked":    {[]string{jung, park, han}, han},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := ready(t)
+			r.account()
+			set := r.core.KeySet()
+			h, err := r.d.BeginRekey(atServer, r.rekeyOf(c.holders...), r.shares[:3], r.approvals(jung, park))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.handOver(h)
+			// By hand: that somebody else has to be left who can do it is
+			// another test's business.
+			if err := r.store.Update(func(tx *storage.Tx) error {
+				a, err := get[account](tx, storage.BucketAccounts, c.who)
+				if err != nil {
+					return err
+				}
+				a.State = StateLocked
+				return put(tx, storage.BucketAccounts, c.who, a)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.mails = nil
+			want(t, r.d.FinishRekey(atServer, h.ID), ErrState)
+			if r.core.KeySet() != set {
+				t.Fatal("the root key was changed on the word of somebody who is out")
+			}
+			if m := r.mail(MailRekey, jung); m.Result != RekeyStopped {
+				t.Fatalf("mail: %+v", m)
+			}
+			r.audited(`"action":"sys.rekey.dropped","outcome":"ok","detail":{"reason":"the account can no longer be used, or lost the approval right: ` + c.who + `"}`)
+			want(t, r.d.FinishRekey(atServer, h.ID), kms.ErrHandover)
+		})
+	}
+	t.Run("the right to approve is gone", func(t *testing.T) {
+		r := ready(t)
+		h, err := r.d.BeginRekey(atServer, r.rekeyOf(jung, kim), r.shares[:3], r.approvals(jung, park))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.handOver(h)
+		r.store.Update(func(tx *storage.Tx) error {
+			a, err := get[account](tx, storage.BucketAccounts, park)
+			if err != nil {
+				return err
+			}
+			a.Approver = false
+			return put(tx, storage.BucketAccounts, park, a)
+		})
+		want(t, r.d.FinishRekey(atServer, h.ID), ErrState)
+	})
+}
+
+// Whoever reads the mail and knows nothing of it can stop it.
+func TestStopRekey(t *testing.T) {
+	r := ready(t)
+	if was, err := r.d.StopRekey(atServer, "x"); was || err != nil {
+		t.Fatalf("stopped nothing: %v %v", was, err)
+	}
+	begin := func() kms.Handover {
+		t.Helper()
+		h, err := r.d.BeginRekey(atServer, r.rekeyOf(jung, kim), r.shares[:3], r.approvals(jung, park))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.mails = nil
+		return h
+	}
+	h := begin()
+	if _, err := r.d.StopRekey(atServer, " "); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("without a reason: %v", err)
+	}
+	if was, err := r.d.StopRekey(atServer, "모르는 작업"); !was || err != nil {
+		t.Fatalf("%v %v", was, err)
+	}
+	for _, to := range []string{jung, park, kim} {
+		if m := r.mail(MailRekey, to); m.Result != RekeyStopped || m.Reason != "모르는 작업" || len(m.By) != 0 {
+			t.Fatalf("mail to %s: %+v", to, m)
+		}
+	}
+	want(t, r.d.FinishRekey(atServer, h.ID), kms.ErrHandover)
+	want(t, r.d.DropRekey(atServer, h.ID), kms.ErrHandover)
+	// Whoever leads it breaks it off: those who heard of it hear of that.
+	h = begin()
+	if err := r.d.DropRekey(atServer, h.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m := r.mail(MailRekey, park); m.Result != RekeyStopped {
+		t.Fatalf("mail: %+v", m)
+	}
 }

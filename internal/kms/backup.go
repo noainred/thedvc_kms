@@ -4,6 +4,8 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 
 	"github.com/noainred/thedvc_kms/internal/shamir"
 	"github.com/noainred/thedvc_kms/internal/storage"
@@ -118,9 +120,46 @@ func (k *BackupKey) Unwrap(blob []byte) ([]byte, error) {
 // KeyringMark changes whenever a key is made, rotated, stopped or removed,
 // or the root key is changed. It is how a backup from before that is told
 // from one that has it.
-func KeyringMark(tx *storage.Tx) string {
-	sum := sha256.Sum256(tx.Get(storage.BucketSys, storeKeyKeyring))
+func KeyringMark(tx *storage.Tx) string { return Keyring(tx).Mark() }
+
+// StoredKeyring is the keyring as it is in the store: encrypted.
+type StoredKeyring []byte
+
+// Keyring reads it.
+func Keyring(tx *storage.Tx) StoredKeyring { return tx.Get(storage.BucketSys, storeKeyKeyring) }
+
+// Mark is what KeyringMark returns for it.
+func (k StoredKeyring) Mark() string {
+	sum := sha256.Sum256(k)
 	return hex.EncodeToString(sum[:])
+}
+
+// ErrRekeyed means that the root key was changed in the meantime.
+var ErrRekeyed = errors.New("kms: the root key was changed in the meantime")
+
+// Fits checks that the key shares which open what the key encrypts open
+// the keyring as well. A backup made while the root key was being changed
+// could have an outside for the shares of before and an inside for those
+// of after, and be opened by nobody.
+func (c *Core) Fits(k *BackupKey, ring StoredKeyring) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.root == nil {
+		return ErrSealed
+	}
+	set, err := keySet(c.root)
+	if err != nil {
+		return err
+	}
+	if set != k.set {
+		return ErrRekeyed
+	}
+	r, err := openKeyring(c.root, ring)
+	if err != nil {
+		return fmt.Errorf("kms: the keyring of a backup does not open: %w", err)
+	}
+	r.wipe()
+	return nil
 }
 
 // Report puts what was done with the store as a whole, a backup or a

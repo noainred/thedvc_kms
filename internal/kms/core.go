@@ -102,6 +102,7 @@ type Config struct {
 	Audit  *audit.Log
 	Region string           // this key node's region, such as "kr"
 	Now    func() time.Time // nil means time.Now
+	Logf   func(format string, args ...any)
 }
 
 // Core is the key node's core. Its methods are safe for concurrent use.
@@ -111,6 +112,7 @@ type Core struct {
 	log    *audit.Log
 	region string
 	now    func() time.Time
+	logf   func(string, ...any)
 
 	seal    *sealConfig        // nil until initialized
 	root    []byte             // nil while sealed
@@ -145,6 +147,9 @@ func New(cfg Config) (*Core, error) {
 	c := &Core{store: cfg.Store, log: cfg.Audit, region: cfg.Region, now: cfg.Now, pending: map[byte][]byte{}}
 	if c.now == nil {
 		c.now = time.Now
+	}
+	if c.logf = cfg.Logf; c.logf == nil {
+		c.logf = func(string, ...any) {}
 	}
 	err := c.store.View(func(tx *storage.Tx) error {
 		raw := tx.Get(storage.BucketSys, storeKeySeal)
@@ -274,6 +279,11 @@ func (c *Core) Unseal(a Actor, share []byte) (Status, error) {
 		err := c.finish(a, "sys.unseal.share", "", map[string]string{
 			"progress": fmt.Sprintf("%d/%d", len(c.pending), c.seal.Threshold),
 		}, nil)
+		if err != nil {
+			// A share that is not on record does not count.
+			wipe(c.pending[share[0]])
+			delete(c.pending, share[0])
+		}
 		return c.statusLocked(), err
 	}
 
@@ -523,10 +533,18 @@ func (c *Core) mutateRing(a Actor, action, target string, detail map[string]stri
 		next.wipe()
 		return err
 	}
-	recorded := false
+	recorded, gone := false, c.ring.losesTo(next)
 	err = c.store.Update(func(tx *storage.Tx) error {
+		if err := c.ours(tx); err != nil {
+			return err
+		}
 		if err := tx.Put(storage.BucketSys, storeKeyKeyring, blob); err != nil {
 			return err
+		}
+		if gone {
+			if err := tx.Scrub(); err != nil {
+				return err
+			}
 		}
 		if err := c.record(a, action, target, detail); err != nil {
 			return err
@@ -536,9 +554,10 @@ func (c *Core) mutateRing(a Actor, action, target string, detail map[string]stri
 	})
 	if err != nil {
 		next.wipe()
+		c.inDoubt(err)
 		if recorded {
 			// The record says it happened, but the store did not keep it.
-			c.finish(a, action+".reverted", target, detail, err)
+			c.finish(a, storage.Undone(action, err), target, detail, err)
 		}
 		return err
 	}
@@ -546,5 +565,38 @@ func (c *Core) mutateRing(a Actor, action, target string, detail map[string]stri
 	c.ring = next
 	old.wipe()
 	c.installSigner()
+	if gone {
+		c.scrub()
+	}
 	return nil
+}
+
+// inDoubt drops the keys when it is not known what the store holds: what
+// is in memory may not be what is there. The program ends soon after, and
+// finds out at its next start.
+func (c *Core) inDoubt(err error) {
+	if errors.Is(err, storage.ErrInDoubt) {
+		c.sealLocked()
+	}
+}
+
+// ours makes sure that what is about to be written over was encrypted with
+// the root key in use. A keyring written over one of another root key could
+// be opened by nobody: the shares in people's hands would not fit it.
+func (c *Core) ours(tx *storage.Tx) error {
+	ring, err := openKeyring(c.root, tx.Get(storage.BucketSys, storeKeyKeyring))
+	if err != nil {
+		return fmt.Errorf("kms: the stored keyring is not the one in use; nothing was written over it: %w", err)
+	}
+	ring.wipe()
+	return nil
+}
+
+// scrub writes the store into a new file, in which nothing is left of what
+// was taken out of it. If it cannot be done now, it is done later: see
+// Store.Scrub.
+func (c *Core) scrub() {
+	if err := c.store.Scrub(); err != nil {
+		c.logf("the store could not be written anew yet; what was removed is still in its file, encrypted: %v", err)
+	}
 }

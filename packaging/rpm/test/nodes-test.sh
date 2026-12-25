@@ -159,7 +159,12 @@ ok "the port is shut" shut
 
 say "when one of the two stops"
 old=$(pid dvc-gate)
-kill -9 "$(pid dvc-gate-firewall)"
+# Whoever clears the rules and kills what guards them in one go finds the
+# port shut all the same, before the service is back.
+killed=$(pid dvc-gate-firewall)
+kill -STOP "$killed"; nft delete table inet dvc_gate; kill -KILL "$killed"
+ok "killed, the port is shut at once" until_ok 1 table
+no "that was the service coming back" [ "$(pid dvc-gate-firewall)" -gt 0 ]
 ok "the firewall service comes back" until_ok 15 active dvc-gate-firewall
 ok "and the console with it" until_ok 15 active dvc-gate
 no "the console was started again" [ "$old" = "$(pid dvc-gate)" ]

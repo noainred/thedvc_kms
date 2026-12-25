@@ -4,7 +4,8 @@
 # This is the service that leads on a gate node. It shuts the port first
 # and says it is ready after that; the pages (dvc-gate.service) are kept up
 # as long as it runs and stop when it stops. To take the gate node out of
-# service, stop this one. When it stops, it leaves the port shut.
+# service, stop this one. When it stops, it leaves the port shut; if it was
+# killed, ExecStopPost shuts it.
 #
 # It has an account and a certificate of its own. The pages cannot change
 # the firewall, and this service cannot read an account.
@@ -32,6 +33,8 @@ NotifyAccess=main
 User=dvc-gate-fw
 Group=dvc-gate-fw
 ExecStart=/opt/dvc-gate/current/bin/dvc-gate firewall -config /etc/dvc-gate/dvc-gate.json
+# A process that is killed leaves the last list in the kernel.
+ExecStopPost=/opt/dvc-gate/current/bin/dvc-gate shut -config /etc/dvc-gate/dvc-gate.json
 Restart=always
 RestartSec=2s
 # It reports every time it has looked at the rules, every five seconds or

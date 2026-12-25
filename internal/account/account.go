@@ -151,7 +151,10 @@ type Keys interface {
 	Quorum(a kms.Actor, purpose string, shares [][]byte) error
 	RootKey() (kms.RootKey, error)
 	BeginRekey(a kms.Actor, r kms.Rekey) (kms.Handover, error)
-	FinishHandover(a kms.Actor, id string) error
+	HandedOver(id string) (holders, by []string, err error)
+	FinishHandover(a kms.Actor, id, what string) error
+	DropHandover(a kms.Actor, id string) error
+	StopHandover(a kms.Actor, reason string) (bool, error)
 	Status() kms.Status
 }
 
@@ -668,7 +671,7 @@ func (d *Directory) change(a kms.Actor, fn func(tx *storage.Tx) (outcome, error)
 	if err != nil {
 		if recorded {
 			// The record says it happened and the store says it did not.
-			d.log.Append(audit.Event{Actor: a.Name, Source: a.Source, Action: out.action + ".reverted", Target: out.target,
+			d.log.Append(audit.Event{Actor: a.Name, Source: a.Source, Action: storage.Undone(out.action, err), Target: out.target,
 				Outcome: audit.OutcomeError, Detail: map[string]string{"error": err.Error()}})
 		}
 		return err

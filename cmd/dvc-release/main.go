@@ -27,6 +27,7 @@ import (
 
 	"github.com/noainred/thedvc_kms/internal/release"
 	"github.com/noainred/thedvc_kms/internal/signing"
+	"github.com/noainred/thedvc_kms/internal/typed"
 )
 
 const (
@@ -62,10 +63,7 @@ func askTerminal(prompt string) ([]byte, error) {
 	if !term.IsTerminal(fd) {
 		return nil, errors.New("비밀번호는 터미널에서 직접 입력해야 합니다 (파이프나 파일로 넘길 수 없습니다)")
 	}
-	fmt.Fprint(os.Stderr, prompt)
-	pw, err := term.ReadPassword(fd)
-	fmt.Fprintln(os.Stderr)
-	return pw, err
+	return typed.Hidden(fd, os.Stderr, prompt)
 }
 
 func usage(w io.Writer) {

@@ -34,22 +34,29 @@ const (
 
 // people returns the terminal the holders of the shares sit at. Shares are
 // not written into a pipe or a file.
-func people() (*lines, screen, error) {
+func people(a *admin) (*lines, screen, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return nil, screen{}, errors.New("the key shares are shown to the people who keep them, one after another; this needs a terminal")
 	}
-	// Whoever breaks it off with Ctrl-C leaves no share on the screen and
-	// no terminal that hides what is typed.
+	if err := protect(); err != nil {
+		return nil, screen{}, err
+	}
+	// Whoever breaks it off with Ctrl-C, or the terminal's window, leaves no
+	// share on the screen, no terminal that hides what is typed, and none of
+	// the new shares in the key node.
 	state, err := term.GetState(int(os.Stdin.Fd()))
 	if err != nil {
 		return nil, screen{}, err
 	}
+	staysInFront()
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	go func() {
 		<-stop
+		signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 		fmt.Fprint(os.Stdout, pageClose)
 		term.Restore(int(os.Stdin.Fd()), state)
+		a.drop()
 		fmt.Fprintln(os.Stderr, "\nkmsd: broken off. New key shares that were not all entered again are void.")
 		os.Exit(1)
 	}()
@@ -73,7 +80,7 @@ func cmdInit(args []string) error {
 	if *all {
 		return initPrintAll(a, os.Stdout, *shares, *threshold)
 	}
-	in, out, err := people()
+	in, out, err := people(a)
 	if err != nil {
 		return err
 	}
@@ -99,7 +106,7 @@ func initHandOver(a *admin, in *lines, out screen, shares, threshold int) error 
 	if err := a.handOver(in, out, h, nil); err != nil {
 		return err
 	}
-	if err := a.do("POST", "/v1/sys/init/finish", map[string]string{"id": h.ID}, nil); err != nil {
+	if err := a.finish(out, "/v1/sys/init/finish", h.ID, time.Time{}); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "\nThe key node is initialized. It is still sealed: %d of the holders enter their shares with \"kmsd unseal\".\n", h.Threshold)
@@ -111,9 +118,10 @@ const noSpare = "\nCAREFUL: every share is needed. If one is lost, everything is
 // handOver shows every new share to its holder and has it entered again.
 // If it is broken off, nothing has changed.
 func (a *admin) handOver(in *lines, out screen, h kms.Handover, holders []string) (err error) {
+	a.lead(h.ID)
 	defer func() {
 		if err != nil {
-			a.do("POST", "/v1/sys/share/drop", map[string]string{"id": h.ID}, nil)
+			a.drop()
 			err = fmt.Errorf("%w\nThe new key shares are void and nothing was changed", err)
 		}
 	}()
@@ -154,6 +162,81 @@ func (a *admin) handOver(in *lines, out screen, h kms.Handover, holders []string
 	return nil
 }
 
+// lead notes the handover this command leads, so that it can be ended
+// wherever the command ends.
+func (a *admin) lead(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.leads = id
+}
+
+// drop breaks off the handover this command leads.
+func (a *admin) drop() {
+	a.mu.Lock()
+	id := a.leads
+	a.mu.Unlock()
+	if id != "" {
+		a.do("POST", "/v1/sys/share/drop", map[string]string{"id": id}, nil)
+	}
+}
+
+// The key node starts again by itself after a disk has failed it; that is
+// how long its answer is waited for.
+var (
+	askFor   = time.Minute
+	askEvery = time.Second
+)
+
+const notKnown = `%w
+
+CAREFUL: it is NOT KNOWN whether the root key was changed. Keep the key shares
+of before AND the new ones. When the key node runs again, "kmsd status" says
+since when its root key is in use. It was in use since %s
+before this. If that is what it still says, the shares of before count and the
+new ones are void. If it says another time, it is the other way round`
+
+// finish does the last step of a handover. If the answer to it is lost, it
+// finds out what became of it: people are about to throw away the one or
+// the other set of shares. was is since when the root key before was in
+// use, and zero if there was none.
+func (a *admin) finish(out io.Writer, path, id string, was time.Time) error {
+	err := a.do("POST", path, map[string]string{"id": id}, nil)
+	var said *refusal
+	if err == nil || errors.As(err, &said) && said.status < 500 {
+		return err // it is done, or it is not
+	}
+	fmt.Fprintf(out, "\nThe key node did not say that it is done: %v\nAsking it what counts now ...\n", err)
+	for end := time.Now().Add(askFor); time.Now().Before(end); time.Sleep(askEvery) {
+		// Once this handover is over, one way or the other, it can no longer
+		// change the answer to the question after it.
+		derr := a.do("POST", "/v1/sys/share/drop", map[string]string{"id": id}, nil)
+		if derr != nil && (!errors.As(derr, &said) || said.status >= 500) {
+			continue
+		}
+		var st status
+		if a.do("GET", "/v1/sys/status", nil, &st) != nil {
+			continue
+		}
+		if !st.Initialized {
+			return fmt.Errorf("%w\nThe key node was not initialized. The key shares that were handed out are void", err)
+		}
+		var k kms.RootKey
+		if a.do("GET", "/v1/sys/root-key", nil, &k) != nil {
+			continue
+		}
+		if k.Since.Equal(was) {
+			return fmt.Errorf("%w\nThe root key was not changed: the key shares of before count, and the new ones are void", err)
+		}
+		fmt.Fprintln(out, "It is done: the new key shares count.")
+		return nil
+	}
+	before := "never"
+	if !was.IsZero() {
+		before = when(was)
+	}
+	return fmt.Errorf(notKnown, err, before)
+}
+
 func (a *admin) showShare(in *lines, out screen, h kms.Handover, number int) error {
 	var got struct {
 		Share string `json:"share"`
@@ -192,6 +275,10 @@ func initPrintAll(a *admin, out io.Writer, shares, threshold int) error {
 		Shares []string `json:"shares"`
 	}
 	if err := a.do("POST", "/v1/sys/init", map[string]int{"shares": shares, "threshold": threshold}, &got); err != nil {
+		var st status
+		if a.do("GET", "/v1/sys/status", nil, &st) == nil && st.Initialized {
+			return fmt.Errorf("%w\nThe key node is initialized. If it was not before, nobody has its key shares: stop it, remove kms.db and start over", err)
+		}
 		return err
 	}
 	fmt.Fprintf(out, "The key node is initialized. These are its %d key shares.\n\n", len(got.Shares))
@@ -236,7 +323,7 @@ func cmdRekey(args []string) error {
 	if err != nil {
 		return err
 	}
-	in, out, err := people()
+	in, out, err := people(a)
 	if err != nil {
 		return err
 	}
@@ -246,6 +333,10 @@ func cmdRekey(args []string) error {
 func rekey(a *admin, in *lines, out screen, holders []string, threshold int) error {
 	reason, err := in.line("Why is the root key changed? It is mailed and recorded: ")
 	if err != nil {
+		return err
+	}
+	var before kms.RootKey
+	if err := a.do("GET", "/v1/sys/root-key", nil, &before); err != nil {
 		return err
 	}
 	req := map[string]any{"holders": holders, "threshold": threshold, "reason": reason}
@@ -296,22 +387,51 @@ func rekey(a *admin, in *lines, out screen, holders []string, threshold int) err
 	if err := a.do("POST", "/v1/sys/rekey/begin", req, &h); err != nil {
 		return err
 	}
+	// Nothing here needs the current shares any more. The hour that may
+	// follow is no reason to keep them.
+	clear(shares)
+	clear(approvals)
+	delete(req, "shares")
+	delete(req, "approvals")
 	fmt.Fprintf(out, "\nApproved. The new shares are handed out now, until %s at the latest.\nUp to the end the current ones stay as they are.\n", h.Until.Local().Format("15:04"))
 	if err := a.handOver(in, out, h, holders); err != nil {
 		return err
 	}
-	if err := a.do("POST", "/v1/sys/rekey/finish", map[string]string{"id": h.ID}, nil); err != nil {
+	if err := a.finish(out, "/v1/sys/rekey/finish", h.ID, before.Since); err != nil {
 		return err
 	}
 	fmt.Fprint(out, `
 The root key is changed. The key node stays open.
 
-  - The shares of before do not open it any more. Destroy them.
-  - They do open the backups made before now, and any other copy of the key
-    node's disk. Remove those backups when you no longer need them. If more
-    than one old share is in the wrong hands, rotate the keys as well.
-  - If backups are set up, one with the new root key is made within a minute.
+  - The shares of before do not open it any more. Keep them until there is a
+    backup that opens with the new ones, then destroy them. If backups are
+    set up, one is made within a minute; "kmsd status" shows it.
+  - The shares of before do open the backups made before now, and any other
+    copy of the key node's disk. Remove those when you no longer need them.
+    If as many old shares as it takes may be in the wrong hands, rotate the
+    keys as well.
 `)
+	return nil
+}
+
+func cmdRekeyStop(a *admin, _ []string) error { return rekeyStop(a, newLines(os.Stdin), os.Stdout) }
+
+// rekeyStop breaks off a change of the root key that somebody else leads.
+func rekeyStop(a *admin, in *lines, out io.Writer) error {
+	reason, err := in.line("Why is the change of the root key broken off? It is mailed and recorded: ")
+	if err != nil {
+		return err
+	}
+	var got struct {
+		Stopped bool `json:"stopped"`
+	}
+	if err := a.do("POST", "/v1/sys/rekey/stop", map[string]string{"reason": reason}, &got); err != nil {
+		return err
+	}
+	if !got.Stopped {
+		return errors.New("the root key is not being changed; there was nothing to break off")
+	}
+	fmt.Fprintln(out, "The change of the root key is broken off. The key shares of before count, and the new ones are void.")
 	return nil
 }
 

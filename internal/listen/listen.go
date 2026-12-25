@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -23,6 +24,19 @@ const (
 	// A PC with IPv6 has as many addresses as it likes, all in one
 	// network: the network is counted as well, more generously.
 	perNet = 4
+)
+
+// Being full is not the same for everybody. Whoever comes to a full server
+// and has fewer connections than another gets the place of the oldest
+// connection of the one who has the most. A handful of addresses can then
+// not keep out all the others by holding every place: it takes as many
+// addresses as there are places. Peers that have shown who they are (Vouch)
+// do not lose a place to anybody.
+
+// knownFor is how long an address stays known after its last Vouch.
+const (
+	knownFor  = 12 * time.Hour
+	knownMost = 10000
 )
 
 // admitWait is how long the question whether a peer may come in can take.
@@ -45,8 +59,9 @@ type Door struct {
 	now func() time.Time // a test's clock
 
 	mu     sync.Mutex
-	open   int
+	open   []*conn // oldest first
 	by     map[netip.Prefix]int
+	known  map[netip.Addr]time.Time
 	turned int       // turned away since it was last said
 	why    string    // the reason for the last of them
 	told   time.Time // when it was last said
@@ -63,7 +78,7 @@ func (d *Door) Wrap(ln net.Listener) net.Listener {
 	if d.now == nil {
 		d.now = time.Now
 	}
-	d.by = map[netip.Prefix]int{}
+	d.by, d.known = map[netip.Prefix]int{}, map[netip.Addr]time.Time{}
 	return &listener{Listener: ln, door: d}
 }
 
@@ -85,12 +100,19 @@ func (l *listener) Accept() (net.Conn, error) {
 			c.Close()
 			continue
 		}
-		if why := l.door.enter(from); why != "" {
-			c.Close()
+		in := &conn{Conn: c, door: l.door, from: from}
+		out, why := l.door.enter(in)
+		if out != nil {
+			out.Conn.Close()
+		}
+		if why != "" {
 			l.door.turnedAway(why)
+		}
+		if out == nil && why != "" {
+			c.Close()
 			continue
 		}
-		return &conn{Conn: c, door: l.door, from: from}, nil
+		return in, nil
 	}
 }
 
@@ -114,35 +136,120 @@ func places(from netip.Addr) []netip.Prefix {
 	return out
 }
 
-// enter counts a connection, or says why there is no room for it.
-func (d *Door) enter(from netip.Addr) string {
+// enter counts a connection, or says why there is no room for it. There
+// may be room because another one, which is returned, has to go.
+func (d *Door) enter(c *conn) (out *conn, why string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.open >= d.Total {
-		return "too many connections"
-	}
-	at := places(from)
-	for i, p := range at {
-		if most := d.PerAddr * (1 + i*(perNet-1)); d.by[p] >= most {
-			return "too many connections from one address"
+	at := places(c.from)
+	seen, known := d.known[c.from]
+	known = known && d.now().Sub(seen) < knownFor
+	switch {
+	case d.by[at[0]] >= d.PerAddr:
+		return nil, "too many connections from one address"
+	case len(at) > 1 && !known && d.by[at[1]] >= d.PerAddr*perNet:
+		why = "too many connections from one IPv6 network"
+		if out = d.victim(c.from, known, at[1]); out == nil {
+			return nil, why
+		}
+	case len(d.open) >= d.Total:
+		why = "too many connections"
+		if out = d.victim(c.from, known, netip.Prefix{}); out == nil {
+			return nil, why
 		}
 	}
-	d.open++
+	if out != nil {
+		d.remove(out)
+	}
+	d.open = append(d.open, c)
 	for _, p := range at {
 		d.by[p]++
 	}
-	return ""
+	return out, why
 }
 
-func (d *Door) leave(from netip.Addr) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.open--
-	for _, p := range places(from) {
+// victim finds the connection that has to go for one from the address: the
+// oldest of whoever holds the most, in all or in one network. There is
+// none if nobody holds more than the address would then.
+func (d *Door) victim(from netip.Addr, known bool, in netip.Prefix) *conn {
+	// Within a network the addresses are compared. Otherwise a network
+	// weighs as much as an address with its part of the network's share.
+	weigh := func(a netip.Addr) int {
+		at := places(a)
+		n := d.by[at[0]]
+		if !in.IsValid() && len(at) > 1 {
+			n = max(n, (d.by[at[1]]+perNet-1)/perNet)
+		}
+		return n
+	}
+	most := weigh(from) + 1
+	if known {
+		most = 0 // it comes before anybody who has not shown who they are
+	}
+	var worst *conn
+	for _, c := range d.open {
+		if c.vouched || in.IsValid() && !in.Contains(c.from) {
+			continue
+		}
+		if n := weigh(c.from); n > most {
+			worst, most = c, n
+		}
+	}
+	return worst
+}
+
+// remove takes a connection off the count. The second time it does nothing.
+func (d *Door) remove(c *conn) {
+	i := slices.Index(d.open, c)
+	if i < 0 {
+		return
+	}
+	d.open = slices.Delete(d.open, i, i+1)
+	for _, p := range places(c.from) {
 		if d.by[p]--; d.by[p] <= 0 {
 			delete(d.by, p)
 		}
 	}
+}
+
+type key struct{}
+
+// Context is for http.Server.ConnContext: with it Vouch finds the
+// connection a request came in on.
+func Context(ctx context.Context, c net.Conn) context.Context {
+	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
+		c = t.NetConn()
+	}
+	if c, ok := c.(*conn); ok {
+		return context.WithValue(ctx, key{}, c)
+	}
+	return ctx
+}
+
+// Vouch says that whoever sent this request has shown who they are, with a
+// certificate or a login. Their connection keeps its place, and their
+// address is not made to pay for its neighbours for some hours.
+func Vouch(ctx context.Context) {
+	c, ok := ctx.Value(key{}).(*conn)
+	if !ok {
+		return
+	}
+	d := c.door
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c.vouched = true
+	now := d.now()
+	if _, ok := d.known[c.from]; !ok && len(d.known) >= knownMost {
+		for a, seen := range d.known {
+			if now.Sub(seen) >= knownFor {
+				delete(d.known, a)
+			}
+		}
+		if len(d.known) >= knownMost {
+			return
+		}
+	}
+	d.known[c.from] = now
 }
 
 // turnedAway writes a line now and then, not one for each: whoever is
@@ -172,6 +279,8 @@ type conn struct {
 	net.Conn
 	door *Door
 	from netip.Addr
+
+	vouched bool // under the door's lock
 
 	ask   sync.Once
 	no    error
@@ -211,6 +320,10 @@ func (c *conn) Write(b []byte) (int, error) {
 }
 
 func (c *conn) Close() error {
-	c.close.Do(func() { c.door.leave(c.from) })
+	c.close.Do(func() {
+		c.door.mu.Lock()
+		defer c.door.mu.Unlock()
+		c.door.remove(c)
+	})
 	return c.Conn.Close()
 }

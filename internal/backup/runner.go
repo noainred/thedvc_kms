@@ -68,6 +68,7 @@ type Last struct {
 	Size     int64     `json:"size,omitempty"`
 	Seq      uint64    `json:"seq,omitempty"`     // the last audit entry in it
 	Keyring  string    `json:"keyring,omitempty"` // the mark of the keyring in it
+	Set      string    `json:"set,omitempty"`     // the key shares that open it
 	FailedAt time.Time `json:"failed_at"`         // zero after a good one
 	Reason   string    `json:"reason,omitempty"`
 	MailedAt time.Time `json:"mailed_at"`
@@ -159,7 +160,11 @@ func (r *Runner) Due() bool {
 	}
 	now := r.cfg.Now()
 	if !last.FailedAt.IsZero() && now.Sub(last.FailedAt) < retryAfter && !now.Before(last.FailedAt) {
-		return false
+		// Not after a change of the root key: until there is a backup the
+		// new key shares open, those of before cannot be thrown away.
+		if root, err := r.cfg.Core.RootKey(); err != nil || !root.Since.After(last.FailedAt) {
+			return false
+		}
 	}
 	return last.At.Before(r.slot(now)) || last.Keyring != keyring
 }
@@ -254,11 +259,6 @@ func (r *Runner) locked(a kms.Actor) (Last, error) {
 }
 
 func (r *Runner) make(a kms.Actor) (last Last, err error) {
-	key, err := r.cfg.Core.BackupKey()
-	if err != nil {
-		return last, err
-	}
-	defer key.Wipe()
 	if info, err := os.Stat(r.cfg.Dir); err != nil {
 		return last, fmt.Errorf("backup: the directory: %w", err)
 	} else if !info.IsDir() {
@@ -275,11 +275,14 @@ func (r *Runner) make(a kms.Actor) (last Last, err error) {
 	}
 	defer os.Remove(work)
 	defer tmp.Close()
-	m, keyring, err := Write(tmp, Source{Store: r.cfg.Store, Audit: r.cfg.Audit, Key: key,
-		Config: r.cfg.Conf, Region: r.cfg.Core.Region(), Version: r.cfg.Version, Now: now})
+	key, m, keyring, err := r.write(tmp, now)
+	for try := 1; errors.Is(err, kms.ErrRekeyed) && try < 3; try++ {
+		key, m, keyring, err = r.write(tmp, now)
+	}
 	if err != nil {
 		return last, err
 	}
+	defer key.Wipe()
 	size, err := tmp.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return last, fmt.Errorf("backup: %w", err)
@@ -311,7 +314,7 @@ func (r *Runner) make(a kms.Actor) (last Last, err error) {
 	if err := errors.Join(os.Rename(part, path), syncDir(r.cfg.Dir)); err != nil {
 		return last, fmt.Errorf("backup: %w", err)
 	}
-	last = Last{At: now, File: name, Size: size, Seq: m.AuditSeq, Keyring: keyring}
+	last = Last{At: now, File: name, Size: size, Seq: m.AuditSeq, Keyring: keyring.Mark(), Set: m.Set}
 	err = r.keep(last, func() error {
 		return r.cfg.Core.Report(a, action, name, map[string]string{
 			"size": strconv.FormatInt(size, 10), "audit_seq": strconv.FormatUint(m.AuditSeq, 10), "key_set": m.Set}, nil)
@@ -321,6 +324,33 @@ func (r *Runner) make(a kms.Actor) (last Last, err error) {
 	}
 	r.cfg.Logf("backup: %s, %d bytes", path, size)
 	return last, nil
+}
+
+// write fills tmp with a backup and returns the key it is encrypted with.
+func (r *Runner) write(tmp *os.File, now time.Time) (*kms.BackupKey, Manifest, kms.StoredKeyring, error) {
+	fail := func(err error) (*kms.BackupKey, Manifest, kms.StoredKeyring, error) {
+		return nil, Manifest{}, nil, err
+	}
+	if err := tmp.Truncate(0); err != nil {
+		return fail(fmt.Errorf("backup: %w", err))
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return fail(fmt.Errorf("backup: %w", err))
+	}
+	key, err := r.cfg.Core.BackupKey()
+	if err != nil {
+		return fail(err)
+	}
+	m, keyring, err := Write(tmp, Source{Store: r.cfg.Store, Audit: r.cfg.Audit, Key: key,
+		Config: r.cfg.Conf, Region: r.cfg.Core.Region(), Version: r.cfg.Version, Now: now})
+	if err == nil {
+		err = r.cfg.Core.Fits(key, keyring)
+	}
+	if err != nil {
+		key.Wipe()
+		return fail(err)
+	}
+	return key, m, keyring, nil
 }
 
 // keep stores what is known, together with what goes on record.

@@ -49,8 +49,9 @@ const (
 
 // How far a change of the root key is, in the Result of a MailRekey.
 const (
-	RekeyBegun = "begun"
-	RekeyDone  = "done"
+	RekeyBegun   = "begun"
+	RekeyDone    = "done"
+	RekeyStopped = "stopped" // nothing was changed
 )
 
 // Mail is one mail to send. What it says is put into words by the mailer;

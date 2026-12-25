@@ -81,6 +81,29 @@ func (v *keyVersion) retire(now time.Time) {
 
 func (v *keyVersion) retired() bool { return len(v.Material) == 0 }
 
+// losesTo reports whether next lacks the secret part of a key this keyring
+// has. It is then to be gone from the disk as well.
+func (r *keyring) losesTo(next *keyring) bool {
+	for name, k := range r.Keys {
+		n := next.Keys[name]
+		for _, v := range k.Versions {
+			if v.retired() {
+				continue
+			}
+			kept := false
+			if n != nil {
+				for _, w := range n.Versions {
+					kept = kept || w.Version == v.Version && !w.retired()
+				}
+			}
+			if !kept {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (k *keyEntry) version(v int) *keyVersion {
 	if v < 1 || v > len(k.Versions) {
 		return nil

@@ -68,6 +68,8 @@ func TestTrusted(t *testing.T) {
 		"a link to itself":                           link("l7", "l7"),
 		"a file that is not there":                   filepath.Join(good, "none"),
 		"a relative path":                            "good/keys.json",
+		"a path that goes up after a link":           link(filepath.Join(top, "good"), "l10") + "/../good/keys.json",
+		"a path written in a roundabout way":         good + "//keys.json",
 		"a relative path that climbs, through a dir": filepath.Join(link("open/below/../..", "l8"), "open", "keys.json"),
 	} {
 		if err := Trusted(p); err == nil {

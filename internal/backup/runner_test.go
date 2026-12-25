@@ -272,3 +272,87 @@ func TestRunnerConfig(t *testing.T) {
 		}
 	}
 }
+
+// Backups made while the root key is being changed: whichever shares one
+// names as those that open it do, all the way in.
+func TestBackupsDuringARekey(t *testing.T) {
+	r := newRig(t)
+	told := &told{}
+	run, dir := r.runner(told)
+	sets := map[string][][]byte{r.core.KeySet(): r.shares}
+	stop, done := make(chan bool), make(chan bool)
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				r.rekey(sets)
+			}
+		}
+	}()
+	for i := 0; i < 12; i++ {
+		r.tick(time.Second)
+		if last, err := run.Make(tester); err != nil && !errors.Is(err, kms.ErrRekeyed) {
+			t.Fatal(err)
+		} else if err == nil && last.Set == "" {
+			t.Fatal("the set of shares is not known")
+		}
+	}
+	close(stop)
+	<-done
+	// One more, in quiet: it is due at once, whatever failed before.
+	r.tick(time.Second)
+	if _, err := run.Make(tester); err != nil {
+		t.Fatal(err)
+	}
+	all := names(t, dir)
+	if len(all) == 0 {
+		t.Fatal("no backups")
+	}
+	for _, name := range all {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Restore{From: f, Name: name, DataDir: t.TempDir(), AuditDir: t.TempDir(), Region: "kr", Check: true,
+			Shares: func(h Header) ([][]byte, error) { return sets[h.Set][:h.Threshold], nil }}.Do()
+		f.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// A change of the root key does not wait for the hour after a failure.
+func TestARekeyWaitsForNoHour(t *testing.T) {
+	r := newRig(t)
+	run, dir := r.runner(&told{})
+	if _, err := run.Make(tester); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(time.Minute)
+	if err := os.Rename(dir, dir+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Make(tester); err == nil {
+		t.Fatal("made without a directory")
+	}
+	r.tick(time.Minute)
+	if run.Due() {
+		t.Fatal("tried again a minute after a failure")
+	}
+	sets := map[string][][]byte{}
+	r.rekey(sets)
+	if !run.Due() {
+		t.Fatal("no backup with the new root key for an hour")
+	}
+	if _, err := run.Make(tester); err == nil {
+		t.Fatal("made without a directory")
+	}
+	r.tick(time.Minute)
+	if run.Due() {
+		t.Fatal("tried again a minute after a failure")
+	}
+}

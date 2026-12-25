@@ -93,12 +93,13 @@ func TestInitByHandover(t *testing.T) {
 		t.Fatalf("handover: %+v", h)
 	}
 	// Until all of them are kept there is no key node.
-	mustErr(t, n.core.FinishHandover(tester, h.ID), ErrInvalid)
+	mustErr(t, n.core.FinishHandover(tester, h.ID, HandoverRekey), ErrInvalid)
 	if n.core.Status().Initialized || n.stored(storeKeySeal) != nil || n.stored(storeKeyKeyring) != nil {
 		t.Fatal("initialized before the shares were handed over")
 	}
 	n.shares = n.handOver(h)
-	if err := n.core.FinishHandover(tester, h.ID); err != nil {
+	mustErr(t, n.core.FinishHandover(tester, h.ID, HandoverRekey), ErrInvalid)
+	if err := n.core.FinishHandover(tester, h.ID, HandoverInit); err != nil {
 		t.Fatal(err)
 	}
 	if st := n.core.Status(); !st.Initialized || !st.Sealed {
@@ -109,7 +110,7 @@ func TestInitByHandover(t *testing.T) {
 	n.unseal(1, 2, 3)
 	_, err = n.core.BeginInit(tester, 5, 3)
 	mustErr(t, err, ErrAlreadyInitialized)
-	mustErr(t, n.core.FinishHandover(tester, h.ID), ErrHandover)
+	mustErr(t, n.core.FinishHandover(tester, h.ID, HandoverRekey), ErrHandover)
 	k, err := n.core.RootKey()
 	if err != nil || len(k.Holders) != 0 || len(k.Past) != 1 || !k.Since.Equal(n.clock) {
 		t.Fatalf("root key: %+v %v", k, err)
@@ -156,7 +157,7 @@ func TestHandover(t *testing.T) {
 	for _, id := range []string{"", "0", strings.Repeat("0", 32)} {
 		_, err = n.core.Share(tester, id, 1)
 		mustErr(t, err, ErrHandover)
-		mustErr(t, n.core.FinishHandover(tester, id), ErrHandover)
+		mustErr(t, n.core.FinishHandover(tester, id, HandoverRekey), ErrHandover)
 		mustErr(t, n.core.DropHandover(tester, id), ErrHandover)
 	}
 	// Another one replaces it.
@@ -185,7 +186,7 @@ func TestHandover(t *testing.T) {
 	if err := n.core.DropHandover(tester, h3.ID); err != nil {
 		t.Fatal(err)
 	}
-	mustErr(t, n.core.FinishHandover(tester, h3.ID), ErrHandover)
+	mustErr(t, n.core.FinishHandover(tester, h3.ID, HandoverRekey), ErrHandover)
 	if n.core.Status().Initialized {
 		t.Fatal("initialized")
 	}
@@ -229,7 +230,7 @@ func TestRekey(t *testing.T) {
 			if _, err := n.core.RotateKey(tester, VaultKey("kr")); err != nil {
 				t.Fatal(err)
 			}
-			if err := n.core.FinishHandover(tester, h.ID); err != nil {
+			if err := n.core.FinishHandover(tester, h.ID, HandoverRekey); err != nil {
 				t.Fatal(err)
 			}
 			if n.core.KeySet() == set {
@@ -306,13 +307,13 @@ func TestRekeyFails(t *testing.T) {
 	if n.core.handover != nil {
 		t.Fatal("sealed, and new key shares in memory")
 	}
-	mustErr(t, n.core.FinishHandover(tester, h.ID), ErrHandover)
+	mustErr(t, n.core.FinishHandover(tester, h.ID, HandoverRekey), ErrHandover)
 	n.unseal(0, 1, 2)
 
 	h = n.beginRekey(fiveHolders, 3)
 	n.handOver(h)
 	n.log.Close()
-	mustErr(t, n.core.FinishHandover(tester, h.ID), ErrAudit)
+	mustErr(t, n.core.FinishHandover(tester, h.ID, HandoverRekey), ErrAudit)
 	if n.core.KeySet() != set || !bytes.Equal(n.stored(storeKeyKeyring), blob) {
 		t.Fatal("the root key was changed without a record")
 	}
@@ -327,7 +328,7 @@ func TestRekeyFails(t *testing.T) {
 	h = n.beginRekey(fiveHolders, 3)
 	n.handOver(h)
 	n.store.Close()
-	if err := n.core.FinishHandover(tester, h.ID); err == nil {
+	if err := n.core.FinishHandover(tester, h.ID, HandoverRekey); err == nil {
 		t.Fatal("changed without a store")
 	}
 	if n.core.KeySet() != set {

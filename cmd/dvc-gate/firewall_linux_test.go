@@ -157,8 +157,31 @@ func TestFirewall(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	if plain, err = net.Listen("tcp", "0.0.0.0:9444"); err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
 	if reaches(park) || reaches(stranger) {
 		t.Fatal("the port is open with no service to keep it")
+	}
+	// It was killed with the rules gone: what systemd runs after it shuts
+	// the port.
+	if out, err := exec.Command(firewalltest.NFT(), "flush", "ruleset").CombinedOutput(); err != nil {
+		t.Fatalf("nft: %v: %s", err, out)
+	}
+	if !reaches(stranger) {
+		t.Fatal("this test does not see an open port")
+	}
+	if err := shut(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if reaches(park) || reaches(stranger) || reaches("127.0.0.1") {
+		t.Fatal("the port is open after it was shut")
+	}
+	broken := *cfg
+	broken.Firewall.NFT = "/bin/false"
+	if err := shut(context.Background(), &broken); err == nil {
+		t.Fatal("a port that was not shut was called shut")
 	}
 	if log := n.Audit(); !strings.Contains(log, `"actor":"gate-kr-01-fw"`) || !strings.Contains(log, `"action":"firewall.apply"`) {
 		t.Error("what the firewall had in force is not in the audit log")

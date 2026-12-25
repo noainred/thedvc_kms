@@ -18,6 +18,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
+	"github.com/noainred/thedvc_kms/internal/backup"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
@@ -94,6 +95,26 @@ func (d direct) RoundTrip(r *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	d.ServeHTTP(w, r)
 	return w.Result(), nil
+}
+
+// faulty loses what has to do with one path: the question, or only the
+// answer to it. If dead, the key node is not heard from again after that.
+type faulty struct {
+	direct
+	path         string
+	served, dead bool
+	lost         bool
+}
+
+func (f *faulty) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path != f.path && !(f.lost && f.dead) {
+		return f.direct.RoundTrip(r)
+	}
+	f.lost = true
+	if r.URL.Path == f.path && f.served {
+		f.direct.RoundTrip(r)
+	}
+	return nil, errors.New("the line is cut")
 }
 
 func newHall(t *testing.T) *hall {
@@ -284,7 +305,7 @@ func TestRekeyCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, said)
 	}
-	for _, want := range []string{"any 2 of 4 new key shares", "1. " + jung + " (정○○)", "4. safe", "Share 2 of 4 is for " + park, "for the envelope in the safe", "Destroy them"} {
+	for _, want := range []string{"any 2 of 4 new key shares", "1. " + jung + " (정○○)", "4. safe", "Share 2 of 4 is for " + park, "for the envelope in the safe", "then destroy them"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("it did not say %q:\n%s", want, said)
 		}
@@ -327,5 +348,151 @@ func TestGrouped(t *testing.T) {
 	g := grouped(s)
 	if strings.Join(strings.Fields(g), "") != s || strings.Count(g, "\n") != 2 {
 		t.Fatalf("%q", g)
+	}
+}
+
+// The answer to the last step is lost. People are about to throw away one
+// of two sets of shares: what they are told has to be right, or that it is
+// not known.
+func TestTheLastAnswerIsLost(t *testing.T) {
+	defer func(a, b time.Duration) { askFor, askEvery = a, b }(askFor, askEvery)
+	askFor, askEvery = 50*time.Millisecond, time.Millisecond
+	for name, c := range map[string]struct {
+		served, dead bool
+		want, screen string
+	}{
+		"it was done":            {true, false, "", "It is done: the new key shares count."},
+		"it never arrived":       {false, false, "was not initialized", ""},
+		"nobody answers, done":   {true, true, "NOT KNOWN", ""},
+		"nobody answers, undone": {false, true, "NOT KNOWN", ""},
+	} {
+		t.Run("init, "+name, func(t *testing.T) {
+			h := newHall(t)
+			whole := h.a.http.Transport.(direct)
+			h.a.http.Transport = &faulty{direct: whole, path: "/v1/sys/init/finish", served: c.served, dead: c.dead}
+			r := &room{t: t}
+			shares := make([]string, 3)
+			for i := range shares {
+				r.next = append(r.next, holder(&shares[i])...)
+			}
+			in, out := r.sit()
+			err := initHandOver(h.a, in, out, 3, 2)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) || !strings.Contains(r.seen.String(), c.screen) {
+				t.Fatalf("%v\n%s", err, r.seen.String())
+			}
+			if h.core.Status().Initialized != c.served {
+				t.Fatalf("initialized: %v", !c.served)
+			}
+		})
+	}
+
+	// The same for another root key: "since when" is what tells the two apart.
+	h := newHall(t)
+	var printed bytes.Buffer
+	if err := initPrintAll(h.a, &printed, 3, 2); err != nil {
+		t.Fatal(err)
+	}
+	first := regexp.MustCompile(`: ([0-9a-f]{66})`).FindAllStringSubmatch(printed.String(), -1)
+	h.unseal(first[0][1], first[1][1])
+	whole := h.a.http.Transport.(direct)
+	var before kms.RootKey
+	if err := h.a.do("GET", "/v1/sys/root-key", nil, &before); err != nil {
+		t.Fatal(err)
+	}
+	local := kms.Actor{Name: "local-admin"}
+	begin := func() kms.Handover {
+		t.Helper()
+		h.clock = h.clock.Add(time.Minute)
+		o, err := h.core.BeginRekey(local, kms.Rekey{Holders: []string{"a@corp.example", "b@corp.example"}, Threshold: 2, Reason: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 2; i++ {
+			s, _ := h.core.Share(local, o.ID, i)
+			if _, err := h.core.ConfirmShare(local, o.ID, i, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return o
+	}
+	var screen bytes.Buffer
+	o := begin()
+	h.a.http.Transport = &faulty{direct: whole, path: "/v1/sys/rekey/finish"}
+	if err := h.a.finish(&screen, "/v1/sys/rekey/finish", o.ID, before.Since); err == nil || !strings.Contains(err.Error(), "the key shares of before count, and the new ones are void") {
+		t.Fatalf("not done: %v", err)
+	}
+	if err := h.core.FinishHandover(local, o.ID, kms.HandoverRekey); !errors.Is(err, kms.ErrHandover) {
+		t.Fatalf("people were told that it did not happen, and it still can: %v", err)
+	}
+	o = begin()
+	if err := h.core.FinishHandover(local, o.ID, kms.HandoverRekey); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.finish(&screen, "/v1/sys/rekey/finish", o.ID, before.Since); err != nil || !strings.Contains(screen.String(), "It is done") {
+		t.Fatalf("done: %v\n%s", err, screen.String())
+	}
+	h.a.http.Transport = &faulty{direct: whole, path: "/v1/sys/rekey/finish", dead: true}
+	if err := h.a.finish(&screen, "/v1/sys/rekey/finish", o.ID, before.Since); err == nil || !strings.Contains(err.Error(), "NOT KNOWN") || !strings.Contains(err.Error(), when(before.Since)) {
+		t.Fatalf("nobody answers: %v", err)
+	}
+	// A plain no is a no.
+	h.a.http.Transport = whole
+	if err := h.a.finish(&screen, "/v1/sys/init/finish", begin().ID, before.Since); err == nil || !strings.Contains(err.Error(), "not what these key shares are handed over for") {
+		t.Fatalf("the end of another kind: %v", err)
+	}
+}
+
+func TestRekeyStopCommand(t *testing.T) {
+	h := newHall(t)
+	r := &room{t: t, next: []func(*room) string{types("모르는 작업")}}
+	in, out := r.sit()
+	if err := rekeyStop(h.a, in, out); err == nil || !strings.Contains(err.Error(), "nothing to break off") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := h.core.BeginInit(kms.Actor{Name: "local-admin"}, 3, 2); err != nil {
+		t.Fatal(err)
+	}
+	r.next = []func(*room) string{types("모르는 작업")}
+	if err := rekeyStop(h.a, in, out); err != nil || !strings.Contains(r.seen.String(), "broken off") {
+		t.Fatalf("%v\n%s", err, r.seen.String())
+	}
+	if !strings.Contains(h.audit(), `"action":"sys.init.dropped"`) {
+		t.Fatal("not on record")
+	}
+}
+
+// Ctrl-C ends what this command leads, and nothing else.
+func TestDropWhatIsLed(t *testing.T) {
+	h := newHall(t)
+	h.a.drop() // nothing is led
+	o, err := h.core.BeginInit(kms.Actor{Name: "local-admin"}, 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.a.drop()
+	if _, err := h.core.Share(kms.Actor{Name: "local-admin"}, o.ID, 1); err != nil {
+		t.Fatalf("somebody else's was dropped: %v", err)
+	}
+	h.a.lead(o.ID)
+	h.a.drop()
+	if _, err := h.core.Share(kms.Actor{Name: "local-admin"}, o.ID, 1); !errors.Is(err, kms.ErrHandover) {
+		t.Fatalf("the new shares are still there: %v", err)
+	}
+}
+
+// A change of the root key that a restore undoes is the first thing that
+// has to be said: old shares count again.
+func TestRestoreTellsOfARekey(t *testing.T) {
+	later := []audit.Entry{{Action: "sys.unseal", Outcome: audit.OutcomeOK}, {Action: "sys.rekey.begin", Outcome: audit.OutcomeOK}}
+	var out bytes.Buffer
+	report(&out, backup.Restored{Manifest: backup.Manifest{Set: "0a1b2c3d"}, LogKept: true, Later: later}, false)
+	if s := out.String(); strings.Contains(s, "CAREFUL") || !strings.Contains(s, "0a1b2c3d") || !strings.Contains(s, "shows no change after it") {
+		t.Fatalf("it said:\n%s", s)
+	}
+	out.Reset()
+	later = append(later, audit.Entry{Action: "sys.rekey", Outcome: audit.OutcomeOK, Actor: "local-admin"})
+	report(&out, backup.Restored{Manifest: backup.Manifest{Set: "0a1b2c3d"}, LogKept: true, Later: later}, false)
+	if s := out.String(); !strings.Contains(s, "CAREFUL: the root key was changed after this backup") || !strings.Contains(s, "These 1\nchanges") {
+		t.Fatalf("it said:\n%s", s)
 	}
 }

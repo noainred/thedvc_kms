@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -14,12 +15,21 @@ import (
 // used while it is read. Close it soon: until then the store file can only
 // grow, and at some point it has to wait.
 type Snapshot struct {
-	tx *bolt.Tx
+	tx  *bolt.Tx
+	let func()
 }
 
-// Snapshot takes one. at is called while no change is under way, so that
-// what it looks at belongs to the same moment.
+// Snapshot takes one, and makes sure that the store holds together. at is
+// called while no change is under way, so that what it looks at belongs to
+// the same moment.
 func (s *Store) Snapshot(at func() error) (*Snapshot, error) {
+	s.mu.RLock()
+	kept := false
+	defer func() {
+		if !kept {
+			s.mu.RUnlock()
+		}
+	}()
 	// A write transaction that writes nothing keeps other changes out.
 	hold, err := s.db.Begin(true)
 	if err != nil {
@@ -33,7 +43,15 @@ func (s *Store) Snapshot(at func() error) (*Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
-	return &Snapshot{tx}, nil
+	// The check compares the pages in use with the list of the free ones,
+	// and there is one such list, that of the last change. So it is made
+	// before the next change can begin.
+	if err := check(tx); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	kept = true
+	return &Snapshot{tx, sync.OnceFunc(s.mu.RUnlock)}, nil
 }
 
 // Tx reads from the snapshot.
@@ -45,11 +63,11 @@ func (s *Snapshot) Size() int64 { return s.tx.Size() }
 // WriteTo writes a store file.
 func (s *Snapshot) WriteTo(w io.Writer) (int64, error) { return s.tx.WriteTo(w) }
 
-// Check reports whether the store holds together.
-func (s *Snapshot) Check() error { return check(s.tx) }
-
 // Close lets go of the snapshot.
-func (s *Snapshot) Close() error { return s.tx.Rollback() }
+func (s *Snapshot) Close() error {
+	defer s.let()
+	return s.tx.Rollback()
+}
 
 // ErrDamaged reports a store file whose pages do not fit together.
 var ErrDamaged = errors.New("storage: the store file is damaged")

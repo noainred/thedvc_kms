@@ -1,6 +1,7 @@
 package account
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -151,13 +152,99 @@ func (d *Directory) BeginRekey(a kms.Actor, r Rekey, shares [][]byte, by []Appro
 	return d.keys.BeginRekey(a, kms.Rekey{Holders: r.Holders, Threshold: r.Threshold, Reason: r.Reason, By: who})
 }
 
+// DropRekey breaks off a change of the root key, for whoever leads it.
+func (d *Directory) DropRekey(a kms.Actor, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, by, err := d.keys.HandedOver(id)
+	if err != nil {
+		return err
+	}
+	if err := d.keys.DropHandover(a, id); err != nil {
+		return err
+	}
+	if len(by) == 0 {
+		return nil // the first root key: nobody was told of it
+	}
+	return d.tellStopped("키 노드에서 중단함")
+}
+
+// StopRekey breaks off whatever change of the root key is under way, for
+// somebody who does not lead it. It reports whether there was one.
+func (d *Directory) StopRekey(a kms.Actor, reason string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	reason, err := text("the reason", reason, 200, true)
+	if err != nil {
+		return false, err
+	}
+	was, err := d.keys.StopHandover(a, reason)
+	if err != nil || !was {
+		return was, err
+	}
+	return true, d.tellStopped(reason)
+}
+
+func (d *Directory) tellStopped(reason string) error {
+	var out outcome
+	err := d.store.View(func(tx *storage.Tx) error {
+		return tellWatchers(tx, Mail{Kind: MailRekey, Result: RekeyStopped, Reason: reason, At: d.now().UTC()}, "", &out)
+	})
+	if err != nil {
+		return fmt.Errorf("the change of the root key was broken off, but nobody could be told: %w", err)
+	}
+	for _, m := range out.mails {
+		d.mail.Send(m)
+	}
+	return nil
+}
+
+// stands makes sure that those who approved the change still may, and that
+// everybody who has got a new share is still to have one: an hour can have
+// passed, and an account that was locked in it is out.
+func (d *Directory) stands(id string) error {
+	holders, by, err := d.keys.HandedOver(id)
+	if err != nil {
+		return err
+	}
+	return d.store.View(func(tx *storage.Tx) error {
+		for i, email := range append(slices.Clone(by), holders...) {
+			if email == HolderSafe {
+				continue
+			}
+			acct, err := get[account](tx, storage.BucketAccounts, email)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			switch approver := i < len(by); {
+			case err != nil || !acct.usable():
+				return fmt.Errorf("%w: %s", errNoLonger, email)
+			case approver && !acct.Approver:
+				return fmt.Errorf("%w: %s", errNoLonger, email)
+			}
+		}
+		return nil
+	})
+}
+
+var errNoLonger = errors.New("the account can no longer be used, or lost the approval right")
+
 // FinishRekey puts the new root key into use, once every new share has
 // been entered again by its holder, and tells those who watch and the
 // holders.
 func (d *Directory) FinishRekey(a kms.Actor, id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if err := d.keys.FinishHandover(a, id); err != nil {
+	if err := d.stands(id); errors.Is(err, errNoLonger) {
+		_, serr := d.keys.StopHandover(a, err.Error())
+		if serr == nil {
+			serr = d.tellStopped("승인한 사람이나 새 조각의 보관자가 그사이 계정을 쓸 수 없게 됨")
+		}
+		return errors.Join(fmt.Errorf("%w: %v; the new key shares are void", ErrState, err), serr)
+	} else if err != nil {
+		return err
+	}
+	if err := d.keys.FinishHandover(a, id, kms.HandoverRekey); err != nil {
 		return err
 	}
 	root, err := d.keys.RootKey()

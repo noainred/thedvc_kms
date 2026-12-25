@@ -155,6 +155,7 @@ func (p Pages) Serve(ctx context.Context) error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
+		ConnContext:       listen.Context,
 		// Handshake noise from scanners is not worth a line each; what
 		// the pages serve, they log themselves.
 		ErrorLog: log.New(io.Discard, "", 0),

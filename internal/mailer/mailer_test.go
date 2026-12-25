@@ -530,9 +530,10 @@ func TestTextsOfARekey(t *testing.T) {
 		share    int
 		want, no string
 	}{
-		{account.RekeyBegun, 0, "아무것도 바뀌지 않습니다", "없애 주세요"},
-		{account.RekeyDone, 0, "앞의 조각을 갖고 있다면 없애 주세요", "번 조각을 보관합니다"},
+		{account.RekeyBegun, 0, "kmsd rekey-stop", "없애 주세요"},
+		{account.RekeyDone, 0, "확인한 뒤 없애 주세요", "번 조각을 보관합니다"},
 		{account.RekeyDone, 2, "2번 조각을 보관합니다", ""},
+		{account.RekeyStopped, 0, "바뀐 것은 없습니다", "앞의 조각을 갖고 있다면"},
 	} {
 		m := base
 		m.Result, m.Share = c.result, c.share
@@ -542,6 +543,11 @@ func TestTextsOfARekey(t *testing.T) {
 		}
 	}
 	m := base
+	m.Result, m.By = account.RekeyStopped, nil
+	if _, body, err := compose(m, "보안팀", time.UTC); err != nil || strings.Contains(body, "승인:") {
+		t.Errorf("a change nobody is named for: %v\n%s", err, body)
+	}
+	m = base
 	m.Result = "half"
 	if _, _, err := compose(m, "보안팀", time.UTC); err == nil {
 		t.Error("a mail about nothing was worded")

@@ -11,13 +11,15 @@ import (
 // single PC from making the key node send mail, do password work or look
 // up sessions without end, and from taking up every connection to it.
 //
-// An IPv6 network is counted as well as the address, more generously:
-// one PC can hold a whole network of addresses, and yet the PCs next to
-// each other in it are not to pay for one another.
+// An IPv6 network is counted as well as the address, more generously: one
+// PC can hold a whole network of addresses. Those in it at which somebody
+// is logged in are counted by themselves only, so that they do not pay for
+// what a PC next to them does. Somebody who is not logged in yet can.
 type Limiter struct {
-	mu   sync.Mutex
-	now  func() time.Time
-	seen map[place]*count
+	mu    sync.Mutex
+	now   func() time.Time
+	seen  map[place]*count
+	known map[netip.Addr]time.Time
 }
 
 // place is what is counted: an address or a network, and what of it.
@@ -50,6 +52,8 @@ const (
 	AtOnce       = 6
 	networkShare = 10 // how much more an IPv6 network may than an address
 	limitEntries = 100000
+	knownFor     = 12 * time.Hour // since somebody logged in was last seen there
+	knownEntries = 10000
 )
 
 var allowance = map[kind]struct {
@@ -58,7 +62,25 @@ var allowance = map[kind]struct {
 }{forms: {LimitBurst, LimitRefill}, pages: {PageBurst, PageRefill}}
 
 func NewLimiter(now func() time.Time) *Limiter {
-	return &Limiter{now: now, seen: map[place]*count{}}
+	return &Limiter{now: now, seen: map[place]*count{}, known: map[netip.Addr]time.Time{}}
+}
+
+// Known says that somebody who is logged in is at the address.
+func (l *Limiter) Known(a netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a, now := a.Unmap().WithZone(""), l.now()
+	if _, ok := l.known[a]; !ok && len(l.known) >= knownEntries {
+		for k, seen := range l.known {
+			if now.Sub(seen) >= knownFor {
+				delete(l.known, k)
+			}
+		}
+		if len(l.known) >= knownEntries {
+			return
+		}
+	}
+	l.known[a] = now
 }
 
 // Form reports whether the address may send one more form, Page whether
@@ -69,9 +91,12 @@ func (l *Limiter) Page(a netip.Addr) bool { return l.take(a, pages) }
 // parts are the network of an address, if it has one that counts, and
 // the address: the network first, so that an address made up a moment
 // ago is not even remembered when its network has used up its share.
-func parts(a netip.Addr) []netip.Prefix {
+func (l *Limiter) parts(a netip.Addr, now time.Time) []netip.Prefix {
 	a = a.Unmap().WithZone("")
 	out := []netip.Prefix{netip.PrefixFrom(a, a.BitLen())}
+	if seen, ok := l.known[a]; ok && now.Sub(seen) < knownFor {
+		return out
+	}
 	if a.Is6() {
 		if p, err := a.Prefix(64); err == nil {
 			out = []netip.Prefix{p, out[0]}
@@ -92,7 +117,7 @@ func (l *Limiter) take(a netip.Addr, k kind) bool {
 	defer l.mu.Unlock()
 	now, may := l.now(), allowance[k]
 	var from []*count
-	for _, p := range parts(a) {
+	for _, p := range l.parts(a, now) {
 		c := l.of(place{p, k}, now, may.burst*share(p))
 		if c == nil {
 			return false
@@ -145,7 +170,7 @@ func (l *Limiter) Begin(a netip.Addr) (done func(), ok bool) {
 	defer l.mu.Unlock()
 	now := l.now()
 	var from []place
-	for _, p := range parts(a) {
+	for _, p := range l.parts(a, now) {
 		at := place{p, working}
 		c := l.of(at, now, 0)
 		if c == nil || c.left >= AtOnce*share(p) {

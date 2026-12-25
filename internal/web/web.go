@@ -34,7 +34,10 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/noainred/thedvc_kms/internal/listen"
 )
 
 //go:embed static/ui.css static/fonts/*.woff2
@@ -68,6 +71,7 @@ type Limit interface {
 	Form(netip.Addr) bool
 	Page(netip.Addr) bool
 	Begin(netip.Addr) (done func(), ok bool)
+	Known(netip.Addr)
 }
 
 // Server is the common part of a page server.
@@ -76,6 +80,10 @@ type Server struct {
 	aead   cipher.AEAD
 	static map[string]asset
 	policy string
+
+	mu      sync.Mutex
+	refused int       // requests turned away since the last line about them
+	told    time.Time // when that was
 }
 
 type asset struct {
@@ -157,6 +165,37 @@ func (s *Server) Logf(format string, args ...any) {
 	s.o.Logf(s.o.Name+": "+format, args...)
 }
 
+// Known says that the request is from somebody who is logged in: what
+// others at the network do is not to be in their way.
+func (s *Server) Known(r *http.Request) {
+	if src, ok := Source(r); ok {
+		s.o.Limit.Known(src)
+	}
+	listen.Vouch(r.Context())
+}
+
+// tellEvery is how often a line says that requests are turned away.
+const tellEvery = time.Minute
+
+// turnedAway writes a line for the first request that is turned away and
+// then counts them: whoever sends them without end must not fill the log.
+func (s *Server) turnedAway(src netip.Addr, r *http.Request, status int) {
+	s.mu.Lock()
+	s.refused++
+	now, n := s.o.Now(), s.refused
+	if !s.told.IsZero() && now.Sub(s.told) < tellEvery {
+		s.mu.Unlock()
+		return
+	}
+	s.refused, s.told = 0, now
+	s.mu.Unlock()
+	if n == 1 {
+		s.Logf("%s %s %s %d turned away", src, r.Method, Path(r), status)
+		return
+	}
+	s.Logf("%s %s %s %d turned away, and %d more since the last line like this", src, r.Method, Path(r), status, n-1)
+}
+
 // Static serves the files a page may load. Anything else is not found.
 func (s *Server) Static(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.static[r.URL.Path]
@@ -192,30 +231,43 @@ func (s *Server) Handler(pages http.Handler) http.Handler {
 		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
 		h.Set("Cache-Control", "no-store")
 		src, ok := Source(r)
+		line := true
+		away := func(answer func()) {
+			answer()
+			s.turnedAway(src, r, rec.status)
+			line = false
+		}
 		switch {
 		case !ok:
 			// Who is asking cannot be told: nothing is served.
-			http.Error(rec, "bad request", http.StatusBadRequest)
+			away(func() { http.Error(rec, "bad request", http.StatusBadRequest) })
 		case r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost:
 			h.Set("Allow", "GET, HEAD, POST")
-			http.Error(rec, "method not allowed", http.StatusMethodNotAllowed)
+			away(func() { http.Error(rec, "method not allowed", http.StatusMethodNotAllowed) })
 		case guard.Check(r) != nil:
 			// Before anything is counted: a page on another site must not
 			// be able to use up what the person at this PC may send.
-			s.o.Refuse(rec, http.StatusForbidden, "요청을 받을 수 없습니다", "이 화면에서 직접 보낸 요청만 받습니다. 주소창에 주소를 넣고 다시 시작해 주세요.")
+			away(func() {
+				s.o.Refuse(rec, http.StatusForbidden, "요청을 받을 수 없습니다", "이 화면에서 직접 보낸 요청만 받습니다. 주소창에 주소를 넣고 다시 시작해 주세요.")
+			})
 		case s.isStatic(r):
+			// Not worth a line either: it says nothing about anybody.
 			pages.ServeHTTP(rec, r)
+			line = false
 		case r.Method == http.MethodPost && !s.o.Limit.Form(src), r.Method != http.MethodPost && !s.o.Limit.Page(src):
-			tooMany(rec)
+			away(func() { tooMany(rec) })
 		default:
 			done, ok := s.o.Limit.Begin(src)
 			if !ok {
-				tooMany(rec)
+				away(func() { tooMany(rec) })
 				break
 			}
 			defer done()
 			r.Body = http.MaxBytesReader(rec, r.Body, MaxForm)
 			pages.ServeHTTP(rec, r)
+		}
+		if !line {
+			return
 		}
 		s.Logf("%s %s %s %d %s", src, r.Method, Path(r), rec.status, s.o.Now().Sub(start).Round(time.Millisecond))
 	})

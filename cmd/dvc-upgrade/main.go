@@ -149,6 +149,30 @@ func usage(w io.Writer) {
 `)
 }
 
+// ownDirectory makes a directory only root can change what is in, or makes
+// sure that one that is there is such a one. Whoever could put a link in
+// it would have root write where they like.
+func ownDirectory(dir string) error {
+	there := dir
+	for {
+		_, err := os.Lstat(there)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		there = filepath.Dir(there)
+	}
+	if err := upgrade.Trusted(there); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return upgrade.Trusted(dir)
+}
+
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		usage(os.Stderr)
@@ -191,7 +215,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range []string{cfg.TrustedKeys, cfg.Restart[0]} {
+	check := []string{cfg.TrustedKeys, cfg.Restart[0]}
+	for _, arg := range cfg.Restart[1:] {
+		// A script given to an interpreter is run as much as a program is.
+		if filepath.IsAbs(arg) {
+			check = append(check, arg)
+		}
+	}
+	for _, p := range check {
 		if err := upgrade.Trusted(p); err != nil {
 			return err
 		}
@@ -246,8 +277,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("cannot tell who is running this: %w", err)
 	}
 	in.Actor = who.Username
-	if err := os.MkdirAll(filepath.Dir(cfg.AuditLog), 0o700); err != nil {
+	if err := ownDirectory(filepath.Dir(cfg.AuditLog)); err != nil {
 		return err
+	}
+	if _, err := os.Lstat(cfg.AuditLog); err == nil {
+		if err := upgrade.Trusted(cfg.AuditLog); err != nil {
+			return err
+		}
 	}
 	log, err := audit.Open(cfg.AuditLog)
 	if err != nil {

@@ -84,10 +84,12 @@ type Source struct {
 	Now     time.Time
 }
 
-// Write writes a backup to w. It also returns the mark of the keyring that
-// is in it. The store and the audit log are those of the same moment.
-func Write(w io.Writer, s Source) (Manifest, string, error) {
+// Write writes a backup to w. It also returns the keyring that is in it,
+// for Core.Fits. The store and the audit log are those of the same moment.
+func Write(w io.Writer, s Source) (Manifest, kms.StoredKeyring, error) {
 	var log *audit.Snapshot
+	// It fails for a damaged store: backups of one would, day by day, push
+	// out the good ones.
 	store, err := s.Store.Snapshot(func() (err error) {
 		log, err = s.Audit.Snapshot()
 		return err
@@ -96,24 +98,20 @@ func Write(w io.Writer, s Source) (Manifest, string, error) {
 		if log != nil {
 			log.Close()
 		}
-		return Manifest{}, "", err
+		return Manifest{}, nil, err
 	}
 	defer log.Close()
 	defer store.Close()
-	// Backups of a damaged store would, day by day, push out the good ones.
-	if err := store.Check(); err != nil {
-		return Manifest{}, "", err
-	}
 	m := Manifest{Format: formatOne, Created: s.Now.UTC(), Version: s.Version, Region: s.Region,
 		Set: s.Key.Set(), Threshold: s.Key.Threshold(), AuditSeq: log.Seq, AuditHash: log.Hash,
 		StoreSize: store.Size(), AuditSize: log.Size}
 	first, err := json.Marshal(m)
 	if err != nil {
-		return Manifest{}, "", err
+		return Manifest{}, nil, err
 	}
 	enc, err := age.Encrypt(w, recipient{s.Key})
 	if err != nil {
-		return Manifest{}, "", fmt.Errorf("backup: %w", err)
+		return Manifest{}, nil, fmt.Errorf("backup: %w", err)
 	}
 	zip := gzip.NewWriter(enc)
 	arc := tar.NewWriter(zip)
@@ -136,9 +134,9 @@ func Write(w io.Writer, s Source) (Manifest, string, error) {
 		arc.Close(), zip.Close(), enc.Close(),
 	)
 	if err != nil {
-		return Manifest{}, "", fmt.Errorf("backup: writing: %w", err)
+		return Manifest{}, nil, fmt.Errorf("backup: writing: %w", err)
 	}
-	return m, kms.KeyringMark(store.Tx()), nil
+	return m, kms.Keyring(store.Tx()), nil
 }
 
 // Read reads a backup from r. open is asked for the key once the header is

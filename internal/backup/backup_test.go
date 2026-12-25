@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ var tester = kms.Actor{Name: "test"}
 type rig struct {
 	t      *testing.T
 	dir    string
+	mu     sync.Mutex // of the clock
 	clock  time.Time
 	store  *storage.Store
 	log    *audit.Log
@@ -55,7 +57,35 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-func (r *rig) now() time.Time { return r.clock }
+func (r *rig) now() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.clock }
+
+func (r *rig) tick(d time.Duration) { r.mu.Lock(); defer r.mu.Unlock(); r.clock = r.clock.Add(d) }
+
+// rekey changes the root key and notes the new shares under their name.
+func (r *rig) rekey(sets map[string][][]byte) {
+	h, err := r.core.BeginRekey(tester, kms.Rekey{Holders: []string{"a@corp.example", "b@corp.example", "c@corp.example", "d@corp.example"}, Threshold: 3, Reason: "x"})
+	if err != nil {
+		r.t.Error(err)
+		return
+	}
+	var shares [][]byte
+	for i := 1; i <= h.Shares; i++ {
+		s, err := r.core.Share(tester, h.ID, i)
+		if err == nil {
+			_, err = r.core.ConfirmShare(tester, h.ID, i, s)
+		}
+		if err != nil {
+			r.t.Error(err)
+			return
+		}
+		shares = append(shares, s)
+	}
+	if err := r.core.FinishHandover(tester, h.ID, kms.HandoverRekey); err != nil {
+		r.t.Error(err)
+		return
+	}
+	sets[r.core.KeySet()] = shares
+}
 
 func (r *rig) open() {
 	r.t.Helper()

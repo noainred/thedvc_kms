@@ -18,11 +18,14 @@ type rig struct {
 	clock time.Time
 	logs  []string
 	limit bool
+	known []string
 }
 
 func (r *rig) Form(netip.Addr) bool            { return r.limit }
 func (r *rig) Page(netip.Addr) bool            { return true }
 func (r *rig) Begin(netip.Addr) (func(), bool) { return func() {}, true }
+
+func (r *rig) Known(a netip.Addr) { r.known = append(r.known, a.String()) }
 
 type flow struct {
 	Handle string `json:"h"`
@@ -176,6 +179,45 @@ func TestTheLogHoldsNothingTyped(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log lacks %q:\n%s", want, log)
 		}
+	}
+}
+
+// Whoever sends without end what is turned away does not fill the log.
+func TestTurnedAwayRequestsAreCounted(t *testing.T) {
+	r := newRig(t, Options{})
+	r.limit = false
+	for i := 0; i < 500; i++ {
+		r.do("POST", "/form", "a=1", pc, nil)
+		r.do("POST", "/form", "a=1", pc, map[string]string{"Sec-Fetch-Site": "cross-site"})
+		r.do("PUT", "/form", "", pc, nil)
+		r.do("GET", "/page", "", "nobody", nil)
+		r.do("GET", "/static/ui.css", "", pc, nil)
+	}
+	if len(r.logs) != 1 || r.logs[0] != "test: 10.20.2.31 POST /form 429 turned away" {
+		t.Fatalf("the log: %d lines, %q", len(r.logs), r.logs[:min(3, len(r.logs))])
+	}
+	r.do("GET", "/page", "", pc, nil)
+	if len(r.logs) != 2 || !strings.Contains(r.logs[1], "GET /page 200") {
+		t.Fatalf("a page after it: %q", r.logs)
+	}
+	r.mu.Lock()
+	r.clock = r.clock.Add(tellEvery)
+	r.mu.Unlock()
+	r.do("POST", "/form", "a=1", pc, nil)
+	if len(r.logs) != 3 || !strings.Contains(r.logs[2], "429 turned away, and 1999 more since") {
+		t.Fatalf("a minute later: %q", r.logs)
+	}
+}
+
+func TestKnown(t *testing.T) {
+	r := newRig(t, Options{})
+	req := httptest.NewRequest("GET", "/page", nil)
+	req.RemoteAddr = pc
+	r.s.Known(req)
+	req.RemoteAddr = "nobody"
+	r.s.Known(req)
+	if len(r.known) != 1 || r.known[0] != "10.20.2.31" {
+		t.Fatalf("known: %v", r.known)
 	}
 }
 
@@ -379,6 +421,46 @@ func TestLimiter(t *testing.T) {
 
 // PCs next to each other in an IPv6 network do not pay for one another,
 // and one PC cannot help itself to more with a new address each time.
+// Whoever is logged in does not pay for what a PC next to them does.
+func TestLimiterKnowsWhoIsLoggedIn(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	l := NewLimiter(func() time.Time { return now })
+	me, you := netip.MustParseAddr("2001:db8:1::10"), netip.MustParseAddr("2001:db8:1::11")
+	l.Known(me)
+	for i := 0; i < 1000; i++ {
+		a := netip.MustParseAddr(fmt.Sprintf("2001:db8:1::%x", 0x1000+i))
+		l.Form(a)
+		l.Begin(a)
+	}
+	if _, ok := l.Begin(you); ok || l.Form(you) {
+		t.Fatal("the network's share is not used up")
+	}
+	done, ok := l.Begin(me)
+	if !ok || !l.Form(me) {
+		t.Fatal("somebody who is logged in pays for a neighbour")
+	}
+	done()
+	for i := 1; i < LimitBurst; i++ {
+		l.Form(me)
+	}
+	if l.Form(me) {
+		t.Fatal("whoever is logged in has no limit")
+	}
+	now = now.Add(knownFor)
+	for i := 0; i < 1000; i++ {
+		l.Form(netip.MustParseAddr(fmt.Sprintf("2001:db8:1::%x", 0x2000+i)))
+	}
+	if l.Form(me) {
+		t.Fatal("an address is known for ever")
+	}
+	for i := 0; i < knownEntries+10; i++ {
+		l.Known(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}))
+	}
+	if len(l.known) > knownEntries {
+		t.Fatalf("%d addresses are known", len(l.known))
+	}
+}
+
 func TestLimiterOfANetwork(t *testing.T) {
 	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
 	l := NewLimiter(func() time.Time { return now })

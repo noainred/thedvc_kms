@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/kms"
 )
 
 func when(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05 MST") }
@@ -40,6 +42,9 @@ func printBackups(a *admin) error {
 		last = fmt.Sprintf("%s, %s", when(b.Last.At), b.Last.File)
 	}
 	fmt.Fprintf(w, "last backup\t%s\n", last)
+	if b.OldKey {
+		fmt.Fprintln(w, "\tit opens with the key shares of before the root key was changed: keep them until there is a newer one")
+	}
 	if !b.Last.FailedAt.IsZero() {
 		fmt.Fprintf(w, "last try failed\t%s: %s\n", when(b.Last.FailedAt), b.Last.Reason)
 	}
@@ -149,7 +154,7 @@ func report(out io.Writer, r backup.Restored, check bool) {
 		fmt.Fprint(out, "\nThe backup is good: it opened, its keys unsealed and its audit log is signed by them.\nNothing was changed.\n")
 		return
 	}
-	fmt.Fprint(out, "\nThe key node is back as it was then. It is sealed: start it and enter the key shares with \"kmsd unseal\".\n")
+	fmt.Fprintf(out, "\nThe key node is back as it was then. It is sealed: start it and enter the key shares\nwith \"kmsd unseal\". The ones that count are those of the set %s, which\nyou have just used.\n", r.Set)
 	if r.Config != "" {
 		fmt.Fprintf(out, "Its configuration of then is in %s, to compare with yours.\n", r.Config)
 	}
@@ -157,6 +162,14 @@ func report(out io.Writer, r backup.Restored, check bool) {
 		fmt.Fprintf(out, "The audit log that was here belongs to another key node. It was moved to %s.\n", r.Aside)
 	}
 	lost := changes(r.Later)
+	if slices.ContainsFunc(lost, func(e audit.Entry) bool { return e.Action == kms.HandoverRekey }) {
+		fmt.Fprint(out, `
+CAREFUL: the root key was changed after this backup was made, and that is
+undone. The key shares of before the change count again, also in the hands of
+those they were taken from, and the ones given out then are void. Change the
+root key once more with "kmsd rekey".
+`)
+	}
 	switch {
 	case !r.LogKept:
 		fmt.Fprintf(out, `
@@ -191,7 +204,7 @@ next:
 			continue
 		}
 		for _, p := range noChange {
-			if strings.HasPrefix(e.Action, p) {
+			if strings.HasPrefix(e.Action, p) && e.Action != kms.HandoverRekey {
 				continue next
 			}
 		}

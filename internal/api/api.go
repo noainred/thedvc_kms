@@ -31,6 +31,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/backup"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
 // Permissions a client entry can list.
@@ -608,6 +609,8 @@ func classify(err error) (int, string) {
 	switch {
 	case errors.Is(err, kms.ErrAudit), errors.Is(err, account.ErrAudit):
 		return http.StatusInternalServerError, "the audit log cannot be written; nothing was done"
+	case errors.Is(err, storage.ErrInDoubt):
+		return http.StatusInternalServerError, "the disk did not confirm the change; whether it was kept shows when the key node has started again"
 	case errors.Is(err, kms.ErrSealed):
 		return http.StatusServiceUnavailable, "the key node is sealed"
 	case errors.Is(err, kms.ErrNotInitialized):

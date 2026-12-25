@@ -32,7 +32,12 @@ var emergencies = map[string]struct{ kind, does string }{
 	"approver": {account.ChangeApprover, "give it the approval right"},
 }
 
-func cmdEmergency(a *admin, args []string) error { return emergency(a, args, newLines(os.Stdin)) }
+func cmdEmergency(a *admin, args []string) error {
+	if err := protect(); err != nil {
+		return err
+	}
+	return emergency(a, args, newLines(os.Stdin))
+}
 
 func emergency(a *admin, args []string, in *lines) error {
 	bad := func() error {

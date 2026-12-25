@@ -176,7 +176,7 @@ func (c *Core) BeginInit(a Actor, shares, threshold int) (Handover, error) {
 		return Handover{}, c.finish(a, "sys.init", "", nil, ErrAlreadyInitialized)
 	}
 	now := c.now().UTC()
-	return c.begin(a, "sys.init", sealConfig{Format: 1, Shares: shares, Threshold: threshold, Created: now}, map[string]string{})
+	return c.begin(a, HandoverInit, sealConfig{Format: 1, Shares: shares, Threshold: threshold, Created: now}, map[string]string{})
 }
 
 // BeginRekey starts handing over the shares of another root key. Whether
@@ -209,7 +209,7 @@ func (c *Core) BeginRekey(a Actor, r Rekey) (Handover, error) {
 	for i, h := range r.Holders {
 		detail["share_"+strconv.Itoa(i+1)] = h
 	}
-	return c.begin(a, "sys.rekey", sc, detail)
+	return c.begin(a, HandoverRekey, sc, detail)
 }
 
 // begin replaces the handover there may be: whoever is allowed to start
@@ -317,18 +317,29 @@ func (c *Core) ConfirmShare(a Actor, id string, number int, share []byte) (left 
 	return len(h.shares), nil
 }
 
-// FinishHandover puts the new root key into use. Every share has to have
-// been entered again. The purpose keys stay as they are: they are
+// What a handover is for.
+const (
+	HandoverInit  = "sys.init"
+	HandoverRekey = "sys.rekey"
+)
+
+// FinishHandover puts the new root key into use. what is what the caller
+// takes it for: the first root key of a key node, or another one, which
+// more people have to be told of. Every share has to have been entered
+// again. The purpose keys stay as they are: they are
 // encrypted anew, with the new root key.
 //
 // The first root key leaves the key node sealed. Entering the shares to
 // unseal it is the last test of them.
-func (c *Core) FinishHandover(a Actor, id string) error {
+func (c *Core) FinishHandover(a Actor, id, what string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h, err := c.over(id)
 	if err != nil {
 		return err
+	}
+	if h.action != what {
+		return invalid("this is not what these key shares are handed over for")
 	}
 	if len(h.shares) != 0 {
 		return c.finish(a, h.action, "", h.detail, invalid("%d of the new shares have not been entered yet", len(h.shares)))
@@ -339,7 +350,7 @@ func (c *Core) FinishHandover(a Actor, id string) error {
 	if n := len(sc.Past); n > 0 {
 		sc.Past[n-1].At = now
 	}
-	first := h.action == "sys.init"
+	first := h.action == HandoverInit
 	ring := c.ring
 	switch {
 	case first && c.seal != nil:
@@ -361,6 +372,11 @@ func (c *Core) FinishHandover(a Actor, id string) error {
 		c.root = append([]byte{}, h.root...)
 	}
 	c.dropHandover()
+	if !first {
+		// The keyring of before is still in the file, encrypted with the
+		// root key of before.
+		c.scrub()
+	}
 	return nil
 }
 
@@ -393,10 +409,15 @@ func (c *Core) storeRoot(a Actor, action string, detail map[string]string, root 
 	if err != nil {
 		return err
 	}
-	first, recorded := action == "sys.init", false
+	first, recorded := action == HandoverInit, false
 	err = c.store.Update(func(tx *storage.Tx) error {
 		if first && tx.Get(storage.BucketSys, storeKeySeal) != nil {
 			return ErrAlreadyInitialized
+		}
+		if !first {
+			if err := errors.Join(c.ours(tx), tx.Scrub()); err != nil {
+				return err
+			}
 		}
 		if err := tx.Put(storage.BucketSys, storeKeySeal, scJSON); err != nil {
 			return err
@@ -410,9 +431,10 @@ func (c *Core) storeRoot(a Actor, action string, detail map[string]string, root 
 		recorded = true
 		return nil
 	})
+	c.inDoubt(err)
 	if err != nil && recorded {
 		// The record says it happened, but the store did not keep it.
-		c.finish(a, action+".reverted", "", detail, err)
+		c.finish(a, storage.Undone(action, err), "", detail, err)
 	}
 	return err
 }
@@ -425,15 +447,48 @@ func (c *Core) DropHandover(a Actor, id string) error {
 	if err != nil {
 		return err
 	}
+	return c.breakOff(a, h, nil)
+}
+
+func (c *Core) breakOff(a Actor, h *handover, detail map[string]string) error {
 	action := h.action + ".dropped"
 	c.dropHandover()
-	return c.finish(a, action, "", nil, nil)
+	return c.finish(a, action, "", detail, nil)
+}
+
+// StopHandover breaks off whatever handover there is, for somebody who
+// does not lead it and wants it to end. It reports whether there was one.
+func (c *Core) StopHandover(a Actor, reason string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handover == nil {
+		return false, nil
+	}
+	return true, c.breakOff(a, c.handover, map[string]string{"reason": clip(reason)})
+}
+
+// HandedOver returns the mail addresses a handover gives its shares to,
+// and who approved it.
+func (c *Core) HandedOver(id string) (holders, by []string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, err := c.over(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n := len(h.seal.Past); n > 0 {
+		by = append(by, h.seal.Past[n-1].By...)
+	}
+	return append(holders, h.seal.Holders...), by, nil
 }
 
 // RootKey returns what is known about the root key and its shares.
 func (c *Core) RootKey() (RootKey, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.store.InDoubt() {
+		return RootKey{}, storage.ErrInDoubt
+	}
 	if c.seal == nil {
 		return RootKey{}, ErrNotInitialized
 	}

@@ -17,7 +17,13 @@ func Trusted(path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("upgrade: %s is not an absolute path", path)
 	}
-	at, rest := "/", strings.Split(filepath.Clean(path), "/")
+	// The kernel follows a link before it goes up from it with "..". To
+	// follow the path as written, step by step, would do the same; to refuse
+	// it leaves nothing to get wrong.
+	if clean := filepath.Clean(path); clean != path {
+		return fmt.Errorf("upgrade: write the path %s as %s", path, clean)
+	}
+	at, rest := "/", strings.Split(path, "/")
 	top, err := os.Lstat(at)
 	if err != nil {
 		return fmt.Errorf("upgrade: %w", err)
