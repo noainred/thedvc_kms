@@ -2,17 +2,17 @@
 // administrators use, on a port only their own PCs reach.
 //
 // It follows the Login, Requests, Decide, Admins and UserAct boards of
-// the mockup in design/mockup. Like the portal it decides nothing and keeps nothing.
-// A password, an OTP or a code typed here goes to the key node and the
-// answer is shown. Being logged in is a session the key node made and
-// is asked about on every request; the browser holds its token and this
-// program holds nothing between two requests. An approval is passed on
+// the mockup in design/mockup. Like the portal it decides nothing and
+// keeps nothing. An OTP or a reason typed here goes to the key node and
+// the answer is shown. Being logged in is a session the key node made
+// and is asked about on every request (see signin). An approval is
+// passed on
 // with the session of the person who made it and the OTP they typed for
 // it: this program cannot name an approver.
 //
 // Built so far: the login, the approvals of accounts and changes to
-// them, and the users and roles. The other menus of the mockup are shown where they will be and cannot be
-// pressed.
+// them, and the users and roles. The other menus of the mockup are
+// shown where they will be and cannot be pressed.
 package console
 
 import (
@@ -31,7 +31,9 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
+	"github.com/noainred/thedvc_kms/internal/signin"
 	"github.com/noainred/thedvc_kms/internal/web"
+	"github.com/noainred/thedvc_kms/internal/wording"
 )
 
 //go:embed templates/*.html
@@ -42,11 +44,7 @@ var consoleCSS []byte
 
 // Keys is what the console asks of the key node.
 type Keys interface {
-	LoginStart(ctx context.Context, email, password, source string) (string, error)
-	LoginResend(ctx context.Context, ticket, source string) error
-	LoginFinish(ctx context.Context, ticket, otp, mailCode, recoveryCode, source string) (keyclient.Identity, error)
-	Session(ctx context.Context, p keyclient.Person) (keyclient.Identity, error)
-	Logout(ctx context.Context, session string) error
+	signin.Keys
 	Requests(ctx context.Context, p keyclient.Person) ([]keyclient.Request, int, error)
 	Accounts(ctx context.Context, p keyclient.Person) ([]keyclient.Account, error)
 	Approvers(ctx context.Context, p keyclient.Person) ([]keyclient.Contact, error)
@@ -82,23 +80,11 @@ type Config struct {
 	Limit func(netip.Addr) bool
 }
 
-const (
-	cookieSession = "__Host-dvc-console"
-	cookieLogin   = "__Host-dvc-console-login"
-	cookieFlash   = "__Host-dvc-console-flash"
-
-	// The second step of a login has as long as the mail code is good.
-	loginFlowTime = 5 * time.Minute
-	flashTime     = time.Minute
-	// The cookie outlives no session: the key node ends one after eight
-	// hours at the latest, and it is the key node that is asked.
-	sessionCookieTime = 8 * time.Hour
-)
-
 // Console serves the pages.
 type Console struct {
 	cfg   Config
 	web   *web.Server
+	in    *signin.Server
 	pages map[string]*template.Template
 }
 
@@ -131,7 +117,20 @@ func New(cfg Config) (*Console, error) {
 	if err != nil {
 		return nil, err
 	}
-	for name, layout := range map[string]string{"login": "card", "login2": "card", "decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame"} {
+	c.in, err = signin.New(signin.Config{Keys: cfg.Keys, Web: c.web, Name: "console", Home: "/requests", Render: c.loginPage, Refuse: c.notice})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{signin.PageLogin, signin.PageCode} {
+		t, err := template.ParseFS(templateFS, "templates/card.html")
+		if err != nil {
+			return nil, err
+		}
+		if c.pages[name], err = signin.Parse(t, name); err != nil {
+			return nil, err
+		}
+	}
+	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame"} {
 		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -146,17 +145,13 @@ func New(cfg Config) (*Console, error) {
 func (c *Console) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/requests", http.StatusSeeOther) })
-	mux.HandleFunc("GET /login", c.loginForm)
-	mux.HandleFunc("POST /login", c.loginPost)
-	mux.HandleFunc("GET /login/code", c.codeForm)
-	mux.HandleFunc("POST /login/code", c.codePost)
-	mux.HandleFunc("POST /logout", c.logout)
-	mux.HandleFunc("GET /requests", c.person(c.requests))
-	mux.HandleFunc("GET /requests/{id}/{act}", c.person(c.decideForm))
-	mux.HandleFunc("POST /requests/{id}/{act}", c.person(c.decidePost))
-	mux.HandleFunc("GET /users", c.person(c.users))
-	mux.HandleFunc("GET /users/{act}", c.person(c.actForm))
-	mux.HandleFunc("POST /users/{act}", c.person(c.actPost))
+	c.in.Routes(mux)
+	mux.HandleFunc("GET /requests", c.in.Page(c.requests))
+	mux.HandleFunc("GET /requests/{id}/{act}", c.in.Page(c.decideForm))
+	mux.HandleFunc("POST /requests/{id}/{act}", c.in.Page(c.decidePost))
+	mux.HandleFunc("GET /users", c.in.Page(c.users))
+	mux.HandleFunc("GET /users/{act}", c.in.Page(c.actForm))
+	mux.HandleFunc("POST /users/{act}", c.in.Page(c.actPost))
 	mux.HandleFunc("GET /static/", c.web.Static)
 	return c.web.Handler(mux)
 }
@@ -189,269 +184,35 @@ func (c *Console) render(w http.ResponseWriter, status int, page string, data an
 }
 
 func (c *Console) notice(w http.ResponseWriter, status int, head, text string) {
-	c.noticeTo(w, status, head, text, "/requests", "관리 콘솔로 돌아가기")
-}
-
-func (c *Console) noticeTo(w http.ResponseWriter, status int, head, text, back, label string) {
 	c.render(w, status, "notice", struct {
 		view
 		Head, Text, Back, BackLabel string
-	}{c.view(head), head, text, back, label})
+	}{c.view(head), head, text, "/requests", "관리 콘솔로 돌아가기"})
 }
 
 func (c *Console) form(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
-	form, status := web.Form(r)
-	switch status {
-	case 0:
-		return form, true
-	case http.StatusUnsupportedMediaType:
-		c.notice(w, status, "요청을 받을 수 없습니다", "화면의 양식으로 보낸 요청만 받습니다.")
-	default:
-		c.notice(w, status, "요청을 받을 수 없습니다", "보낸 내용을 읽을 수 없습니다. 처음부터 다시 시도해 주세요.")
-	}
-	return nil, false
+	return signin.Form(w, r, c.notice)
 }
 
-// down is the page for a key node that cannot serve.
-func (c *Console) down(w http.ResponseWriter, err error) {
-	c.web.Logf("the key node: %v", err)
-	c.notice(w, http.StatusServiceUnavailable, "지금은 처리할 수 없습니다", "키 노드가 응답하지 않거나 봉인돼 있습니다. 잠시 뒤에 다시 시도해 주세요.")
-}
-
-// loginAgain sends a person whose session ended to the login page.
-func (c *Console) loginAgain(w http.ResponseWriter, r *http.Request) {
-	clearSession(w)
-	c.flash(w, r, "로그인 시간이 끝났습니다. 다시 로그인해 주세요.", true)
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-// failed is the answer to an error the page has no words of its own for.
-func (c *Console) failed(w http.ResponseWriter, r *http.Request, what, text string, err error) {
-	switch {
-	case keyclient.NoSession(err):
-		c.loginAgain(w, r)
-	case keyclient.Unavailable(err):
-		c.down(w, err)
-	case keyclient.Denied(err):
-		c.web.Logf("%s: %v", what, err)
-		c.notice(w, http.StatusForbidden, "볼 수 없습니다", "이 계정의 역할로는 할 수 없는 일입니다. 거부한 기록은 감사 로그에 남습니다.")
-	default:
-		c.web.Logf("%s: %v", what, err)
-		c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", text)
-	}
-}
-
-// back sends the browser to a list, with a line about what was done.
-func (c *Console) back(w http.ResponseWriter, r *http.Request, to, text string, bad bool) {
-	c.flash(w, r, text, bad)
-	http.Redirect(w, r, to, http.StatusSeeOther)
-}
-
-// flash leaves a line for the next page: what the request before it did.
-func (c *Console) flash(w http.ResponseWriter, r *http.Request, text string, bad bool) {
-	if err := c.web.SetState(w, r, cookieFlash, flashState{text, bad}, flashTime); err != nil {
-		c.web.Logf("flash: %v", err)
-	}
-}
-
-type flashState struct {
-	Text string `json:"t"`
-	Bad  bool   `json:"b,omitempty"`
-}
-
+// takeFlash shows the line the request before this one left.
 func (c *Console) takeFlash(w http.ResponseWriter, r *http.Request, v *view) {
-	var f flashState
-	if !c.web.State(r, cookieFlash, &f) {
-		return
-	}
-	web.ClearState(w, cookieFlash)
-	if f.Bad {
-		v.Error = f.Text
-	} else {
-		v.Notice = f.Text
-	}
+	v.Error, v.Notice = c.in.TakeFlash(w, r)
 }
 
-// ---- login
-
-type loginState struct {
-	Ticket string `json:"t"`
-}
-
-type loginView struct {
-	view
-	Domain, PortalURL string
-	Recovery          bool
-}
-
-func (c *Console) loginView(title string) loginView {
-	v := loginView{view: c.view(title), Domain: c.cfg.MailDomain, PortalURL: c.cfg.PortalURL}
-	v.Narrow = true
-	return v
-}
-
-func (c *Console) loginForm(w http.ResponseWriter, r *http.Request) {
-	v := c.loginView("로그인")
-	c.takeFlash(w, r, &v.view)
-	c.render(w, http.StatusOK, "login", v)
-}
-
-func (c *Console) loginPost(w http.ResponseWriter, r *http.Request) {
-	form, ok := c.form(w, r)
-	if !ok {
-		return
-	}
-	src, _ := web.Source(r)
-	// Whatever was typed, the key node answers with a ticket and the
-	// next page is shown: this page never says whether the address has
-	// an account or the password was right.
-	ticket, err := c.cfg.Keys.LoginStart(r.Context(), form.Get("email"), form.Get("password"), src.String())
-	switch {
-	case keyclient.Unavailable(err):
-		c.down(w, err)
-		return
-	case keyclient.TooMany(err):
-		v := c.loginView("로그인")
-		v.Error = "요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요."
-		c.render(w, http.StatusTooManyRequests, "login", v)
-		return
-	case err != nil:
-		c.web.Logf("login: %v", err)
-		c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "로그인을 처리하지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
-		return
-	}
-	if err := c.web.SetState(w, r, cookieLogin, loginState{ticket}, loginFlowTime); err != nil {
-		c.web.Logf("login: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, "/login/code", http.StatusSeeOther)
-}
-
-func (c *Console) codePage(w http.ResponseWriter, status int, recovery bool, errText, notice string) {
-	v := c.loginView("2단계 인증")
-	v.Recovery, v.Error, v.Notice = recovery, errText, notice
-	c.render(w, status, "login2", v)
-}
-
-func (c *Console) codeForm(w http.ResponseWriter, r *http.Request) {
-	var st loginState
-	if !c.web.State(r, cookieLogin, &st) {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	c.codePage(w, http.StatusOK, r.URL.Query().Get("with") == "recovery", "", "")
-}
-
-func (c *Console) codePost(w http.ResponseWriter, r *http.Request) {
-	form, ok := c.form(w, r)
-	if !ok {
-		return
-	}
-	var st loginState
-	if !c.web.State(r, cookieLogin, &st) {
-		c.flash(w, r, "로그인 시간이 지났습니다. 처음부터 다시 해 주세요.", true)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	src, _ := web.Source(r)
-	recovery := form.Get("with") == "recovery"
-	const wrong = "입력한 값이 맞지 않습니다. OTP와 인증번호를 다시 확인해 주세요."
-	if form.Get("action") == "resend" {
-		err := c.cfg.Keys.LoginResend(r.Context(), st.Ticket, src.String())
-		switch {
-		case keyclient.Unavailable(err):
-			c.down(w, err)
-		case keyclient.TooMany(err):
-			c.codePage(w, http.StatusTooManyRequests, false, "인증번호를 더 보낼 수 없습니다. 처음부터 다시 로그인해 주세요.", "")
-		case err != nil && !keyclient.Mismatch(err):
-			c.web.Logf("login: %v", err)
-			c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "인증번호를 다시 보내지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
-		default:
-			// Said either way: whether a mail went out says whether the
-			// first step was right.
-			c.codePage(w, http.StatusOK, false, "", "인증번호를 다시 보냈습니다. 앞서 받은 번호는 쓸 수 없습니다.")
-		}
-		return
-	}
-	mailCode, rc := strings.TrimSpace(form.Get("code")), ""
-	if recovery {
-		mailCode, rc = "", strings.TrimSpace(form.Get("recovery"))
-	}
-	if strings.TrimSpace(form.Get("otp")) == "" || (mailCode == "") == (rc == "") {
-		c.codePage(w, http.StatusUnprocessableEntity, recovery, wrong, "")
-		return
-	}
-	id, err := c.cfg.Keys.LoginFinish(r.Context(), st.Ticket, strings.TrimSpace(form.Get("otp")), mailCode, rc, src.String())
-	switch {
-	case keyclient.Unavailable(err):
-		c.down(w, err)
-		return
-	case keyclient.Mismatch(err), keyclient.Invalid(err):
-		c.codePage(w, http.StatusUnprocessableEntity, recovery, wrong, "")
-		return
-	case err != nil || id.Session == "":
-		c.web.Logf("login: %v", err)
-		c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "로그인을 처리하지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
-		return
-	}
-	web.ClearState(w, cookieLogin)
-	// The token means nothing outside the key node. It is kept from
-	// scripts and from other sites, and sent over TLS only.
-	http.SetCookie(w, &http.Cookie{Name: cookieSession, Value: id.Session, Path: "/", MaxAge: int(sessionCookieTime / time.Second),
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/requests", http.StatusSeeOther)
-}
-
-func clearSession(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: cookieSession, Value: "", Path: "/", MaxAge: -1,
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-}
-
-func (c *Console) logout(w http.ResponseWriter, r *http.Request) {
-	if ck, err := r.Cookie(cookieSession); err == nil && ck.Value != "" {
-		if err := c.cfg.Keys.Logout(r.Context(), ck.Value); err != nil {
-			// The browser forgets the session either way; the key node
-			// ends it by itself after a quarter of an hour.
-			c.web.Logf("logout: %v", err)
-		}
-	}
-	clearSession(w)
-	c.flash(w, r, "로그아웃했습니다.", false)
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+// loginPage puts a page of the login into the console's frame.
+func (c *Console) loginPage(w http.ResponseWriter, status int, page string, v signin.View) {
+	d := struct {
+		view
+		Domain, PortalURL, LoginNote string
+		Recovery                     bool
+	}{c.view(v.Title), c.cfg.MailDomain, c.cfg.PortalURL,
+		"계정 신청과 활성화는 포털에서 합니다. 관리 콘솔에는 관리 역할이나 결재 권한이 있는 계정이, 신청할 때 적은 IP의 PC에서만 로그인할 수 있습니다. 로그인과 결재는 모두 기록됩니다.", v.Recovery}
+	d.Narrow, d.Error, d.Notice = true, v.Error, v.Notice
+	c.render(w, status, page, d)
 }
 
 // who is the person a request is made for.
-type who struct {
-	keyclient.Identity
-	p keyclient.Person
-}
-
-// person wraps a page that needs a login. The key node is asked about
-// the session on every request; nothing about it is remembered here.
-func (c *Console) person(h func(w http.ResponseWriter, r *http.Request, me who)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ck, err := r.Cookie(cookieSession)
-		if err != nil || ck.Value == "" {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
-			return
-		}
-		src, _ := web.Source(r)
-		p := keyclient.Person{Session: ck.Value, Source: src.String()}
-		id, err := c.cfg.Keys.Session(r.Context(), p)
-		switch {
-		case keyclient.NoSession(err):
-			c.loginAgain(w, r)
-		case keyclient.Unavailable(err):
-			c.down(w, err)
-		case err != nil:
-			c.web.Logf("session: %v", err)
-			c.notice(w, http.StatusBadGateway, "지금은 처리할 수 없습니다", "로그인 상태를 확인하지 못했습니다. 잠시 뒤에 다시 시도해 주세요.")
-		default:
-			h(w, r, who{id, p})
-		}
-	}
-}
+type who = signin.Person
 
 // ---- the frame every console page has
 
@@ -469,15 +230,16 @@ var menu = []navItem{{Label: "모니터링"}, {Label: "접속 승인"}, {Label: 
 
 type frame struct {
 	view
-	Who   string
-	Areas []navItem
-	Menu  []navItem
+	Who       string
+	PortalURL string // where a person's own settings are
+	Areas     []navItem
+	Menu      []navItem
 }
 
 // frame is the frame of a page at the path. Every page built so far
 // belongs to the first area.
 func (c *Console) frame(title, path string, me who) frame {
-	f := frame{view: c.view(title), Who: local(me.Email)}
+	f := frame{view: c.view(title), Who: wording.Local(me.Email), PortalURL: c.cfg.PortalURL}
 	mark := func(items []navItem, path string) []navItem {
 		out := make([]navItem, len(items))
 		for i, it := range items {
@@ -488,40 +250,6 @@ func (c *Console) frame(title, path string, me who) frame {
 	}
 	f.Areas, f.Menu = mark(areas, areas[0].Href), mark(menu, path)
 	return f
-}
-
-// local is the part of a mail address before the @, as the screens show
-// accounts.
-func local(email string) string {
-	l, _, _ := strings.Cut(email, "@")
-	return l
-}
-
-var roleNames = map[string]string{"user": "장비 사용자", "operator": "운영자", "security": "보안 관리자", "key-admin": "키 관리자", "auditor": "감사자"}
-
-func roleName(r string) string {
-	if n, ok := roleNames[r]; ok {
-		return n
-	}
-	return r
-}
-
-// roleOrder is the order the screens list roles in.
-var roleOrder = []string{"user", "operator", "security", "key-admin", "auditor"}
-
-func rolesText(roles []string) string {
-	out := make([]string, 0, len(roles))
-	for _, r := range roleOrder {
-		if contains(roles, r) {
-			out = append(out, roleName(r))
-		}
-	}
-	for _, r := range roles {
-		if !contains(roleOrder, r) {
-			out = append(out, r)
-		}
-	}
-	return strings.Join(out, " · ")
 }
 
 // maySee reports whether the person may see applications and accounts.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
+	"github.com/noainred/thedvc_kms/internal/wording"
 )
 
 // The approvals screen: applications for an account (R-0031) and changes
@@ -54,7 +55,7 @@ const recentClosed = 20
 func progress(approvals []keyclient.Approval, need int) (text string, some bool) {
 	text = fmt.Sprintf("%d / %d", len(approvals), need)
 	if len(approvals) > 0 {
-		text += " · " + local(approvals[0].By)
+		text += " · " + wording.Local(approvals[0].By)
 	}
 	return text, len(approvals) > 0
 }
@@ -89,14 +90,14 @@ func ipChecks(warnings []string) (nets, shared check) {
 }
 
 func (c *Console) row(q keyclient.Request, me who) reqRow {
-	row := reqRow{ID: q.ID, Email: q.Email, Local: local(q.Email), Name: q.Name, Dept: q.Dept, Phone: q.Phone, IP: q.IP,
-		Role: roleName(q.Role), Reason: q.Reason, Received: c.clock(q.Received), Expires: q.Expires.In(c.cfg.Location).Format("01-02"),
+	row := reqRow{ID: q.ID, Email: q.Email, Local: wording.Local(q.Email), Name: q.Name, Dept: q.Dept, Phone: q.Phone, IP: q.IP,
+		Role: wording.Role(q.Role), Reason: q.Reason, Received: c.clock(q.Received), Expires: q.Expires.In(c.cfg.Location).Format("01-02"),
 		Mine: approvedBy(q.Approvals, me.Email), Again: anyAgain(q.Mails)}
 	row.Progress, row.Some = progress(q.Approvals, q.Need)
 	first := check{"1차 승인", "아직 없음", ""}
 	if row.Some {
 		a := q.Approvals[0]
-		first = check{"1차 승인", local(a.By) + " · " + a.At.In(c.cfg.Location).Format("15:04"), "g"}
+		first = check{"1차 승인", wording.Local(a.By) + " · " + a.At.In(c.cfg.Location).Format("15:04"), "g"}
 	}
 	nets, shared := ipChecks(q.Warnings)
 	// The first three hold for every application on this list: the key
@@ -108,38 +109,6 @@ func (c *Console) row(q keyclient.Request, me who) reqRow {
 		row.Checks = append(row.Checks, check{"통보 메일", m.Label, m.Kind})
 	}
 	return row
-}
-
-// changeName names a kind of change as the screen does.
-func changeName(q keyclient.ChangeRequest) string {
-	switch q.Kind {
-	case keyclient.ChangeIP:
-		return "접속 IP 변경"
-	case keyclient.ChangeRoles:
-		for _, r := range q.OldRoles {
-			if !contains(q.Roles, r) {
-				return "역할 변경"
-			}
-		}
-		return "역할 추가"
-	case keyclient.ChangeApprover:
-		if q.Grant {
-			return "결재 권한 부여"
-		}
-		return "결재 권한 회수"
-	case keyclient.ChangeMFAReset:
-		return "MFA 초기화"
-	}
-	return "계정 변경"
-}
-
-func contains(list []string, s string) bool {
-	for _, l := range list {
-		if l == s {
-			return true
-		}
-	}
-	return false
 }
 
 // barred says why the person cannot decide a change, or "". The key node
@@ -157,16 +126,16 @@ func barred(q keyclient.ChangeRequest, me who) string {
 }
 
 func changeRow(q keyclient.ChangeRequest, me who) chgRow {
-	row := chgRow{ID: q.ID, Kind: changeName(q), By: local(q.By), Reason: q.Reason, Need: fmt.Sprintf("%d명", q.Need),
+	row := chgRow{ID: q.ID, Kind: wording.Change(q), By: wording.Local(q.By), Reason: q.Reason, Need: fmt.Sprintf("%d명", q.Need),
 		Barred: barred(q, me), Again: anyAgain(q.Mails)}
 	row.Progress, row.Some = progress(q.Approvals, q.Need)
 	switch q.Kind {
 	case keyclient.ChangeIP:
 		row.From, row.To = q.OldIP, q.IP
 	case keyclient.ChangeRoles:
-		row.What = local(q.Subject) + " · " + rolesText(q.OldRoles) + " → " + rolesText(q.Roles)
+		row.What = wording.Local(q.Subject) + " · " + wording.Roles(q.OldRoles) + " → " + wording.Roles(q.Roles)
 	default:
-		row.What = local(q.Subject)
+		row.What = wording.Local(q.Subject)
 	}
 	return row
 }
@@ -221,21 +190,21 @@ func (c *Console) requests(w http.ResponseWriter, r *http.Request, me who) {
 		return
 	}
 	v.CanDecide, v.CanResend = me.Approver, me.Has("security")
-	list, unverified, err := c.cfg.Keys.Requests(r.Context(), me.p)
+	list, unverified, err := c.cfg.Keys.Requests(r.Context(), me.Key)
 	var changes []keyclient.ChangeRequest
 	var accts []keyclient.Account
 	var approvers []keyclient.Contact
 	if err == nil {
-		changes, err = c.cfg.Keys.Changes(r.Context(), me.p)
+		changes, err = c.cfg.Keys.Changes(r.Context(), me.Key)
 	}
 	if err == nil {
-		accts, err = c.cfg.Keys.Accounts(r.Context(), me.p)
+		accts, err = c.cfg.Keys.Accounts(r.Context(), me.Key)
 	}
 	if err == nil {
-		approvers, err = c.cfg.Keys.Approvers(r.Context(), me.p)
+		approvers, err = c.cfg.Keys.Approvers(r.Context(), me.Key)
 	}
 	if err != nil {
-		c.failed(w, r, "requests", "신청 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "requests", "신청 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 		return
 	}
 	state := map[string]string{}
@@ -332,11 +301,11 @@ func (c *Console) ended(row closedRow, state string, closed *time.Time, approval
 		row.Result, row.Kind = "승인", "g"
 		var by []string
 		for _, a := range approvals {
-			by = append(by, local(a.By))
+			by = append(by, wording.Local(a.By))
 		}
 		row.By = strings.Join(by, " · ")
 	case "rejected":
-		row.Result, row.Kind, row.By = "거부", "r", local(rejectedBy)
+		row.Result, row.Kind, row.By = "거부", "r", wording.Local(rejectedBy)
 	default:
 		row.Result, row.By, row.ByMono = "만료", fmt.Sprintf("%d일 미처리", int(waited.Hours()/24)), false
 	}
@@ -346,12 +315,12 @@ func (c *Console) ended(row closedRow, state string, closed *time.Time, approval
 }
 
 func (c *Console) closedRequest(q keyclient.Request, activating bool) closedRow {
-	row := closedRow{ID: q.ID, Local: local(q.Email), Role: roleName(q.Role), Resend: q.State == "approved" && activating}
+	row := closedRow{ID: q.ID, Local: wording.Local(q.Email), Role: wording.Role(q.Role), Resend: q.State == "approved" && activating}
 	return c.ended(row, q.State, q.Closed, q.Approvals, q.RejectedBy, q.Expires.Sub(q.Received), q.Mails)
 }
 
 func (c *Console) closedChange(q keyclient.ChangeRequest) closedRow {
-	row := closedRow{ID: q.ID, Local: local(q.Subject), Role: changeName(q)}
+	row := closedRow{ID: q.ID, Local: wording.Local(q.Subject), Role: wording.Change(q)}
 	return c.ended(row, q.State, q.Closed, q.Approvals, q.RejectedBy, q.Expires.Sub(q.Created), q.Mails)
 }
 
@@ -387,9 +356,9 @@ type decideView struct {
 func (c *Console) find(w http.ResponseWriter, r *http.Request, me who) (item, bool) {
 	id := r.PathValue("id")
 	if strings.HasPrefix(id, "C-") {
-		list, err := c.cfg.Keys.Changes(r.Context(), me.p)
+		list, err := c.cfg.Keys.Changes(r.Context(), me.Key)
 		if err != nil {
-			c.failed(w, r, "changes", "요청을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+			c.in.Failed(w, r, "changes", "요청을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 			return item{}, false
 		}
 		for _, q := range list {
@@ -398,9 +367,9 @@ func (c *Console) find(w http.ResponseWriter, r *http.Request, me who) (item, bo
 			}
 		}
 	} else {
-		list, _, err := c.cfg.Keys.Requests(r.Context(), me.p)
+		list, _, err := c.cfg.Keys.Requests(r.Context(), me.Key)
 		if err != nil {
-			c.failed(w, r, "requests", "신청을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+			c.in.Failed(w, r, "requests", "신청을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 			return item{}, false
 		}
 		for _, q := range list {
@@ -409,15 +378,15 @@ func (c *Console) find(w http.ResponseWriter, r *http.Request, me who) (item, bo
 			}
 		}
 	}
-	c.back(w, r, "/requests", "그 신청을 찾을 수 없습니다.", true)
+	c.in.Back(w, r, "/requests", "그 신청을 찾을 수 없습니다.", true)
 	return item{}, false
 }
 
 func requestItem(q keyclient.Request, me who) item {
 	p, _ := progress(q.Approvals, q.Need)
 	return item{ID: q.ID, State: q.State, Email: q.Email, Rows: []kv{
-		{"접수 번호", q.ID, true}, {"신청자", q.Name + " · " + q.Dept, false}, {"계정 (이메일)", q.Email, false}, {"신청 역할", roleName(q.Role), false},
-		{"신청 IP", q.IP, true}, {"승인 현황", p, false}, {"결재하는 사람", local(me.Email), true}}}
+		{"접수 번호", q.ID, true}, {"신청자", q.Name + " · " + q.Dept, false}, {"계정 (이메일)", q.Email, false}, {"신청 역할", wording.Role(q.Role), false},
+		{"신청 IP", q.IP, true}, {"승인 현황", p, false}, {"결재하는 사람", wording.Local(me.Email), true}}}
 }
 
 func changeItem(q keyclient.ChangeRequest, me who) item {
@@ -429,7 +398,7 @@ func changeItem(q keyclient.ChangeRequest, me who) item {
 	if q.SubjectName != "" {
 		who = q.SubjectName + " · " + q.Subject
 	}
-	it.Rows = []kv{{"번호", q.ID, true}, {"종류", changeName(q), false}, {"요청자", local(q.By), true}, {"대상 계정", who, false}}
+	it.Rows = []kv{{"번호", q.ID, true}, {"종류", wording.Change(q), false}, {"요청자", wording.Local(q.By), true}, {"대상 계정", who, false}}
 	switch q.Kind {
 	case keyclient.ChangeIP:
 		nets, shared := ipChecks(q.Warnings)
@@ -438,12 +407,12 @@ func changeItem(q keyclient.ChangeRequest, me who) item {
 			it.Rows = append(it.Rows, kv{"관리 대역 안", nets.Value, false}, kv{shared.Label, shared.Value, false})
 		}
 	case keyclient.ChangeRoles:
-		it.Rows = append(it.Rows, kv{"지금 역할", rolesText(q.OldRoles), false}, kv{"바꿀 역할", rolesText(q.Roles), false})
+		it.Rows = append(it.Rows, kv{"지금 역할", wording.Roles(q.OldRoles), false}, kv{"바꿀 역할", wording.Roles(q.Roles), false})
 	case keyclient.ChangeMFAReset:
 		it.Rows = append(it.Rows, kv{"승인되면", "비밀번호 · OTP · 복구 코드를 지우고 로그아웃시킨 뒤 새 활성화 코드를 보냅니다", false})
 	}
 	p, _ := progress(q.Approvals, q.Need)
-	it.Rows = append(it.Rows, kv{"사유", q.Reason, false}, kv{"승인 현황", p, false}, kv{"결재하는 사람", local(me.Email), true})
+	it.Rows = append(it.Rows, kv{"사유", q.Reason, false}, kv{"승인 현황", p, false}, kv{"결재하는 사람", wording.Local(me.Email), true})
 	return it
 }
 
@@ -472,7 +441,7 @@ func (c *Console) decidable(w http.ResponseWriter, r *http.Request, me who, it i
 	if text == "" {
 		return true
 	}
-	c.back(w, r, "/requests", text, true)
+	c.in.Back(w, r, "/requests", text, true)
 	return false
 }
 
@@ -538,13 +507,13 @@ func (c *Console) decidePost(w http.ResponseWriter, r *http.Request, me who) {
 	var err error
 	switch {
 	case reject && it.Change:
-		_, err = c.cfg.Keys.RejectChange(r.Context(), me.p, it.ID, otp, reason)
+		_, err = c.cfg.Keys.RejectChange(r.Context(), me.Key, it.ID, otp, reason)
 	case reject:
-		_, err = c.cfg.Keys.Reject(r.Context(), me.p, it.ID, otp, reason)
+		_, err = c.cfg.Keys.Reject(r.Context(), me.Key, it.ID, otp, reason)
 	case it.Change:
-		_, err = c.cfg.Keys.ApproveChange(r.Context(), me.p, it.ID, otp)
+		_, err = c.cfg.Keys.ApproveChange(r.Context(), me.Key, it.ID, otp)
 	default:
-		_, err = c.cfg.Keys.Approve(r.Context(), me.p, it.ID, otp)
+		_, err = c.cfg.Keys.Approve(r.Context(), me.Key, it.ID, otp)
 	}
 	name := it.ID + " " + it.thing()
 	switch {
@@ -553,9 +522,9 @@ func (c *Console) decidePost(w http.ResponseWriter, r *http.Request, me who) {
 		if reject {
 			done = name + "을 거부했습니다. 사유를 " + it.thing() + "자에게 메일로 보냅니다."
 		}
-		c.back(w, r, "/requests", done, false)
+		c.in.Back(w, r, "/requests", done, false)
 	case keyclient.Mismatch(err):
-		c.decidePage(w, http.StatusUnprocessableEntity, it, reject, reason, wrongOTPText, "otp")
+		c.decidePage(w, http.StatusUnprocessableEntity, it, reject, reason, wording.WrongOTP, "otp")
 	case keyclient.Invalid(err):
 		text, bad := ruleText(err), ""
 		if strings.HasPrefix(keyclient.Reason(err), "reason.") {
@@ -565,19 +534,17 @@ func (c *Console) decidePost(w http.ResponseWriter, r *http.Request, me who) {
 	case keyclient.Denied(err):
 		// The key node's rule: the same approver twice, or no approval
 		// right any more.
-		c.back(w, r, "/requests", name+"은 이 계정으로 결재할 수 없습니다. 이미 승인했거나 결재 권한이 없습니다.", true)
+		c.in.Back(w, r, "/requests", name+"은 이 계정으로 결재할 수 없습니다. 이미 승인했거나 결재 권한이 없습니다.", true)
 	case keyclient.Conflict(err) && it.Change:
-		c.back(w, r, "/requests", name+"은 지금 적용할 수 없습니다. 다른 결재자가 먼저 처리했거나 대상 계정의 상태가 바뀌었습니다.", true)
+		c.in.Back(w, r, "/requests", name+"은 지금 적용할 수 없습니다. 다른 결재자가 먼저 처리했거나 대상 계정의 상태가 바뀌었습니다.", true)
 	case keyclient.Conflict(err), keyclient.NotFound(err):
-		c.back(w, r, "/requests", name+"은 다른 결재자가 먼저 처리했습니다.", true)
+		c.in.Back(w, r, "/requests", name+"은 다른 결재자가 먼저 처리했습니다.", true)
 	case keyclient.TooMany(err):
 		c.decidePage(w, http.StatusTooManyRequests, it, reject, reason, "요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.", "")
 	default:
-		c.failed(w, r, "decision", "결재를 처리하지 못했습니다. 목록에서 상태를 확인한 뒤 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "decision", "결재를 처리하지 못했습니다. 목록에서 상태를 확인한 뒤 다시 시도해 주세요.", err)
 	}
 }
-
-const wrongOTPText = "OTP가 맞지 않습니다. 인증 앱의 새 번호로 다시 입력해 주세요. 한 번 쓴 번호는 다시 쓸 수 없습니다."
 
 // ruleText puts the rules the key node refuses a change by into words.
 func ruleText(err error) string {
@@ -598,30 +565,30 @@ func ruleText(err error) string {
 // the person is a security administrator and that the account still
 // waits for its activation.
 func (c *Console) resendCode(w http.ResponseWriter, r *http.Request, me who, email, to string) {
-	err := c.cfg.Keys.ResendActivation(r.Context(), me.p, email)
+	err := c.cfg.Keys.ResendActivation(r.Context(), me.Key, email)
 	switch {
 	case err == nil:
-		c.back(w, r, to, local(email)+" 계정으로 새 활성화 코드를 보냈습니다. 앞서 보낸 코드는 쓸 수 없습니다.", false)
+		c.in.Back(w, r, to, wording.Local(email)+" 계정으로 새 활성화 코드를 보냈습니다. 앞서 보낸 코드는 쓸 수 없습니다.", false)
 	case keyclient.Denied(err):
-		c.back(w, r, to, "활성화 코드는 보안 관리자만 다시 보낼 수 있습니다.", true)
+		c.in.Back(w, r, to, "활성화 코드는 보안 관리자만 다시 보낼 수 있습니다.", true)
 	case keyclient.Conflict(err), keyclient.NotFound(err), keyclient.Invalid(err):
-		c.back(w, r, to, "활성화를 기다리는 계정이 아닙니다.", true)
+		c.in.Back(w, r, to, "활성화를 기다리는 계정이 아닙니다.", true)
 	default:
-		c.failed(w, r, "resend", "활성화 코드를 다시 보내지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "resend", "활성화 코드를 다시 보내지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 	}
 }
 
 // resendMail has the mails of a request that failed sent again.
 func (c *Console) resendMail(w http.ResponseWriter, r *http.Request, me who, id string) {
-	n, err := c.cfg.Keys.ResendMail(r.Context(), me.p, id)
+	n, err := c.cfg.Keys.ResendMail(r.Context(), me.Key, id)
 	switch {
 	case err == nil:
-		c.back(w, r, "/requests", fmt.Sprintf("%s의 메일 %d통을 다시 보냅니다.", id, n), false)
+		c.in.Back(w, r, "/requests", fmt.Sprintf("%s의 메일 %d통을 다시 보냅니다.", id, n), false)
 	case keyclient.Denied(err):
-		c.back(w, r, "/requests", "메일은 보안 관리자만 다시 보낼 수 있습니다.", true)
+		c.in.Back(w, r, "/requests", "메일은 보안 관리자만 다시 보낼 수 있습니다.", true)
 	case keyclient.Conflict(err), keyclient.NotFound(err):
-		c.back(w, r, "/requests", id+"에는 다시 보낼 메일이 없습니다.", true)
+		c.in.Back(w, r, "/requests", id+"에는 다시 보낼 메일이 없습니다.", true)
 	default:
-		c.failed(w, r, "mail", "메일을 다시 보내지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "mail", "메일을 다시 보내지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 	}
 }

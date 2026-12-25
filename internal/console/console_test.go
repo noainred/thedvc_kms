@@ -23,6 +23,12 @@ import (
 	"github.com/noainred/thedvc_kms/internal/kmstest"
 )
 
+// The cookies a browser gets from the console.
+const (
+	cookieSession = "__Host-dvc-console"
+	cookieLogin   = "__Host-dvc-console-login"
+)
+
 const (
 	portalURL = "https://portal.corp.example:8443"
 
@@ -300,7 +306,7 @@ func TestFromLoginToApproval(t *testing.T) {
 	// The approvals screen.
 	keep(t, "requests", p)
 	clean(t, "requests", p)
-	has(t, "requests", p, "계정 · 권한 결재", `<span class="who">jung.ciso</span>`, "로그아웃", `href="/requests?id=`+id+`#detail"`,
+	has(t, "requests", p, "계정 · 권한 결재", `<a class="who" href="`+portalURL+`/me" title="포털의 내 보안 설정">jung.ciso</a>`, "로그아웃", `href="/requests?id=`+id+`#detail"`,
 		`href="/requests/`+id+`/approve"`, `href="/requests/`+id+`/reject"`, "han.dr", "운영자", "스토리지운영팀", hanPC, "0 / 2",
 		"신청 상세 · "+id, "DR 센터 노드 운영", "02-555-0131", "관리 대역 설정 없음", "아직 없음", "사유를 적고 거부",
 		"지금 결재 권한 보유자는 3명입니다", "처리한 신청이 없습니다")
@@ -354,7 +360,7 @@ func TestFromLoginToApproval(t *testing.T) {
 
 	// The second approver, from another PC.
 	p = r.login(park, parkPC)
-	has(t, "park's list", p, `<span class="who">park.sec</span>`, `class="abtn fill" href="/requests/`+id+`/approve"`)
+	has(t, "park's list", p, `<a class="who" href="`+portalURL+`/me" title="포털의 내 보안 설정">park.sec</a>`, `class="abtn fill" href="/requests/`+id+`/approve"`)
 	p = r.post("/requests/"+id+"/approve", url.Values{"confirm": {"1"}, "otp": {r.node.NextOTP(park)}})
 	keep(t, "requests-done", p)
 	has(t, "after the second approval", p, id+" 신청을 승인했습니다", "대기 중인 신청이 없습니다", "jung.ciso · park.sec", "활성화 코드 재발송",
@@ -479,7 +485,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		t.Errorf("the operator got the approvals screen with %d", p.status)
 	}
 	keep(t, "requests-operator", p)
-	has(t, "the operator's page", p, "결재 권한이 있는 사람, 보안 관리자, 감사자만", `<span class="who">oh.san</span>`)
+	has(t, "the operator's page", p, "결재 권한이 있는 사람, 보안 관리자, 감사자만", `<a class="who" href="`+portalURL+`/me" title="포털의 내 보안 설정">oh.san</a>`)
 	lacks(t, "the operator's page", p, "nam.ops", id)
 	for _, act := range []string{"approve", "reject", "resend"} {
 		if p = r.get("/requests/" + id + "/" + act); act != "resend" && (p.status != http.StatusForbidden || strings.Contains(p.text, "nam.ops")) {

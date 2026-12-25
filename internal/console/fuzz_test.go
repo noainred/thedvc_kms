@@ -96,7 +96,7 @@ func FuzzRequest(f *testing.F) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "10.20.1.12:50000"
 	w := httptest.NewRecorder()
-	if err := c.web.SetState(w, req, cookieLogin, loginState{"ticket"}, loginFlowTime); err != nil {
+	if err := c.web.SetState(w, req, cookieLogin, map[string]string{"t": "ticket"}, 5*time.Minute); err != nil {
 		f.Fatal(err)
 	}
 	good := w.Result().Cookies()[0].Value

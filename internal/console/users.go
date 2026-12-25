@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
+	"github.com/noainred/thedvc_kms/internal/wording"
 )
 
 // The users and roles screen, and the pages on which a step about an
@@ -29,7 +30,7 @@ type usersView struct {
 }
 
 func (c *Console) userRow(a keyclient.Account, me who) userRow {
-	row := userRow{Email: a.Email, Local: local(a.Email), Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: rolesText(a.Roles),
+	row := userRow{Email: a.Email, Local: wording.Local(a.Email), Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: wording.Roles(a.Roles),
 		Approver: a.Approver, Me: a.Email == me.Email, MFA: "미등록", Recovery: "미발급", LastLogin: "없음", State: "정상", StateKind: "g"}
 	if a.MFA {
 		row.MFA, row.Recovery = "OTP 앱", fmt.Sprintf("%d개", a.RecoveryCodes)
@@ -60,9 +61,9 @@ func (c *Console) users(w http.ResponseWriter, r *http.Request, me who) {
 		c.render(w, http.StatusForbidden, "users", v)
 		return
 	}
-	accts, err := c.cfg.Keys.Accounts(r.Context(), me.p)
+	accts, err := c.cfg.Keys.Accounts(r.Context(), me.Key)
 	if err != nil {
-		c.failed(w, r, "accounts", "사용자 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "accounts", "사용자 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 		return
 	}
 	// Names and phone numbers are shown for the account that was pressed
@@ -77,9 +78,9 @@ func (c *Console) users(w http.ResponseWriter, r *http.Request, me who) {
 		}
 	}
 	if v.Detail != nil {
-		changes, err := c.cfg.Keys.Changes(r.Context(), me.p)
+		changes, err := c.cfg.Keys.Changes(r.Context(), me.Key)
 		if err != nil {
-			c.failed(w, r, "changes", "요청 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+			c.in.Failed(w, r, "changes", "요청 목록을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 			return
 		}
 		for _, q := range changes {
@@ -139,9 +140,9 @@ func (c *Console) subject(w http.ResponseWriter, r *http.Request, me who, name, 
 		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return none, false
 	}
-	accts, err := c.cfg.Keys.Accounts(r.Context(), me.p)
+	accts, err := c.cfg.Keys.Accounts(r.Context(), me.Key)
 	if err != nil {
-		c.failed(w, r, "accounts", "계정을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "accounts", "계정을 가져오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.", err)
 		return none, false
 	}
 	for _, a := range accts {
@@ -157,19 +158,19 @@ func (c *Console) subject(w http.ResponseWriter, r *http.Request, me who, name, 
 		case !s.Opens && !me.Has("security"):
 			text = "이 조치는 보안 관리자만 할 수 있습니다."
 		case name == "unlock" && a.State != "locked":
-			text = local(a.Email) + " 계정은 잠겨 있지 않습니다."
+			text = wording.Local(a.Email) + " 계정은 잠겨 있지 않습니다."
 		case name == "lock" && a.State == "locked":
-			text = local(a.Email) + " 계정은 이미 잠겨 있습니다."
+			text = wording.Local(a.Email) + " 계정은 이미 잠겨 있습니다."
 		case name == "mfa-reset" && (a.State == "locked" || a.State == "activating"):
 			text = "사용 중인 계정만 MFA를 초기화할 수 있습니다."
 		}
 		if text != "" {
-			c.back(w, r, userLink(a.Email), text, true)
+			c.in.Back(w, r, userLink(a.Email), text, true)
 			return none, false
 		}
 		return a, true
 	}
-	c.back(w, r, "/users", "그 계정을 찾을 수 없습니다.", true)
+	c.in.Back(w, r, "/users", "그 계정을 찾을 수 없습니다.", true)
 	return none, false
 }
 
@@ -177,11 +178,11 @@ func (c *Console) actPage(w http.ResponseWriter, status int, me who, name string
 	s := acts[name]
 	v := actView{view: c.view(s.Head), act: s, Name: name, Account: a.Email, Written: reason, Back: userLink(a.Email)}
 	v.Error, v.Bad = errText, bad
-	v.Rows = []kv{{"대상 계정", a.Name + " · " + a.Email, false}, {"지금 역할", rolesText(a.Roles), false}}
+	v.Rows = []kv{{"대상 계정", a.Name + " · " + a.Email, false}, {"지금 역할", wording.Roles(a.Roles), false}}
 	switch name {
 	case "roles":
-		for _, r := range roleOrder {
-			v.Roles = append(v.Roles, roleOpt{r, roleName(r), contains(roles, r)})
+		for _, r := range wording.RoleOrder {
+			v.Roles = append(v.Roles, roleOpt{r, wording.Role(r), wording.Has(roles, r)})
 		}
 	case "approver":
 		now, then := "없음", "부여"
@@ -198,7 +199,7 @@ func (c *Console) actPage(w http.ResponseWriter, status int, me who, name string
 	} else if s.Danger {
 		who = "잠그는 사람"
 	}
-	v.Rows = append(v.Rows, kv{who, local(me.Email), true})
+	v.Rows = append(v.Rows, kv{who, wording.Local(me.Email), true})
 	c.render(w, status, "act", v)
 }
 
@@ -250,7 +251,7 @@ func (c *Console) actPost(w http.ResponseWriter, r *http.Request, me who) {
 	var err error
 	ask := func(ch keyclient.Change) {
 		ch.Subject, ch.Reason = a.Email, reason
-		rc, err = c.cfg.Keys.AskChange(r.Context(), me.p, otp, ch)
+		rc, err = c.cfg.Keys.AskChange(r.Context(), me.Key, otp, ch)
 	}
 	switch name {
 	case "roles":
@@ -260,26 +261,26 @@ func (c *Console) actPost(w http.ResponseWriter, r *http.Request, me who) {
 	case "mfa-reset":
 		ask(keyclient.Change{Kind: keyclient.ChangeMFAReset})
 	case "lock":
-		err = c.cfg.Keys.Lock(r.Context(), me.p, a.Email, reason)
+		err = c.cfg.Keys.Lock(r.Context(), me.Key, a.Email, reason)
 	case "unlock":
-		err = c.cfg.Keys.Unlock(r.Context(), me.p, a.Email, otp)
+		err = c.cfg.Keys.Unlock(r.Context(), me.Key, a.Email, otp)
 	}
 	switch {
 	case err == nil:
 		done := fmt.Sprintf("%s 요청을 올렸습니다. 결재자 %d명이 승인하면 적용됩니다.", rc.ID, rc.Need)
 		switch name {
 		case "lock":
-			done = local(a.Email) + " 계정을 잠갔습니다."
+			done = wording.Local(a.Email) + " 계정을 잠갔습니다."
 			if a.Email == me.Email {
-				c.loginAgain(w, r)
+				c.in.Again(w, r)
 				return
 			}
 		case "unlock":
-			done = local(a.Email) + " 계정의 잠금을 풀었습니다."
+			done = wording.Local(a.Email) + " 계정의 잠금을 풀었습니다."
 		}
-		c.back(w, r, userLink(a.Email), done, false)
+		c.in.Back(w, r, userLink(a.Email), done, false)
 	case keyclient.Mismatch(err):
-		page(http.StatusUnprocessableEntity, wrongOTPText, "otp")
+		page(http.StatusUnprocessableEntity, wording.WrongOTP, "otp")
 	case keyclient.Invalid(err):
 		text, bad := ruleText(err), ""
 		switch why := keyclient.Reason(err); {
@@ -300,10 +301,10 @@ func (c *Console) actPost(w http.ResponseWriter, r *http.Request, me who) {
 	case keyclient.TooMany(err):
 		page(http.StatusTooManyRequests, "요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.", "")
 	case keyclient.Denied(err):
-		c.back(w, r, userLink(a.Email), "이 계정으로는 할 수 없는 조치입니다. 거부한 기록은 감사 로그에 남습니다.", true)
+		c.in.Back(w, r, userLink(a.Email), "이 계정으로는 할 수 없는 조치입니다. 거부한 기록은 감사 로그에 남습니다.", true)
 	case keyclient.NotFound(err):
-		c.back(w, r, "/users", "그 계정을 찾을 수 없습니다.", true)
+		c.in.Back(w, r, "/users", "그 계정을 찾을 수 없습니다.", true)
 	default:
-		c.failed(w, r, "account step", "처리하지 못했습니다. 목록에서 상태를 확인한 뒤 다시 시도해 주세요.", err)
+		c.in.Failed(w, r, "account step", "처리하지 못했습니다. 목록에서 상태를 확인한 뒤 다시 시도해 주세요.", err)
 	}
 }
