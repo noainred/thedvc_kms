@@ -1,15 +1,16 @@
 //go:build !linux
 
-package main
+package become
 
 import (
 	"errors"
 	"os"
 )
 
-func become(string) error {
+// Owner refuses to go on as root: there is no giving it up here.
+func Owner(string) error {
 	if os.Geteuid() == 0 {
-		return errors.New("run this as the account the data directory belongs to")
+		return errors.New("run this as the account the directory belongs to")
 	}
 	return nil
 }

@@ -1,6 +1,10 @@
 //go:build linux
 
-package main
+// Package become lets a command that an administrator runs as root do its
+// work as the account of the service whose files it touches: the files
+// are then the service's own, and nothing in that directory, which the
+// service can change, is followed with the rights of root.
+package become
 
 import (
 	"fmt"
@@ -8,9 +12,10 @@ import (
 	"syscall"
 )
 
-// become gives up root for the account a directory belongs to. It does
-// nothing for anybody else: they have only their own rights to use.
-func become(dir string) error {
+// Owner gives up root for the account a directory belongs to, for the
+// rest of the process. It does nothing for anybody else: they have only
+// their own rights to use.
+func Owner(dir string) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}

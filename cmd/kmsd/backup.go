@@ -16,6 +16,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/become"
 	"github.com/noainred/thedvc_kms/internal/kms"
 )
 
@@ -117,7 +118,7 @@ func restore(args []string, in *lines, w io.Writer) error {
 	defer f.Close()
 	// The files are made by the account they belong to. As root, a restore
 	// would write into directories another account can change under it.
-	if err := become(cfg.DataDir); err != nil {
+	if err := become.Owner(cfg.DataDir); err != nil {
 		return err
 	}
 	res, err := backup.Restore{From: f, Name: filepath.Base(fs.Arg(0)), DataDir: cfg.DataDir, AuditDir: cfg.AuditDir, Region: cfg.Region, Check: *check,
