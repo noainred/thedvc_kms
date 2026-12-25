@@ -551,7 +551,7 @@ func TestLeadFails(t *testing.T) {
 			until(t, "it can take over", func() bool {
 				a.node.mu.Lock()
 				defer a.node.mu.Unlock()
-				s := a.node.view[b.name]
+				s := a.node.view[b.node.own.Pin]
 				return s != nil && !s.seen.IsZero()
 			})
 		}
@@ -875,15 +875,15 @@ func TestPromote(t *testing.T) {
 	if err := Promote(newBox(t, "kms-kr-09").config(), ev); !errors.Is(err, ErrNone) {
 		t.Errorf("one that is in no cluster was promoted: %v", err)
 	}
-	if alive, _ := s.node.Alive(context.Background()); len(alive) != 3 {
-		t.Errorf("it sees %v", alive)
+	if a := s.node.Around(context.Background()); len(a.There) != 3 {
+		t.Errorf("it sees %v", a)
 	}
 	for _, b := range list {
 		b.down()
 	}
 	until(t, "nobody leads", func() bool { _, ok := s.node.Leader(); return !ok })
-	if alive, _ := s.node.Alive(context.Background()); len(alive) != 0 {
-		t.Errorf("it still sees %v", alive)
+	if a := s.node.Around(context.Background()); len(a.There) != 0 {
+		t.Errorf("it still sees %v", a)
 	}
 	was, err := s.node.log.roll()
 	must(t, err)

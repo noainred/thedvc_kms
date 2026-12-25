@@ -143,16 +143,21 @@ done
 is "they run one version" 3 "$(on $A kmsd cluster status | grep -cE "(^| )$V2( |\$)")"
 ok "one and the same audit log" until_ok 20 one_log
 
-say "one is taken out and comes back"
-L=$(led "${names[@]}"); mapfile -t rest < <(others $L); M=${rest[0]}
-ok "$M is taken out" sh -c "printf 'test\nyes\n' | ${RUN//@/$L} kmsd cluster remove $M"
-ok "it says so" until_ok 20 sh -c "${RUN//@/$M} kmsd cluster status | grep -q 'was taken out'"
-put $L without 1
-no "it is not let in without giving up what it has" join $M $L "$(invite $L)"
-ok "it joins anew" join $M $L "$(invite $L)" discard test
-until_ok 20 sealed $M; ok "it is unsealed" unseal $M
-ok "all are well" until_ok 40 well $L
-ok "one and the same audit log" until_ok 20 one_log
+say "each is taken out and comes back, the one it began with too"
+for M in "${names[@]}"; do
+	mapfile -t rest < <(others $M)
+	if [ "$(led "${names[@]}")" = $M ]; then ok "$M hands over" on $M kmsd cluster hand-over; fi
+	L=$(led "${rest[@]}")
+	ok "$M is taken out" sh -c "printf 'test\nyes\n' | ${RUN//@/$L} kmsd cluster remove $M"
+	ok "it says so" until_ok 20 sh -c "${RUN//@/$M} kmsd cluster status | grep -q 'was taken out'"
+	put $L "without-$M" 1
+	no "it is not let in without giving up what it has" join $M $L "$(invite $L)"
+	ok "it joins anew" join $M $L "$(invite $L)" discard test
+	until_ok 20 sealed $M; ok "it is unsealed" unseal $M
+	ok "all are well" until_ok 40 well $L
+	no "there is one original: $M takes nothing" put $M x 1
+	ok "one and the same audit log" until_ok 20 one_log
+done
 
 say "all but one are gone"
 L=$(led "${names[@]}"); mapfile -t rest < <(others $L); M=${rest[0]} O=${rest[1]}

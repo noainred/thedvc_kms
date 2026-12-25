@@ -91,11 +91,11 @@ func forges(t *testing.T, own Own, as Member, to *box, mark string) error {
 	must(t, err)
 	var e raft.Log
 	must(t, to.node.log.GetLog(last, &e))
-	req := &raft.AppendEntriesRequest{RPCHeader: raft.RPCHeader{ProtocolVersion: 3, ID: []byte(as.Name), Addr: []byte(as.target())},
+	req := &raft.AppendEntriesRequest{RPCHeader: raft.RPCHeader{ProtocolVersion: 3, ID: []byte(as.id()), Addr: []byte(as.target())},
 		Term: 1000, PrevLogEntry: last, PrevLogTerm: e.Term, LeaderCommitIndex: last + 1,
 		Entries: []*raft.Log{{Index: last + 1, Term: 1000, Type: raft.LogCommand, Data: encode(kindAudit, 1000, lines[len(lines)-1])}}}
 	var resp raft.AppendEntriesResponse
-	return tr.AppendEntries(raft.ServerID(to.name), to.node.own.target(), req, &resp)
+	return tr.AppendEntries(to.node.own.id(), to.node.own.target(), req, &resp)
 }
 
 // A member that was taken over makes up a list of members "from the
@@ -203,12 +203,11 @@ func TestRemovedWhileOff(t *testing.T) {
 	c.again()
 	ctx := context.Background()
 	until(t, "it knows", func() bool { return len(c.node.View(ctx).Refused) == 2 })
-	there, out := c.node.Alive(ctx)
-	if len(there) != 2 || len(out) != 2 {
-		t.Errorf("there: %v, and do not let it in: %v", there, out)
+	if x := c.node.Around(ctx); len(x.There) != 2 || len(x.Refuse) != 2 {
+		t.Errorf("%+v", x)
 	}
-	if there, out := a.node.Alive(ctx); len(there) != 1 || len(out) != 0 {
-		t.Errorf("at the leader: %v %v", there, out)
+	if x := a.node.Around(ctx); len(x.There) != 1 || len(x.Refuse) != 0 {
+		t.Errorf("at the leader: %+v", x)
 	}
 }
 
@@ -622,9 +621,7 @@ func TestLogNotConfirmed(t *testing.T) {
 	if _, err := a.audit.Append(audit.Event{Actor: "x", Action: "secret.read", Outcome: audit.OutcomeOK}); !errors.Is(err, storage.ErrUnsettled) {
 		t.Errorf("it says: %v", err)
 	}
-	if a.node.Halted() == nil || !a.store.InDoubt() {
-		t.Errorf("it goes on: halted %v, in doubt %v", a.node.Halted(), a.store.InDoubt())
-	}
+	until(t, "it stops", func() bool { return a.node.Halted() != nil && a.store.InDoubt() })
 }
 
 // A line that was made for another place does not stop the cluster.
@@ -729,5 +726,288 @@ func TestStopsAtOnce(t *testing.T) {
 	c.down()
 	if d := time.Since(from); d > quick.forward {
 		t.Errorf("it took %v", d)
+	}
+}
+
+// Whoever takes the key nodes down one after the other goes by the status:
+// it says how they are, not how they were at the last look.
+func TestStatusIsOfNow(t *testing.T) {
+	was := quick
+	quick.look = 2 * time.Second
+	defer func() { quick = was }()
+	list := three(t)
+	a := leader(t, list...)
+	b := others(a, list)[0]
+	of := func() Seen {
+		for _, m := range a.node.View(context.Background()).Members {
+			if m.Name == b.name {
+				return m
+			}
+		}
+		t.Fatal("it is no member")
+		return Seen{}
+	}
+	until(t, "it was looked at", func() bool { return of().Status != nil })
+	if s := of(); s.Trouble != "" || s.Status.Sealed {
+		t.Fatalf("%+v", s)
+	}
+	b.sealed.Store(true)
+	if s := of(); !s.Status.Sealed {
+		t.Error("it is said to be unsealed")
+	}
+	b.down()
+	if s := of(); s.Trouble != EventAway {
+		t.Errorf("it is said to be there: %+v", s)
+	}
+}
+
+// anew takes a member out and has it join again with nothing it had.
+func (b *box) anew(l *box) {
+	b.t.Helper()
+	until(b.t, b.name+" is out", func() bool { return l.node.Remove(b.name) == nil })
+	b.down()
+	b.files()
+	must(b.t, b.join(l, false, true))
+	b.up()
+}
+
+func voters(l *box) (n int) {
+	r, _ := l.node.log.roll()
+	for _, m := range r.Members {
+		if m.Voter {
+			n++
+		}
+	}
+	return n
+}
+
+// moved hands the lead to another one and returns that.
+func moved(t *testing.T, from *box, rest ...*box) *box {
+	t.Helper()
+	until(t, "handed over", func() bool { _, err := from.node.HandOver(""); return err == nil })
+	return leader(t, rest...)
+}
+
+// The key node the cluster began with is taken out and comes back. The copy
+// it is given is from when it was the only one, under its old key: it must
+// not take that for itself, and lead beside the one that does.
+func TestFounderComesBack(t *testing.T) {
+	list := three(t)
+	a := list[0]
+	same(t, list...)
+	if leader(t, list...) != a {
+		t.Fatal("the first one does not lead")
+	}
+	b := moved(t, a, list[1:]...)
+	a.anew(b)
+	until(t, "it votes again", func() bool {
+		if a.leading.Load() && b.leading.Load() {
+			t.Fatal("two lead")
+		}
+		return voters(b) == 3
+	})
+	must(t, b.put("k", "at the one that leads"))
+	same(t, list...)
+	if a.get("k") != "at the one that leads" {
+		t.Error("it does not follow")
+	}
+
+	// Not even with nobody there to tell it more.
+	c := newBox(t, "kms-kr-09")
+	must(t, Begin(c.config()))
+	c.up()
+	leader(t, c)
+	c.down()
+	c.files()
+	log, err := openLog(filepath.Join(c.dir, fileLog))
+	must(t, err)
+	own, err := newOwn(c.dir, c.name)
+	must(t, err)
+	must(t, log.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Put(keyOwn, []byte(own.Pin)) }))
+	must(t, log.Close())
+	c.up()
+	time.Sleep(20 * quick.election)
+	if c.leading.Load() || c.node.IsLeader() {
+		t.Error("it leads by a list that does not name it")
+	}
+}
+
+// A member has a vote only once it has everything. With one before that,
+// the cluster could be left with a majority that knows of no majority.
+func TestNoVoteBeforeEverything(t *testing.T) {
+	list := three(t)
+	a := leader(t, list...)
+	for i := range 5 {
+		must(t, a.put("k", fmt.Sprint(i)))
+	}
+	m := Member{Name: "kms-kr-09", Address: "127.0.0.1:1", Pin: strings.Repeat("0", 64)}
+	full := func(applied uint64) bool {
+		a.node.judge(m, Status{Name: m.Name, Local: Local{Initialized: true}, Applied: applied}, nil, time.Now().Add(-time.Minute))
+		a.node.mu.Lock()
+		defer a.node.mu.Unlock()
+		return a.node.view[m.Pin].full
+	}
+	if full(0) {
+		t.Error("one that has nothing has everything")
+	}
+	if !full(a.node.raft.AppliedIndex()) {
+		t.Error("one that has everything does not")
+	}
+	a.node.judge(m, Status{}, errUnsent, time.Now())
+	a.node.mu.Lock()
+	if a.node.view[m.Pin].full {
+		t.Error("one that does not answer has everything")
+	}
+	delete(a.node.view, m.Pin)
+	a.node.mu.Unlock()
+
+	// One comes back, and the leader is gone the moment it has a vote.
+	b, c := others(a, list)[0], others(a, list)[1]
+	c.anew(a)
+	until(t, "it votes again", func() bool { return voters(a) == 3 })
+	a.down()
+	must(t, leader(t, b, c).put("k", "after"))
+}
+
+// One was taken out while it was off, and those it knew were built anew
+// since. None of them has the key it remembers, and still they are there.
+func TestRemovedAfterOthersWereBuiltAnew(t *testing.T) {
+	list := three(t)
+	a := leader(t, list...)
+	b, c := others(a, list)[0], others(a, list)[1]
+	c.down()
+	until(t, "it is out", func() bool { return a.node.Remove(c.name) == nil })
+	b.anew(a)
+	d := newBox(t, "kms-kr-04")
+	must(t, d.join(a, false))
+	d.up()
+	until(t, "three vote", func() bool { return voters(a) == 3 })
+	l := moved(t, a, b, d)
+	a.anew(l)
+	must(t, leader(t, a, b, d).put("k", "after"))
+	c.again()
+	ctx := context.Background()
+	until(t, "it says so", func() bool { return len(c.node.View(ctx).Anew) == 2 })
+	if x := c.node.Around(ctx); len(x.Anew) != 2 || len(x.There) != 0 {
+		t.Errorf("%+v", x)
+	}
+}
+
+// A promotion was broken off, and then the others were brought back
+// instead. It must not go on by itself beside them, now or later.
+func TestBrokenPromotionIsVoid(t *testing.T) {
+	list := three(t)
+	a := leader(t, list...)
+	b, c := others(a, list)[0], others(a, list)[1]
+	same(t, list...)
+	c.down()
+	c.files()
+	log, err := openLog(filepath.Join(c.dir, fileLog))
+	must(t, err)
+	must(t, log.update(func(tx *bolt.Tx) error {
+		return writeMeta(tx, keyPromote, promotion{Event: audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK}})
+	}))
+	must(t, log.Close())
+	c.store.Close()
+	c.audit.Close()
+	must(t, leader(t, a, b).put("k", "cluster"))
+	c.again()
+	until(t, "it stops", func() bool { return c.node.Halted() != nil })
+	if err := c.put("k", "alone"); err == nil {
+		t.Error("two originals")
+	}
+	must(t, leader(t, a, b).put("k", "cluster 2"))
+	// The others being gone for a moment changes nothing.
+	c.down()
+	a.down()
+	b.down()
+	c.again()
+	until(t, "it stops again", func() bool { return c.node.Halted() != nil })
+	if c.leading.Load() || strings.Contains(c.log(), "cluster.promote") {
+		t.Error("it went on alone")
+	}
+}
+
+// One that stopped following has to be heard although another one takes its
+// connection and then says nothing.
+func TestHeardBesideASilentOne(t *testing.T) {
+	list := three(t)
+	first := list[0]
+	l := leader(t, list...)
+	if l == first {
+		l = moved(t, first, list[1:]...)
+	}
+	s := newBox(t, "kms-us-01")
+	must(t, s.join(l, true))
+	s.up()
+	same(t, append(list, s)...)
+	s.node.f.halt(errors.New("test: it cannot follow"))
+	until(t, "it stopped", func() bool { return s.node.Halted() != nil })
+	first.w.set(true)
+	defer first.w.set(false)
+	l = leader(t, list[1:]...)
+	s.audit.Later(audit.Event{Actor: "root", Action: "sys.seal", Target: "late", Outcome: audit.OutcomeOK})
+	until(t, "it is on record", func() bool { return strings.Contains(l.log(), `"late"`) })
+}
+
+// What has happened is not called undone because its record was in doubt,
+// and it is recorded once.
+func TestOwed(t *testing.T) {
+	ev := audit.Event{Actor: "root", Source: "admin socket", Action: "sys.seal", Outcome: audit.OutcomeOK}
+	e := audit.Entry{Seq: 7, Hash: "h", Actor: "root", Source: "admin socket", Action: "sys.seal", Outcome: audit.OutcomeOK}
+	n := &Node{owed: []owing{{Entry: audit.Entry{Action: "key.create"}}, {Entry: e}}, wake: make(chan struct{}, 1)}
+	box := newBox(t, "kms-kr-01")
+	must(t, Begin(box.config()))
+	log, err := openLog(filepath.Join(box.dir, fileLog))
+	must(t, err)
+	defer log.Close()
+	n.log, n.cfg = log, Config{Logf: t.Logf}
+	happened := ev
+	happened.Detail = map[string]string{"happened": "now"}
+	n.later(happened)
+	if len(n.notes) != 0 || n.owed[0].Happened != nil || n.owed[1].Happened == nil {
+		t.Fatalf("%+v %+v", n.notes, n.owed)
+	}
+	other := ev
+	other.Action = "sys.unseal"
+	n.later(other)
+	if len(n.notes) != 1 {
+		t.Error("what was not under way does not wait")
+	}
+	var kept *[]owing
+	must(t, log.view(func(tx *bolt.Tx) error { return readMeta(tx, keyOwed, &kept) }))
+	if kept == nil || len(*kept) != 2 || (*kept)[1].Happened == nil {
+		t.Errorf("on the disk: %+v", kept)
+	}
+	for _, x := range []struct {
+		happened, there bool
+		want            string
+	}{{false, false, ""}, {false, true, "cluster.not-done"}, {true, false, "sys.seal"}, {true, true, ""}} {
+		o := owing{Entry: e}
+		if x.happened {
+			o.Happened = &ev
+		}
+		got := ""
+		if ev := o.settle(x.there); ev != nil {
+			got = ev.Action
+		}
+		if got != x.want {
+			t.Errorf("%+v: %q", x, got)
+		}
+	}
+}
+
+// The key stays if what goes with it is in its place, whatever goes wrong
+// after that.
+func TestKeyStaysWithItsLog(t *testing.T) {
+	b := newBox(t, "kms-kr-01")
+	if begunWith(b.dir, "x") {
+		t.Error("there is none yet")
+	}
+	must(t, Begin(b.config()))
+	own, err := LoadOwn(b.dir, b.name)
+	must(t, err)
+	if !begunWith(b.dir, own.Pin) || begunWith(b.dir, "x") {
+		t.Error("it cannot tell whose log it is")
 	}
 }

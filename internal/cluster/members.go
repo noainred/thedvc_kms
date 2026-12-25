@@ -18,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/raft"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/noainred/thedvc_kms/internal/audit"
@@ -57,6 +56,7 @@ type Status struct {
 type sight struct {
 	status Status
 	seen   time.Time // it answered
+	full   bool      // it had all there was when it was last looked at
 	goal   uint64    // an entry it has to reach
 	goalAt time.Time // and since when
 	wrong  string    // the kind of Event people were told of
@@ -86,8 +86,16 @@ type View struct {
 	// although it is one as far as it knows: it was taken out while it was
 	// off. Only looked at while nobody leads.
 	Refused []string `json:"refused,omitempty"`
+	// Anew names members at whose address somebody has another key now.
+	Anew []string `json:"anew,omitempty"`
 	// Invited is until when a code is good that lets a key node in.
 	Invited *time.Time `json:"invited,omitempty"`
+}
+
+// Alone reports whether the member that says this has nobody beside it who
+// has the same keys: it leads, or it is the only one there is.
+func (v View) Alone() bool {
+	return v.Leader == v.Name || !v.Removed && len(v.Members) == 1
 }
 
 // invitation is a code that lets one key node in.
@@ -185,7 +193,9 @@ func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode
 	}
 	joined := false
 	defer func() {
-		if !joined {
+		// If what this one begins with is in its place already, the key is
+		// what it needs, whatever went wrong after that.
+		if !joined && !begunWith(cfg.Dir, own.Pin) {
 			discard(filepath.Join(cfg.Dir, fileOwn+".new"))
 		}
 	}()
@@ -230,6 +240,22 @@ func Join(ctx context.Context, cfg Config, leader string, code identity.JoinCode
 	}
 	joined = true
 	return a.Own, takeNew(cfg.Dir)
+}
+
+// begunWith reports whether the replicated log that is in its place belongs
+// to the key.
+func begunWith(dir, pin string) bool {
+	if in, err := In(dir); err != nil || !in {
+		return err != nil // rather too many keys than one too few
+	}
+	l, err := openLog(filepath.Join(dir, fileLog))
+	if err != nil {
+		return true
+	}
+	defer l.Close()
+	var own string
+	err = l.view(func(tx *bolt.Tx) error { own = string(tx.Bucket(bucketMeta).Get(keyOwn)); return nil })
+	return err != nil || own == pin
 }
 
 // greet shows the leader that this key node can be reached.
@@ -314,7 +340,7 @@ func (n *Node) admit(ctx context.Context, pin, from string, in joinRequest) (a a
 	if _, err := n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.join", Target: m.Name, Outcome: audit.OutcomeOK, Detail: detail}); err != nil {
 		return nil, err
 	}
-	if err := undecided(n.raft.AddNonvoter(raft.ServerID(m.Name), m.target(), 0, slow).Error()); err != nil {
+	if err := undecided(n.raft.AddNonvoter(m.id(), m.target(), 0, slow).Error()); err != nil {
 		// If the lead was lost over it, the next leader may still take it in
 		// and will tell people. This one will not get to know that it did.
 		n.cfg.Audit.Append(audit.Event{Actor: "system", Action: storage.Undone("cluster.join", err), Target: m.Name, Outcome: audit.OutcomeError, Detail: map[string]string{"error": err.Error(), "key": m.Pin}})
@@ -361,7 +387,7 @@ func (n *Node) CanRemove(name string) error {
 				continue
 			}
 			all++
-			if s := n.view[m.Name]; s != nil && time.Since(s.seen) < 5*n.pace.look && s.status.Halted == "" {
+			if s := n.view[m.Pin]; s != nil && time.Since(s.seen) < 5*n.pace.look && s.status.Halted == "" {
 				here++
 			}
 		}
@@ -380,11 +406,20 @@ func (n *Node) Remove(name string) error {
 	if err := n.CanRemove(name); err != nil {
 		return err
 	}
-	if err := undecided(n.raft.RemoveServer(raft.ServerID(name), 0, slow).Error()); err != nil {
+	list, err := n.log.roll()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(list.Members, func(m Member) bool { return m.Name == name })
+	if i < 0 {
+		return invalid("there is no member %q", name)
+	}
+	m := list.Members[i]
+	if err := undecided(n.raft.RemoveServer(m.id(), 0, slow).Error()); err != nil {
 		return fmt.Errorf("cluster: taking %s out: %w", name, err)
 	}
 	n.mu.Lock()
-	delete(n.view, name)
+	delete(n.view, m.Pin)
 	n.mu.Unlock()
 	n.cfg.Logf("cluster: %s was taken out", name)
 	return nil
@@ -396,30 +431,30 @@ func (n *Node) HandOver(to string) (string, error) {
 		return "", ErrNotLeader
 	}
 	open := !n.cfg.Local().Sealed
+	list, err := n.log.roll()
+	if err != nil {
+		return "", err
+	}
 	n.mu.Lock()
 	target, found := Member{}, false
-	list, err := n.log.roll()
 	for _, m := range list.Members {
 		if m.Name == n.cfg.Name || to != "" && m.Name != to || !n.fit(m) {
 			continue
 		}
-		if open && n.view[m.Name].status.Sealed {
+		if open && n.view[m.Pin].status.Sealed {
 			continue
 		}
 		target, found = m, true
 		break
 	}
 	n.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
 	if !found {
 		if to == "" {
 			return "", invalid("there is no other member that could take over: it has to vote, to be up to date and, as this one is, unsealed")
 		}
 		return "", invalid("%s cannot take over: it has to be a member that votes, up to date and, as this one is, unsealed", to)
 	}
-	if err := n.raft.LeadershipTransferToServer(raft.ServerID(target.Name), target.target()).Error(); err != nil {
+	if err := n.raft.LeadershipTransferToServer(target.id(), target.target()).Error(); err != nil {
 		return "", fmt.Errorf("cluster: handing the lead over: %w", err)
 	}
 	return target.Name, nil
@@ -427,7 +462,7 @@ func (n *Node) HandOver(to string) (string, error) {
 
 // fit reports whether a member could lead. The caller holds mu.
 func (n *Node) fit(m Member) bool {
-	s := n.view[m.Name]
+	s := n.view[m.Pin]
 	return m.Voter && s != nil && time.Since(s.seen) < 3*n.pace.look && s.status.Halted == "" && s.status.Applied+near >= n.raft.AppliedIndex()
 }
 
@@ -485,15 +520,15 @@ func (n *Node) judge(m Member, s Status, err error, began time.Time) *Event {
 	now, mine := time.Now(), n.raft.AppliedIndex()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	v := n.view[m.Name]
+	v := n.view[m.Pin]
 	if v == nil {
 		v = &sight{seen: began, goal: mine, goalAt: now}
-		n.view[m.Name] = v
+		n.view[m.Pin] = v
 	}
 	wrong, reason, since := "", "", time.Time{}
 	if err == nil {
-		v.seen, v.status = now, s
-		if s.Applied >= v.goal {
+		v.seen, v.status, v.full = now, s, s.Applied >= v.goal
+		if v.full {
 			v.goal, v.goalAt = mine, now
 		}
 		switch {
@@ -502,7 +537,7 @@ func (n *Node) judge(m Member, s Status, err error, began time.Time) *Event {
 		case now.Sub(v.goalAt) >= n.pace.away:
 			wrong, since = EventBehind, v.goalAt
 		}
-	} else if v.goalAt = now; now.Sub(v.seen) >= n.pace.away {
+	} else if v.goalAt, v.full = now, false; now.Sub(v.seen) >= n.pace.away {
 		wrong, reason, since = EventAway, "", v.seen
 	} else if v.wrong != "" {
 		return nil // it may be on its way to being well, or not
@@ -532,9 +567,8 @@ func (n *Node) enlist(ctx context.Context, list []Member) {
 			voters++
 			continue
 		}
-		s := n.view[m.Name]
-		if !m.Standby && s != nil && time.Since(s.seen) < 2*n.pace.look && s.status.Halted == "" && s.status.Initialized && s.goalAt.Equal(s.seen) {
-			// It has all there was when it was last looked at.
+		s := n.view[m.Pin]
+		if !m.Standby && s != nil && time.Since(s.seen) < 2*n.pace.look && s.status.Halted == "" && s.status.Initialized && s.full {
 			ready = append(ready, m)
 		}
 	}
@@ -548,7 +582,7 @@ func (n *Node) enlist(ctx context.Context, list []Member) {
 			n.cfg.Logf("cluster: %v", err)
 			return
 		}
-		f := n.raft.AddVoter(raft.ServerID(m.Name), m.target(), 0, slow)
+		f := n.raft.AddVoter(m.id(), m.target(), 0, slow)
 		if err := f.Error(); err != nil {
 			n.cfg.Logf("cluster: giving %s a vote: %v", m.Name, err)
 			return
@@ -592,13 +626,13 @@ func (n *Node) yield(list []Member) {
 		return
 	}
 	n.mu.Lock()
-	i := slices.IndexFunc(list, func(m Member) bool { return n.fit(m) && !n.view[m.Name].status.Sealed })
+	i := slices.IndexFunc(list, func(m Member) bool { return n.fit(m) && !n.view[m.Pin].status.Sealed })
 	n.mu.Unlock()
 	if i < 0 {
 		return
 	}
 	n.cfg.Logf("cluster: this key node is sealed and %s is not; it is to lead", list[i].Name)
-	if err := n.raft.LeadershipTransferToServer(raft.ServerID(list[i].Name), list[i].target()).Error(); err != nil {
+	if err := n.raft.LeadershipTransferToServer(list[i].id(), list[i].target()).Error(); err != nil {
 		n.cfg.Logf("cluster: %v", err)
 	}
 }
@@ -607,7 +641,7 @@ func (n *Node) yield(list []Member) {
 // this member does.
 func (n *Node) View(ctx context.Context) View {
 	if n.IsLeader() {
-		return n.view1()
+		return n.view1(n.glance(ctx))
 	}
 	if to, ok := n.Leader(); ok && to.Name != n.cfg.Name && n.Halted() == nil {
 		var v View
@@ -639,12 +673,50 @@ func (n *Node) View(ctx context.Context) View {
 	if v.Leader == "" && in && n.Halted() == nil {
 		ctx, stop := context.WithTimeout(ctx, n.pace.look)
 		defer stop()
-		_, v.Refused = n.Alive(ctx)
+		a := n.Around(ctx)
+		v.Refused, v.Anew = a.Refuse, a.Anew
 	}
 	return v
 }
 
-func (n *Node) view1() View {
+// glance looks at the others now, between the usual times. Whoever takes
+// them down one after the other goes by what is said here, and must not be
+// told of how it was before the last one stopped. It returns those that did
+// not answer.
+func (n *Node) glance(ctx context.Context) map[string]bool {
+	list := n.peers.list().Members
+	ctx, stop := context.WithTimeout(ctx, n.pace.look/2)
+	defer stop()
+	silent := map[string]bool{}
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	for _, m := range list {
+		if m.Name == n.cfg.Name {
+			continue
+		}
+		all.Go(func() {
+			var s Status
+			err := n.peers.ask(ctx, m, http.MethodGet, "/v1/status", nil, &s)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				silent[m.Name] = true
+				return
+			}
+			n.mu.Lock()
+			if v := n.view[m.Pin]; v != nil {
+				v.seen, v.status = time.Now(), s
+			}
+			n.mu.Unlock()
+		})
+	}
+	all.Wait()
+	return silent
+}
+
+// view1 is what the leader says. silent are those that did not answer just
+// now.
+func (n *Node) view1(silent map[string]bool) View {
 	list, _ := n.log.roll()
 	now, own := time.Now().UTC(), n.status()
 	n.mu.Lock()
@@ -658,13 +730,13 @@ func (n *Node) view1() View {
 		s := Seen{Member: m, Leader: m.Name == n.cfg.Name}
 		if s.Leader {
 			s.At, s.Status = &now, &own
-		} else if o := n.view[m.Name]; o != nil {
+		} else if o := n.view[m.Pin]; o != nil {
 			if o.status.Name != "" {
 				at, st := o.seen.UTC(), o.status
 				s.At, s.Status, s.Reason = &at, &st, st.Halted
 			}
 			s.Trouble = o.wrong
-			if s.Trouble == "" && now.Sub(o.seen) > 3*n.pace.look {
+			if s.Trouble == "" && (silent[m.Name] || now.Sub(o.seen) > 3*n.pace.look) {
 				s.Trouble = EventAway
 			}
 		}
@@ -673,39 +745,8 @@ func (n *Node) view1() View {
 	return v
 }
 
-// Alive returns the other members that can be reached: whoever holds the
-// key of one at its address is there, whatever else it says or does not
-// say. out are those of them that do not let this key node in.
-func (n *Node) Alive(ctx context.Context) (there, out []string) {
-	ctx, stop := context.WithTimeout(ctx, shake)
-	defer stop()
-	var mu sync.Mutex
-	var all sync.WaitGroup
-	for _, m := range n.peers.list().Members {
-		if m.Pin == n.own.Pin {
-			continue
-		}
-		all.Go(func() {
-			var s Status
-			err := n.peers.ask(ctx, m, http.MethodGet, "/v1/status", nil, &s)
-			if errors.Is(err, errUnsent) {
-				return
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			there = append(there, m.Name)
-			var alert *net.OpError
-			var no *refused
-			if errors.As(err, &alert) && alert.Op == "remote error" || errors.As(err, &no) && no.code == http.StatusForbidden {
-				out = append(out, m.Name)
-			}
-		})
-	}
-	all.Wait()
-	slices.Sort(there)
-	slices.Sort(out)
-	return there, out
-}
+// Around looks which of the other members are there.
+func (n *Node) Around(ctx context.Context) Around { return n.peers.around(ctx) }
 
 // theirs is what the leader records for a member that does not lead: what
 // was done there and nowhere else. The leader does everything else itself.
@@ -800,11 +841,11 @@ func (n *Node) answer(quit <-chan struct{}) {
 	}
 	add("GET /v1/members", false, func(*http.Request, Member, string) (any, error) { return n.peers.list(), nil })
 	add("GET /v1/status", false, func(*http.Request, Member, string) (any, error) { return n.status(), nil })
-	add("GET /v1/view", false, func(*http.Request, Member, string) (any, error) {
+	add("GET /v1/view", false, func(r *http.Request, _ Member, _ string) (any, error) {
 		if !n.IsLeader() {
 			return nil, ErrNotLeader
 		}
-		return n.view1(), nil
+		return n.view1(n.glance(r.Context())), nil
 	})
 	add("POST /v1/record", false, func(r *http.Request, m Member, _ string) (any, error) {
 		var ev audit.Event

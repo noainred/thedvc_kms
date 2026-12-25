@@ -34,7 +34,8 @@ var (
 	keyPromote = []byte("promote")  // see Promote
 	keyMembers = []byte("joined")   // the members as the leader named them when this one joined
 	keyOwn     = []byte("own")      // the public key this member has to show
-	keyNotes   = []byte("notes")    // records nobody could make yet; see Node.Later
+	keyNotes   = []byte("notes")    // records nobody could make yet; see Node.later
+	keyOwed    = []byte("owed")     // records of which it is not known whether they came through; see owing
 	keyScrub   = []byte("scrub")    // the last entry that must not remain in the file
 )
 

@@ -137,7 +137,7 @@ func clusterCmd(a *admin, args []string, in *lines, out io.Writer) error {
 			if err := a.do("GET", "/v1/sys/status", nil, &s); err != nil {
 				return err
 			}
-			if !st.In && s.Initialized {
+			if (!st.In || st.View.Alone()) && s.Initialized {
 				if s.Sealed {
 					return errors.New("this key node is sealed: what it holds is given up only with an approver's word, and for that it has to be open (\"kmsd unseal\"). If nobody can open it any more, stop it and erase its data directory")
 				}
@@ -269,6 +269,8 @@ func printCluster(out io.Writer, st api.ClusterStatus, all bool) error {
 		fmt.Fprintf(w, "cluster\t%s was taken out; it does nothing (\"kmsd cluster join -discard\")\n", v.Name)
 	case v.Leader == "" && len(v.Refused) > 0:
 		fmt.Fprintf(w, "cluster\t%s can be reached and does not let %s in: it was taken out while it was off (\"kmsd cluster join -discard\")\n", strings.Join(v.Refused, ", "), v.Name)
+	case v.Leader == "" && len(v.Anew) > 0:
+		fmt.Fprintf(w, "cluster\t%s was built anew and has another key now; %s knows nobody who could tell it who the others are (have it taken out there, then \"kmsd cluster join -discard\")\n", strings.Join(v.Anew, ", "), v.Name)
 	case v.Leader == "":
 		fmt.Fprintf(w, "cluster\tNO KEY NODE LEADS: more than half of the %d that vote have to be there (\"kmsd cluster promote\" if they are gone for good)\n", voters)
 	case !v.Full:

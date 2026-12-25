@@ -104,6 +104,19 @@ func (m Member) target() raft.ServerAddress {
 	return raft.ServerAddress(m.Address + "|" + m.Pin + "|" + role)
 }
 
+// id is who a member is to the library that does the consensus. The key is
+// in it: a key node that comes back has a new one and nothing of what it
+// said and promised before, and so it is somebody else. By its name alone
+// it could take itself for the one that an older list names, and with that
+// for the only one there is.
+func (m Member) id() raft.ServerID { return raft.ServerID(m.Name + "|" + m.Pin) }
+
+// nameIn is the name in an id.
+func nameIn(id raft.ServerID) string {
+	name, _, _ := strings.Cut(string(id), "|")
+	return name
+}
+
 func parseTarget(a raft.ServerAddress) (m Member, err error) {
 	p := strings.Split(string(a), "|")
 	if len(p) != 3 {
@@ -118,7 +131,7 @@ func members(c raft.Configuration) (list []Member) {
 		if err != nil {
 			continue
 		}
-		m.Name, m.Voter = string(s.ID), s.Suffrage == raft.Voter
+		m.Name, m.Voter = nameIn(s.ID), s.Suffrage == raft.Voter
 		list = append(list, m)
 	}
 	slices.SortFunc(list, func(a, b Member) int { return strings.Compare(a.Name, b.Name) })
@@ -253,7 +266,7 @@ type peers struct {
 	heard func(from, of Member)
 
 	mu    sync.Mutex
-	given roll                            // what the leader said when this one joined; until there is a list in the log
+	given roll                            // what the leader said when this one joined; until the log has that list or a later one
 	told  *roll                           // what a member said
 	leads func() (pin string, known bool) // whom this node takes for the leader; nil: it cannot tell yet
 	last  *inquiry
@@ -322,7 +335,8 @@ func (p *peers) here() roll {
 		p.logf("%v", err)
 		return roll{}
 	}
-	if r.Index == 0 {
+	if r.Index < p.given.Index {
+		// A copy brings the list of when it was made. This one is not in it.
 		return p.given
 	}
 	return r
@@ -460,10 +474,60 @@ var errUnsent = errors.New("cluster: the member cannot be reached")
 func (p *peers) ask(ctx context.Context, m Member, method, path string, in, out any) error {
 	conn, err := p.dial(ctx, m.Address, m.Pin, protoAsk)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errUnsent, err)
+		return fmt.Errorf("%w: %w", errUnsent, err)
 	}
 	defer conn.Close()
 	return exchange(ctx, conn, m.Address, method, path, in, out)
+}
+
+// Around is what a member can see of the others from where it is, by their
+// names.
+type Around struct {
+	// There can be reached: whoever holds the key of one at its address is
+	// there, whatever else it says or does not say.
+	There []string
+	// Refuse are those of There that do not let this one in: it was taken
+	// out.
+	Refuse []string
+	// Anew are those at whose address somebody has another key. A key node
+	// that was built anew has one, and is in a cluster by it.
+	Anew []string
+}
+
+// around asks all of them.
+func (p *peers) around(ctx context.Context) (a Around) {
+	ctx, stop := context.WithTimeout(ctx, shake)
+	defer stop()
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	for _, m := range p.list().Members {
+		if m.Pin == p.own.Pin {
+			continue
+		}
+		all.Go(func() {
+			err := p.ask(ctx, m, http.MethodGet, "/v1/status", nil, nil)
+			mu.Lock()
+			defer mu.Unlock()
+			if errors.Is(err, stream.ErrPeer) {
+				a.Anew = append(a.Anew, m.Name)
+				return
+			}
+			if errors.Is(err, errUnsent) {
+				return
+			}
+			a.There = append(a.There, m.Name)
+			var alert *net.OpError
+			var no *refused
+			if errors.As(err, &alert) && alert.Op == "remote error" || errors.As(err, &no) && no.code == http.StatusForbidden {
+				a.Refuse = append(a.Refuse, m.Name)
+			}
+		})
+	}
+	all.Wait()
+	slices.Sort(a.There)
+	slices.Sort(a.Refuse)
+	slices.Sort(a.Anew)
+	return a
 }
 
 func exchange(ctx context.Context, conn net.Conn, address, method, path string, in, out any) error {

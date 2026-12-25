@@ -20,6 +20,7 @@ import (
 // group stands for the other key nodes.
 type group struct {
 	in     bool
+	view   cluster.View
 	did    []string
 	by     string
 	reason string
@@ -30,7 +31,9 @@ func (g *group) note(what, reason, by string) {
 }
 
 func (g *group) View(context.Context) (cluster.View, bool) {
-	return cluster.View{Name: "kms-kr-01"}, g.in
+	v := g.view
+	v.Name = "kms-kr-01"
+	return v, g.in
 }
 
 func (g *group) Begin(_ context.Context, _ kms.Actor, reason, by string) error {
@@ -183,6 +186,40 @@ func TestClusterRoutes(t *testing.T) {
 }
 
 func first(status int, _ map[string]any) int { return status }
+
+// Whoever has the only copy of the keys does not give it up without an
+// approver, whether it works by itself or is the only one of a cluster.
+func TestClusterDiscard(t *testing.T) {
+	n := kmstest.StartIssuing(t, api.Client{Name: "gate-kr-01", Allow: []string{api.PermStatus}, Keys: []string{"*"}})
+	jung := n.Approvers()[0]
+	g := &group{}
+	n.SetCluster(g)
+	in := map[string]any{"reason": "하나로 합침", "leader": "10.0.0.1:8201", "code": identity.JoinCode{Secret: [16]byte{1}}.String(), "discard": true}
+	self, other := cluster.Seen{Member: cluster.Member{Name: "kms-kr-01"}}, cluster.Seen{Member: cluster.Member{Name: "kms-kr-02"}}
+	for name, c := range map[string]struct {
+		in   bool
+		view cluster.View
+		want int
+	}{
+		"by itself":                    {false, cluster.View{}, 400},
+		"the only one of a cluster":    {true, cluster.View{Leader: "kms-kr-01", Members: []cluster.Seen{self}}, 400},
+		"the only one, and not ready":  {true, cluster.View{Members: []cluster.Seen{self}}, 400},
+		"one that leads":               {true, cluster.View{Leader: "kms-kr-01", Members: []cluster.Seen{self, other}}, 400},
+		"one that follows":             {true, cluster.View{Leader: "kms-kr-02", Members: []cluster.Seen{self, other}}, 200},
+		"one that was taken out":       {true, cluster.View{Removed: true, Members: []cluster.Seen{other}}, 200},
+		"one that nobody can lead for": {true, cluster.View{Members: []cluster.Seen{self, other}}, 200},
+	} {
+		g.in, g.view, g.did = c.in, c.view, nil
+		if status, out := call(t, n, "", "POST", "/v1/cluster/join", in); status != c.want || (status == 200) != (len(g.did) == 1) {
+			t.Errorf("%s: %d %v %v", name, status, out, g.did)
+		}
+	}
+	g.in, g.view, g.did = true, cluster.View{Leader: "kms-kr-01", Members: []cluster.Seen{self}}, nil
+	in["approval"] = map[string]string{"email": jung, "otp": n.NextOTP(jung)}
+	if status, out := call(t, n, "", "POST", "/v1/cluster/join", in); status != 200 || g.by != jung {
+		t.Errorf("with an approver: %d %v %+v", status, out, g)
+	}
+}
 
 // One that follows can be opened and closed, and does nothing else.
 func TestFollowerHandler(t *testing.T) {

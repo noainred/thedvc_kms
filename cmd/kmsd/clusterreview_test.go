@@ -46,7 +46,8 @@ func TestClusterRemovedIsNotPromoted(t *testing.T) {
 	if _, err := c.run(append([]string{"x", "promote"}, shares[:3]...), "promote"); err == nil {
 		t.Fatal("there are two originals")
 	}
-	if c.cluster().View.Leader != "" {
+	// It may have heard of the one that leads just before it was out.
+	if c.cluster().View.Leader == c.name {
 		t.Error("it leads")
 	}
 	if _, err := secretOf(c, "stg-01"); err == nil {
@@ -173,5 +174,64 @@ func TestClusterRefusedPromotionIsRecorded(t *testing.T) {
 	})
 	if strings.Contains(a.log(), shares[0]) {
 		t.Error("the record holds a share")
+	}
+}
+
+// The first one is taken out and comes back while another one leads, as
+// people do it. There is one original all the time.
+func TestClusterFounderComesBack(t *testing.T) {
+	list, shares := together(t, nil)
+	a := list[0]
+	leads(t, list...)
+	waitFor(t, "another one leads", func() bool {
+		if v := leads(t, list...); v != a {
+			return true
+		}
+		a.a.do("POST", "/v1/cluster/hand-over", map[string]any{}, nil)
+		return false
+	})
+	b := leads(t, list[1:]...)
+	waitFor(t, "it is out", func() bool { _, err := b.run([]string{"교체", "yes"}, "remove", a.name); return err == nil })
+	b.bring(a, shares, "-discard")
+	waitFor(t, "it follows", func() bool { return a.cluster().View.Leader == b.name && a.log() == b.log() })
+	secret := map[string]string{"value": "QUFBQQ==", "kind": "password"}
+	if err := a.a.do("PUT", "/v1/vault/stg-01/root", secret, nil); err == nil {
+		t.Fatal("two originals")
+	}
+	b.must("PUT", "/v1/vault/stg-01/root", secret, nil)
+}
+
+// The only key node of a cluster keeps its own log when it gives up its
+// keys, and that says so and why.
+func TestClusterOnlyOneGivesUp(t *testing.T) {
+	var own, theirs struct {
+		Shares []string `json:"shares"`
+	}
+	alone := func(name string, shares any, list *[]string) *one {
+		o := newOne(t, name, nil)
+		o.must("POST", "/v1/sys/init", map[string]int{"shares": 5, "threshold": 3}, shares)
+		o.unseal(*list)
+		if text, err := o.run([]string{"x", "yes"}, "begin"); err != nil {
+			t.Fatal(err, text)
+		}
+		leads(t, o)
+		return o
+	}
+	a, b := alone("kms-kr-01", &own, &own.Shares), alone("kms-kr-08", &theirs, &theirs.Shares)
+	text, err := b.run([]string{"노드 추가", "yes"}, "invite")
+	if err != nil {
+		t.Fatal(err, text)
+	}
+	code := codeIn.FindStringSubmatch(text)[1]
+	if text, err := a.run([]string{"discard", "하나로 합침", "yes", code}, "join", "-discard", b.addr); err != nil {
+		t.Fatal(err, text)
+	}
+	waitFor(t, "it is on record there", func() bool { return strings.Contains(b.log(), `"cluster.discard"`) })
+	kept, err := filepath.Glob(filepath.Join(a.dir, "audit", "audit.log.*"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("its own log: %v %v", kept, err)
+	}
+	if raw, err := os.ReadFile(kept[0]); err != nil || !strings.Contains(string(raw), `"cluster.discard"`) || !strings.Contains(string(raw), "하나로 합침") {
+		t.Errorf("its own log does not say why: %v", err)
 	}
 }

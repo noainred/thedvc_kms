@@ -130,9 +130,11 @@ func (s *Server) clusterRoutes(add func(pattern, perm string, keyScoped bool, h 
 			if reason, err = account.Reasoned(in.Reason); err != nil {
 				return nil, err
 			}
-			// One that works by itself gives up keys that are in use. One
-			// that was taken out of a cluster has nobody who could approve.
-			if _, member := s.cluster.View(r.Context()); !member && s.core.Status().Initialized {
+			// One that works by itself gives up keys that are in use, and so
+			// does the only one of a cluster. One that was taken out of a
+			// cluster has nobody who could approve.
+			v, member := s.cluster.View(r.Context())
+			if (!member || v.Alone()) && s.core.Status().Initialized {
 				if reason, by, err = decided(c, in, "discard"); err != nil {
 					return nil, err
 				}

@@ -2,6 +2,8 @@ package mailer
 
 import (
 	"context"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -584,5 +586,39 @@ func TestTextsOfARekey(t *testing.T) {
 	shut.To = shut.Account
 	if _, body, err := compose(shut, "보안팀", time.UTC); err != nil || strings.Contains(body, "키 조각") {
 		t.Errorf("the lock of a holder, to the holder: %v\n%s", err, body)
+	}
+}
+
+// Whoever stops does not wait for a mail server that says nothing. In a
+// cluster the next key node could not lead for as long.
+func TestStopsBesideASilentServer(t *testing.T) {
+	r := newRig(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	came := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		close(came)
+		io.Copy(io.Discard, c)
+	}()
+	r.start(&mailtest.Server{}) // for its CA
+	m := r.mailer(ln.Addr().String(), TLSStart, nil)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); m.Run(ctx) }()
+	m.Send(loginMail)
+	<-came
+	stop()
+	select {
+	case <-done:
+	case <-time.After(lastTime + 5*time.Second):
+		t.Fatal("it waits for the mail server")
 	}
 }

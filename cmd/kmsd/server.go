@@ -140,6 +140,10 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		return err
 	}
 	defer k.audit.Close()
+	if member {
+		// Not a line before it has its part: the others would not have it.
+		cluster.Hold(k.store, k.audit)
+	}
 	if k.core, err = kms.New(kms.Config{Store: k.store, Audit: k.audit, Region: cfg.Region, Logf: log.Printf}); err != nil {
 		return err
 	}

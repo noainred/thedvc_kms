@@ -396,7 +396,7 @@ func (c *clusterCtl) Join(ctx context.Context, a kms.Actor, leader, text string,
 			return fmt.Errorf("%w: this key node has keys of its own; they would be replaced by those of the cluster", kms.ErrInvalid)
 		}
 		log.Printf("cluster: what this key node holds is to be given up for what the cluster at %s has; the reason given: %q", leader, reason)
-		if c.node.Load() == nil {
+		if v, member := c.View(ctx); !member || v.Alone() {
 			// Its own log is kept, and this is the last thing in it.
 			if err := c.k.core.Report(a, "cluster.discard", c.k.cfg.Cluster.Name, detail(reason, by, "for", leader), nil); err != nil {
 				return err
@@ -432,6 +432,9 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 		return cluster.ErrNone
 	}
 	defer func() {
+		if errors.Is(err, cluster.ErrUnfinished) {
+			return // it was not refused
+		}
 		if err != nil {
 			// Whoever wants a second original is worth knowing about.
 			log.Printf("cluster: this key node was not promoted: %v; the reason given: %q", err, reason)
@@ -452,12 +455,15 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 	// Two that both take themselves for the original would be worse than
 	// none.
 	alone := func() error {
-		there, out := n.Alive(ctx)
-		if len(out) > 0 {
-			return fmt.Errorf("%w: %s can be reached and does not let this key node in: it was taken out of the cluster, and what it holds is old", kms.ErrInvalid, strings.Join(out, ", "))
+		a := n.Around(ctx)
+		if len(a.Refuse) > 0 {
+			return fmt.Errorf("%w: %s can be reached and does not let this key node in: it was taken out of the cluster, and what it holds is old", kms.ErrInvalid, strings.Join(a.Refuse, ", "))
 		}
-		if len(there) > 0 {
-			return fmt.Errorf("%w: %s can be reached. If enough of them are there one will lead by itself; if not, choose the one that has the most, stop the others and do it there", kms.ErrInvalid, strings.Join(there, ", "))
+		if len(a.Anew) > 0 {
+			return fmt.Errorf("%w: at the address of %s there is somebody with another key: it was built anew, and what this key node holds is most likely old. If that is something else altogether, stop it and ask again", kms.ErrInvalid, strings.Join(a.Anew, ", "))
+		}
+		if len(a.There) > 0 {
+			return fmt.Errorf("%w: %s can be reached. If enough of them are there one will lead by itself; if not, choose the one that has the most, stop the others and do it there", kms.ErrInvalid, strings.Join(a.There, ", "))
 		}
 		return nil
 	}

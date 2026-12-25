@@ -122,8 +122,9 @@ func start(t *testing.T, issuing bool, clients []api.Client) *Node {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	go mails.Run(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); mails.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
 
 	n.newCA()
 	srv, err := api.New(n.Core, clients, api.Hardening{})

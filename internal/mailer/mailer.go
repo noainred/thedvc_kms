@@ -46,6 +46,7 @@ const (
 	queueSize = 256 // mails waiting in one lane
 	dialTime  = 10 * time.Second
 	sendTime  = 15 * time.Second
+	lastTime  = 3 * time.Second // for the one on its way, once this ends
 )
 
 // Config is what New needs.
@@ -252,6 +253,8 @@ func (m *Mailer) record(action string, msg account.Mail, outcome, reason string)
 // Check connects to the mail server, proves the encryption and the
 // login, and leaves without sending anything.
 func (m *Mailer) Check(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	c, err := m.connect(ctx)
 	if err != nil {
 		return err
@@ -277,7 +280,7 @@ func (m *Mailer) tlsConfig() *tls.Config {
 }
 
 // connect opens an encrypted, verified and, if configured, logged-in
-// connection.
+// connection. ctx has to end when the connection is not used any more.
 func (m *Mailer) connect(ctx context.Context) (*smtp.Client, error) {
 	d := net.Dialer{Timeout: dialTime}
 	conn, err := d.DialContext(ctx, "tcp", m.cfg.Server)
@@ -285,6 +288,9 @@ func (m *Mailer) connect(ctx context.Context) (*smtp.Client, error) {
 		return nil, fmt.Errorf("mail: connecting to %s: %w", m.cfg.Server, err)
 	}
 	conn.SetDeadline(time.Now().Add(sendTime))
+	// Whoever stops waits for the mail that is on its way, but not for a
+	// mail server that has stopped answering.
+	context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now().Add(lastTime)) })
 	fail := func(err error) (*smtp.Client, error) {
 		conn.Close()
 		return nil, err
@@ -338,6 +344,8 @@ func (m *Mailer) sendOnce(ctx context.Context, msg account.Mail) error {
 	if err != nil {
 		return err
 	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	c, err := m.connect(ctx)
 	if err != nil {
 		return err
