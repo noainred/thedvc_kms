@@ -9,6 +9,9 @@ func RenewAfter(n uint64) func() {
 	return func() { renewAfter = was }
 }
 
+// Drop breaks the connection.
+func (l *Link) Drop() { l.reset() }
+
 // Hurry makes the link wait for less, for tests.
 func (l *Link) Hurry() {
 	l.pace = pace{beat: 200 * time.Millisecond, first: 20 * time.Millisecond, most: 50 * time.Millisecond, copyRetry: 50 * time.Millisecond}

@@ -1,7 +1,8 @@
 // Package firewalltest lets a test load firewall rules into a real
 // kernel, in a network of its own that goes away with the process: the
 // test program runs itself again there. Where there is no nft, or making
-// such a network is not allowed, the test is skipped.
+// such a network is not allowed, the test is skipped, or fails if
+// DVC_FIREWALL_TEST is "required".
 package firewalltest
 
 import (
@@ -17,6 +18,15 @@ import (
 )
 
 const inside = "DVC_FIREWALL_TEST_INSIDE"
+
+// skip says that the rules cannot be checked here.
+func skip(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("DVC_FIREWALL_TEST") == "required" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
 
 // NFT returns the path of nft, or "" where there is none.
 func NFT() string {
@@ -36,7 +46,7 @@ func Apart(t *testing.T) bool {
 		return true
 	}
 	if NFT() == "" {
-		t.Skip("no nft here")
+		skip(t, "no nft here")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 	cmd.Env = append(os.Environ(), inside+"=1")
@@ -49,13 +59,13 @@ func Apart(t *testing.T) bool {
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		t.Skipf("no network of its own here: %v", err)
+		skip(t, "no network of its own here: %v", err)
 	}
 	if err != nil {
 		t.Fatalf("inside: %v\n%s", err, out)
 	}
 	if strings.Contains(string(out), "--- SKIP") {
-		t.Skipf("inside: %s", out)
+		skip(t, "inside: %s", out)
 	}
 	t.Logf("inside:\n%s", out)
 	return false
@@ -78,7 +88,7 @@ func Loopback(t *testing.T, more ...string) {
 	ioctl := func(what uintptr, req *ifreq) {
 		t.Helper()
 		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), what, uintptr(unsafe.Pointer(req))); e != 0 {
-			t.Skipf("the loopback device cannot be set up: %v", e)
+			skip(t, "the loopback device cannot be set up: %v", e)
 		}
 	}
 	up := &ifreq{}

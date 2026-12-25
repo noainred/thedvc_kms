@@ -104,7 +104,7 @@ func together(t *testing.T, more map[string]any) (list []*one, shares []string) 
 	if first.sealed() {
 		t.Error("beginning a cluster sealed the key node")
 	}
-	waitFor(t, "the first one leads", func() bool { return first.cluster().View.Leader == first.name })
+	leads(t, first)
 	list = append(list, first)
 	for _, name := range []string{"kms-kr-02", "kms-kr-03"} {
 		list = append(list, first.bring(newOne(t, name, more), out.Shares))

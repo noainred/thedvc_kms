@@ -290,6 +290,7 @@ func TestAnEarlierVersionInBetween(t *testing.T) {
 type slowNet struct {
 	addr string
 	hold atomic.Bool
+	lose atomic.Pointer[func() bool] // if true, an answer is lost and the connection with it
 }
 
 func newSlowNet(t *testing.T, to string) *slowNet {
@@ -299,7 +300,7 @@ func newSlowNet(t *testing.T, to string) *slowNet {
 	}
 	t.Cleanup(func() { ln.Close() })
 	p := &slowNet{addr: ln.Addr().String()}
-	pass := func(from, to net.Conn) {
+	pass := func(from, to net.Conn, answers bool) {
 		defer from.Close()
 		defer to.Close()
 		buf := make([]byte, 32<<10)
@@ -307,6 +308,9 @@ func newSlowNet(t *testing.T, to string) *slowNet {
 			n, err := from.Read(buf)
 			for p.hold.Load() {
 				time.Sleep(5 * time.Millisecond)
+			}
+			if lose := p.lose.Load(); answers && lose != nil && (*lose)() {
+				return
 			}
 			if n > 0 {
 				to.Write(buf[:n])
@@ -327,8 +331,8 @@ func newSlowNet(t *testing.T, to string) *slowNet {
 				a.Close()
 				continue
 			}
-			go pass(a, b)
-			go pass(b, a)
+			go pass(a, b, false)
+			go pass(b, a, true)
 		}
 	}()
 	return p

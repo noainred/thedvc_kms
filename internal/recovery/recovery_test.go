@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -549,6 +550,95 @@ func TestTakenThereButNotMadeHere(t *testing.T) {
 	}
 	if got := n.notices(); got != "set" {
 		t.Errorf("told: %s", got)
+	}
+}
+
+// The disk of the key node is full for a while: it cannot write down that
+// the stream has to begin anew either. Nobody is told that the key node was
+// put back to an earlier state.
+func TestTakenThereAndTheDiskStaysFull(t *testing.T) {
+	s, n := newServer(t), newNode(t)
+	n.pair(s)
+	n.synced(s)
+	first := s.state()
+	var failed atomic.Int64
+	n.store.SetCommit(func(commit func() error) error {
+		if s.state().Change.Number > first.Change.Number {
+			failed.Add(1)
+			return errors.New("no room")
+		}
+		return commit()
+	})
+	if _, err := n.core.CreateKey(tester, "app-1", kms.TypeAES); err == nil {
+		t.Fatal("made on a full disk")
+	}
+	until(t, "it is tried again and again", func() bool { return failed.Load() > 6 })
+	n.store.SetCommit(func(commit func() error) error { return commit() })
+	n.put("a", "1")
+	n.synced(s)
+	if got := n.notices(); got != "set" {
+		t.Errorf("told: %s", got)
+	}
+	if s.state().Stream == first.Stream {
+		t.Error("the stream goes on with a key that is not there")
+	}
+}
+
+// The recovery server took a key and its answer was lost, so the key was
+// not made.
+func TestTakenThereAndNotHeard(t *testing.T) {
+	s, n := newServer(t), newNode(t)
+	p := newSlowNet(t, s.addr)
+	if _, err := n.link.Set(context.Background(), tester, p.addr, s.code(), "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	n.synced(s)
+	first := s.state()
+	lose := func() bool { return s.state().Change.Number > first.Change.Number }
+	p.lose.Store(&lose)
+	if _, err := n.core.CreateKey(tester, "app-1", kms.TypeAES); !errors.Is(err, recovery.ErrUnconfirmed) {
+		t.Fatalf("a key: %v", err)
+	}
+	if !lose() {
+		t.Fatal("it did not arrive; the test shows nothing")
+	}
+	n.put("a", "1") // takes the number of the change that was not made
+	p.lose.Store(nil)
+	n.synced(s)
+	if got := n.notices(); got != "set" {
+		t.Errorf("told: %s", got)
+	}
+	if s.state().Stream == first.Stream {
+		t.Error("the stream goes on with a key that is not there")
+	}
+	if _, err := n.core.CreateKey(tester, "app-1", kms.TypeAES); err != nil {
+		t.Errorf("a key, afterwards: %v", err)
+	}
+}
+
+// The connection breaks between the answer and the moment the key is made.
+func TestTakenThereAndCutOffBeforeItIsMade(t *testing.T) {
+	s, n := newServer(t), newNode(t)
+	n.pair(s)
+	n.synced(s)
+	first := s.state()
+	var once atomic.Bool
+	n.store.SetCommit(func(commit func() error) error {
+		if s.state().Change.Number > first.Change.Number && once.CompareAndSwap(false, true) {
+			n.link.Drop()
+			time.Sleep(200 * time.Millisecond)
+		}
+		return commit()
+	})
+	if _, err := n.core.CreateKey(tester, "app-1", kms.TypeAES); err != nil {
+		t.Fatal(err)
+	}
+	n.synced(s)
+	if got := n.notices(); got != "set" {
+		t.Errorf("told: %s", got)
+	}
+	if s.state().Stream != first.Stream {
+		t.Error("another stream began although nothing is missing")
 	}
 }
 

@@ -154,8 +154,9 @@ type Link struct {
 	woken chan struct{}
 	soon  chan struct{} // a whole copy may be due
 
-	line chan struct{} // held by whoever uses what follows
-	now  *going
+	line    chan struct{} // held by whoever uses what follows
+	now     *going
+	offered *offer // the last change that was handed over, unless it was made here
 
 	anew  bool            // what is stored of the stream is from now on. For Run only
 	own   tls.Certificate // of this key node, there; empty while it is sealed. For Run only
@@ -178,6 +179,15 @@ type going struct {
 	saved         uint64    // up to which change it was then
 	unsettled     bool      // a change was taken there and is not made here yet
 	broken        string    // why it cannot go on
+}
+
+// offer is a change that was handed over before it was made here. It
+// outlives the connection, and does not depend on a disk that may just have
+// failed: without it, a change that is there and not here looks the same as
+// a key node that was put back.
+type offer struct {
+	stream string
+	head   stream.Head // of the stream, if it arrived
 }
 
 // link is what is stored of the recovery server.
@@ -533,6 +543,11 @@ func (l *Link) Take(tx *storage.Tx, e storage.Entry) error {
 	if next != e.Number {
 		return fmt.Errorf("%w (too much waits to be sent before it)", ErrUnconfirmed)
 	}
+	o := &offer{g.id, g.change}
+	for _, e := range append(before, e) {
+		o.head = g.key.Follow(stream.Change, o.head, e.Raw)
+	}
+	l.offered = o
 	if err := l.send(ctx, g, append(before, e)); err != nil {
 		// Whether it arrived is not known. The next look at what is there
 		// finds out.
@@ -550,12 +565,17 @@ func (l *Link) Settled(kept bool) {
 	if g := l.now; g != nil {
 		g.unsettled = false
 		if !kept {
-			g.broken = "a change arrived there that was then not made here"
+			g.broken = notMade
 		}
+	}
+	if kept {
+		l.offered = nil
 	}
 	<-l.line
 	l.wake()
 }
+
+const notMade = "a change arrived there that was then not made here"
 
 // send sends all entries of the audit log that are there, then the
 // changes: a change is never there without its record. The caller holds
@@ -1126,10 +1146,20 @@ func (l *Link) fits(b *begun, at *position, st stream.State) (why, sign string, 
 		return "", "", err
 	}
 	// One change can be there although nothing is wrong: it was to be
-	// confirmed, and the key node stopped before it made it. That looks the
-	// same as a store that was put back by one change, so people are told.
+	// confirmed, and then it was not made. If the key node stopped in
+	// between, that looks the same as a store that was put back by one
+	// change, so people are told.
+	l.line <- struct{}{}
+	o := l.offered
+	<-l.line
+	differs := func(why string) (string, string, error) {
+		if o != nil && o.stream == b.ID && o.head == st.Change {
+			return notMade, "", nil
+		}
+		return why, NoticeBehind, nil
+	}
 	if st.Change.Number > head {
-		return "it has a change that this key node has not", NoticeBehind, nil
+		return differs("it has a change that this key node has not")
 	}
 	if err != nil {
 		return "too much waited, or something else wrote to the store", "", nil
@@ -1142,7 +1172,7 @@ func (l *Link) fits(b *begun, at *position, st stream.State) (why, sign string, 
 		h = key.Follow(stream.Change, h, e.Raw)
 	}
 	if h != st.Change {
-		return "it has another change than this key node", NoticeBehind, nil
+		return differs("it has another change than this key node")
 	}
 	at.Change = h
 	return "", "", nil
