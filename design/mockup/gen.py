@@ -1041,6 +1041,89 @@ bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; 
 <section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><h2 style="margin: 0; font-size: 16px; font-weight: 700">설치를 마치기 전 확인</h2>{ck}</section>
 <button type="button" style="{pbtn}">등록을 마치고 설치 화면 닫기</button>
 <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">이 화면은 서버 자신에서만 열리고, 서버 콘솔에 한 번 출력되는 설치 토큰이 있어야 합니다. 설치를 마치면 다시 열 수 없습니다. 최초 관리자도 메일로 받은 활성화 코드로 비밀번호와 OTP를 직접 등록해야 로그인할 수 있고, 누가 등록됐는지는 감사 로그의 첫 기록으로 남습니다. 결재자 본인이 요청할 때도 다른 2명이 결재할 수 있도록 결재 권한 보유자는 3명 이상이어야 하고, 부재를 생각하면 4명 이상을 권장합니다. 루트 키를 만들고 키 조각을 나누는 일은 이 화면 다음 단계이며, 설치 절차에 넣을지는 아직 정하지 않았습니다. 30분과 최소 인원은 가정한 값입니다.</p>""",1270,maxw=920,zone='설치 · 서버 로컬 전용')
+# ---- Waiting for the user's word: screens the code needed and no board had
+# They are drawn as they were built. Once the user agrees they move into
+# their own rows; until then the row's title says that nobody has.
+def hd(h,l): return f'<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">{h}</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">{l}</p></div>'
+def warnbox(x): return f'<div style="padding: 12px 16px; border-radius: 8px; background: #FEF3C7; color: #78350F; font-size: 13px; line-height: 1.6">{x}</div>'
+def pb1(x,c='#1D4ED8'): return f'<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid {c}; background: {c}; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">{x}</button>'
+def lk(x,to): return f'<a href="{to}.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">{x}</a>'
+def nt(x): return f'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">{x}</p>'
+def area(i,l,ph='',hint=''): return f'<div style="display: flex; flex-direction: column; gap: 6px"><label for="{i}" style="font-size: 13px; font-weight: 500">{l}</label><textarea id="{i}" rows="3" placeholder="{ph}" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical"></textarea>'+(f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else '')+'</div>'
+otph='인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다'
+tome=lk('내 보안 설정으로 돌아가기','MfaSettings')
+bare('PortalLogin','포털 로그인',f"""{hd('로그인','계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.')}
+{fld('pl-id','계정 (회사 이메일)','email','name@[회사 도메인]')}
+{fld('pl-pw','비밀번호','password')}
+{pb1('다음 · 인증번호 받기')}
+<div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #EEF0F4; padding-top: 12px"><span style="font-size: 14px; color: #4B5563">처음인가요?</span><span style="display: inline-flex; gap: 16px">{lk('계정 활성화','Activate')}{lk('계정 신청','Signup')}</span></div>
+{nt('포털 로그인은 내 보안 설정을 보고 바꾸는 데만 씁니다. 장비 접속(9443)과 관리 콘솔(9444)은 그 화면에서 따로 로그인합니다. 로그인은 모두 기록됩니다.')}""",700,note='설명: 시안에는 장비 접속 화면의 로그인만 있었습니다. 장비 접속 화면은 승인된 IP에서만 열리므로, IP를 바꾸려는 사람도 들어올 수 있게 포털에 로그인을 따로 두었습니다. 모양과 2단계 인증은 같습니다.')
+bare('PasswordChange','비밀번호 변경',f"""{hd('비밀번호 변경','지금 쓰는 비밀번호와 OTP로 본인을 확인하고 새 비밀번호로 바꿉니다.')}
+{warnbox('바꾸면 다른 화면에 로그인된 것은 모두 끝납니다. 바뀐 사실은 메일로도 알려 드립니다. 지금 비밀번호를 잊었다면 보안 관리자에게 MFA 초기화를 요청하세요.')}
+{fld('pc-0','지금 비밀번호','password')}
+{fld('pc-1','새 비밀번호','password','','12자 이상 · 영문, 숫자, 기호 포함')}
+{fld('pc-2','새 비밀번호 확인','password')}
+{fld('pc-o','OTP 6자리','text','000000',otph)}
+{pb1('비밀번호 바꾸기')}
+{tome}""",930,note='설명: 시안에는 로그인한 사람이 비밀번호를 바꾸는 화면이 없었습니다. 없으면 비밀번호가 샌 것 같을 때 결재자 2명의 MFA 초기화를 거쳐야 합니다. 내 보안 설정의 인증 수단 표에 "비밀번호" 줄과 "변경" 단추도 더했습니다.')
+qrdemo=''.join(f'<rect x="{x}" y="{y}" width="1" height="1"></rect>' for y in range(21) for x in range(21) if ((x<7 and y<7) or (x>13 and y<7) or (x<7 and y>13)) and (x%14 in (0,6) or y%14 in (0,6) or (2<=x%14<=4 and 2<=y%14<=4)) or not ((x<8 and y<8) or (x>12 and y<8) or (x<8 and y>12)) and (x*7+y*11+x*y)%3==0)
+bare('OtpAgain','OTP 재등록 · 확인과 새 QR 코드',f"""{hd('OTP 재등록','인증 앱을 바꾸거나 새 기기로 옮길 때 씁니다. 먼저 지금 쓰는 OTP로 본인을 확인합니다.')}
+{warnbox('지금 쓰는 OTP 기기를 잃었다면 이 화면으로는 바꿀 수 없습니다. 보안 관리자에게 MFA 초기화를 요청하세요.')}
+{fld('oa-1','OTP 6자리','text','000000',otph)}
+{pb1('확인하고 새 QR 코드 보기')}
+{tome}""",900,second=f"""{hd('OTP 등록','인증 앱(Google Authenticator, Microsoft Authenticator 등)으로 QR 코드를 스캔하세요. 등록을 마칠 때까지는 지금 쓰는 OTP가 그대로 유효합니다.')}
+<div style="display: flex; gap: 16px; align-items: center"><div role="img" aria-label="OTP 등록용 QR 코드 (예시)" style="flex: 0 0 150px; height: 150px; border: 1px solid #DFE3EA; border-radius: 8px; display: flex; align-items: center; justify-content: center; box-sizing: border-box"><svg width="126" height="126" viewBox="0 0 21 21" shape-rendering="crispEdges" fill="#161A22">{qrdemo}</svg></div><div style="font-size: 13px; line-height: 1.7; color: #4B5563">TOTP · 6자리 · 30초<br>QR 코드를 읽은 뒤, 앱에 새로 생긴 항목의 6자리를 아래에 입력하세요. 10분 안에 마쳐야 합니다.</div></div>
+{fld('oa-2','앱에 표시된 6자리 코드로 확인','text','000000')}
+{pb1('등록 완료')}
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">그만두기</button>
+{nt('등록이 끝나면 앞의 앱에 나오는 번호는 쓸 수 없고, 다른 화면에 로그인된 것은 모두 끝납니다. 바뀐 사실은 메일로도 알려 드립니다. 복구 코드는 그대로 쓸 수 있습니다.')}""",note='설명: 시안의 "OTP 재등록"은 한 화면에 QR 코드, "직접 입력" 문자열, 복구 코드를 함께 그렸습니다. 현재 OTP를 먼저 확인하는 화면을 앞에 두고, 복구 코드는 따로 재발급하게 나눴습니다. "직접 입력" 문자열은 OTP 비밀 값이 글자로 남으므로 넣지 않았습니다. QR 코드는 예시 그림입니다.')
+bare('RecoveryAgain','복구 코드 재발급',f"""{hd('복구 코드 재발급','새 복구 코드 6개를 만듭니다. OTP로 본인을 확인합니다.')}
+{warnbox('앞서 받은 복구 코드는 남은 것까지 모두 쓸 수 없게 됩니다. 새 코드는 다음 화면에서 한 번만 보여 줍니다.')}
+{fld('ra-1','OTP 6자리','text','000000',otph)}
+{pb1('새 복구 코드 만들기')}
+{tome}""",880,second=f"""{hd('새 복구 코드','아래 복구 코드 6개를 지금 적어서 안전한 곳에 보관하세요. 이 화면을 닫으면 다시 볼 수 없습니다.')}
+<div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px">{rc}</div>
+{warnbox('복구 코드는 메일을 받을 수 없을 때 로그인의 이메일 인증번호를 대신합니다. 하나에 한 번만 쓸 수 있고, OTP는 그대로 필요합니다. 메일이나 메신저로 보내지 말고, PC에 파일로 저장하지 마세요.')}
+<label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px"><input type="checkbox" style="width: 20px; height: 20px"> 복구 코드를 적어 두었습니다</label>
+{pb1('확인하고 내 보안 설정으로')}
+{nt('앞서 받은 복구 코드는 모두 쓸 수 없습니다. 바뀐 사실은 메일로도 알려 드립니다.')}""",note='설명: 활성화 직후의 복구 코드 화면과 같은 모양입니다.')
+bare('IpChange','접속 IP 변경 신청',f"""{hd('접속 IP 변경 신청','장비 접속 화면과 관리 콘솔에 들어올 PC의 주소를 바꿉니다. 결재자 1명이 승인하면 바뀌고, 그때까지는 지금 IP를 그대로 씁니다.')}
+{drows([('지금 IP',mono('10.20.1.15'))])}
+{fld('ic-1','새 접속 IP','text','10.20.2.31','고정 IP 1개. 범위(10.20.2.0/24)는 받지 않습니다')}
+{area('ic-2','사유','자리 이동, PC 교체 등','결재자에게 보이고 감사 로그에 남습니다')}
+{fld('ic-3','OTP 6자리','text','000000',otph)}
+{pb1('신청')}
+{tome}""",1010,second=f"""{hd('신청이 접수됐습니다','접수 완료 메일을 보냈습니다. 아래 결재자 중 1명이 승인하면 접속 IP가 바뀝니다.')}
+{apprlist(skip='kim.storage',need='이 중 1명이 승인해야 합니다')}
+{drows([('번호',mono('C-0012')),('상태',chip('승인 대기 · 0 / 1','n')),('새 IP',mono('10.20.2.77')),('만료','7일 뒤 (12-31)')])}
+{nt('승인되기 전까지는 지금 IP로만 들어올 수 있습니다. 승인되면 이전 IP에서는 들어올 수 없고, 관리 콘솔에 로그인돼 있던 것도 끝납니다.')}
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 15px; font-weight: 500">내 보안 설정으로</button>""",note='설명: 시안에는 단추만 있었습니다. 계정 신청과 접수 확인 화면의 모양을 따랐습니다. 신청한 뒤에는 내 보안 설정에 "내 변경 요청" 표가 나와 상태와 거부 사유를 볼 수 있습니다.')
+def cb(l,on=False): return f'<label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox"{" checked" if on else ""} style="width: 20px; height: 20px"> {l}</label>'
+toad=lk('사용자 목록으로 돌아가기','Admins')
+bare('AccountAct','계정에 대한 조치 · 사유와 OTP',f"""{hd('역할 변경 요청','바꾼 뒤에 가질 역할을 모두 고릅니다. 결재자 2명이 승인하면 바뀝니다.')}
+{drows([('대상 계정','한○○ · han.dr@[회사 도메인]'),('지금 역할','운영자'),('요청하는 사람',mono('park.sec'))])}
+<fieldset style="border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px"><legend style="font-size: 13px; font-weight: 500; padding: 0 0 6px">바꾼 뒤의 역할</legend>{cb('장비 사용자',True)}{cb('운영자',True)}{cb('보안 관리자')}{cb('키 관리자')}{cb('감사자')}</fieldset>
+{area('aa-1','사유','','결재자와 감사 로그에 그대로 남습니다')}
+{fld('aa-2','OTP 6자리','text','000000',otph)}
+{pb1('변경 요청')}
+{toad}""",1090,zone='관리 콘솔 · 9444',second=f"""{hd('잠금 해제 승인','비밀번호나 OTP를 여러 번 틀려 막힌 것을 기다리지 않고 풉니다. 본인이 틀린 것이 맞는지 먼저 확인하세요.')}
+{drows([('대상 계정','오○○ · oh.san@[회사 도메인]'),('지금 역할','운영자'),('막힌 곳','198.51.100.7 · 12-24 09:46까지'),('승인하는 사람',mono('kim.storage'))])}
+{fld('aa-3','OTP 6자리','text','000000',otph)}
+{pb1('잠금 해제')}
+{toad}""",note='설명: 역할 변경, 결재 권한 변경, MFA 초기화, 계정 잠금, 잠금 해제가 모두 이 모양입니다. 앞의 셋은 요청으로 올라가 결재자 2명을 기다리고, 잠금은 사유만 받고 바로 적용되며, 잠금 해제는 결재자 1명이 OTP로 승인합니다.')
+def pnl(h,rows,ex=''): return f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">{h}</div>'+''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in rows)+ex+'</div>'
+def pgrid(x): return f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start">{x}</div>'
+def swrap(*b): return '<div style="display: flex; flex-wrap: wrap; gap: 8px">'+''.join(b)+'</div>'
+body=sec('사용자 상세 · han.dr',pgrid(
+ pnl('계정 정보',[('이름','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('전화번호','[전화번호]'),('접속 IP',mono('10.20.2.31')),('역할','운영자'),('상태','정상')])
+ +pnl('결재를 기다리는 요청',[(mono('C-0013'),'역할 추가 · 1 / 2')])
+ +pnl('조치',[],swrap(btn('역할 변경'),btn('결재 권한 부여'),btn('MFA 초기화'),btn('계정 잠금','r'))+nt('역할 변경, 결재 권한 변경, MFA 초기화는 요청으로 올라가 결재자 2명의 승인을 기다립니다. 접속 IP는 본인이 포털에서 바꿔 달라고 요청합니다.'))),
+ '사용자 표에서 계정을 누르면 표 아래에 열립니다. 이름, 전화번호, 접속 IP는 누른 계정 것만 보여 줍니다. 조치 단추는 보안 관리자에게만 보입니다.')
+body+=sec('사용자 상세 · oh.san · 비밀번호를 여러 번 틀린 계정',pgrid(
+ pnl('계정 정보',[('이름','오○○ · 스토리지운영팀'),('계정 (이메일)','oh.san@[회사 도메인]'),('접속 IP',mono('10.20.1.22')),('상태',chip('비밀번호 실패 · PC 일부 차단','a')),('막힌 곳','198.51.100.7 · 12-24 09:46까지')])
+ +pnl('조치',[],swrap(btn('잠금 해제'))+nt('결재 권한이 있는 사람에게 보이는 모습입니다. OTP로 승인합니다.'))),
+ '비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다. 비밀번호를 맞힌 뒤의 OTP나 인증번호를 5번 틀리면 계정 전체가 15분 잠깁니다. 횟수와 시간은 가정한 값입니다.')
+P.append(page('UserDetail','사용자 상세','사용자 상세','사용자 · 역할 화면에서 계정을 눌렀을 때 표 아래에 열리는 부분만 그렸습니다. 화면의 나머지는 "사용자와 역할" 보드와 같습니다.',body,866))
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1049,7 +1132,8 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Decide','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
- ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
+ ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

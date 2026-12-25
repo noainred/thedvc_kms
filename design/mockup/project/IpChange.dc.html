@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>접속 IP 변경 신청</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1010px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">포털 · 8443</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">접속 IP 변경 신청</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">장비 접속 화면과 관리 콘솔에 들어올 PC의 주소를 바꿉니다. 결재자 1명이 승인하면 바뀌고, 그때까지는 지금 IP를 그대로 씁니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">지금 IP</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">10.20.1.15</span></span></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="ic-1" style="font-size: 13px; font-weight: 500">새 접속 IP</label><input id="ic-1" type="text" placeholder="10.20.2.31" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">고정 IP 1개. 범위(10.20.2.0/24)는 받지 않습니다</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="ic-2" style="font-size: 13px; font-weight: 500">사유</label><textarea id="ic-2" rows="3" placeholder="자리 이동, PC 교체 등" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical"></textarea><span style="font-size: 12px; color: #4B5563">결재자에게 보이고 감사 로그에 남습니다</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="ic-3" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="ic-3" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">신청</button>
+<a href="MfaSettings.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">내 보안 설정으로 돌아가기</a>
+</main>
+<section aria-label="거부할 때" style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">포털 · 8443</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">신청이 접수됐습니다</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">접수 완료 메일을 보냈습니다. 아래 결재자 중 1명이 승인하면 접속 IP가 바뀝니다.</p></div>
+<div style="padding: 12px 16px 2px; border-radius: 8px; background: #F4F5F7"><div style="font-size: 13px; color: #4B5563; padding-bottom: 8px">결재자 · 이 중 1명이 승인해야 합니다</div><div style="display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid #DFE3EA; font-size: 14px; line-height: 1.5"><span style="font-weight: 500">정○○ · 감사자</span><span>jung.ciso@[회사 도메인] · [전화번호]</span></div><div style="display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid #DFE3EA; font-size: 14px; line-height: 1.5"><span style="font-weight: 500">박○○ · 보안 관리자 · 키 관리자</span><span>park.sec@[회사 도메인] · [전화번호]</span></div></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">번호</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">C-0012</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">상태</span><span style="text-align: right"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">승인 대기 · 0 / 1</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">새 IP</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">10.20.2.77</span></span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">만료</span><span style="text-align: right">7일 뒤 (12-31)</span></div></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">승인되기 전까지는 지금 IP로만 들어올 수 있습니다. 승인되면 이전 IP에서는 들어올 수 없고, 관리 콘솔에 로그인돼 있던 것도 끝납니다.</p>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 15px; font-weight: 500">내 보안 설정으로</button>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 992px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안에는 단추만 있었습니다. 계정 신청과 접수 확인 화면의 모양을 따랐습니다. 신청한 뒤에는 내 보안 설정에 "내 변경 요청" 표가 나와 상태와 거부 사유를 볼 수 있습니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1010}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
