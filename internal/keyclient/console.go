@@ -111,6 +111,7 @@ type Delivery struct {
 	State string    `json:"state"` // queued, retrying, sent, failed
 	Tries int       `json:"tries"`
 	At    time.Time `json:"at"`
+	Again bool      `json:"again"` // it failed and can be sent once more
 }
 
 // Requests lists the applications, newest first, and counts those whose

@@ -237,7 +237,15 @@ func TestRoleChange(t *testing.T) {
 	want(t, err, ErrState) // the roles it has
 	// The only auditor stays one.
 	_, err = r.ask(park, Change{Kind: ChangeRoles, Subject: jung, Roles: []string{RoleSecurity}, Reason: "x"})
-	want(t, err, ErrState)
+	if Reason(err) != "last.auditor" {
+		t.Fatalf("the only auditor becoming something else: %v (%q)", err, Reason(err))
+	}
+	// So does the only security administrator: nobody else could ask for
+	// the role to be given again.
+	_, err = r.ask(park, Change{Kind: ChangeRoles, Subject: park, Roles: []string{RoleKeyAdmin}, Reason: "x"})
+	if Reason(err) != "last.security" {
+		t.Fatalf("the only security administrator becoming something else: %v (%q)", err, Reason(err))
+	}
 	// Changing an approver's roles takes two approvers besides the one
 	// who asks and the one it is about. With three there is one.
 	_, err = r.ask(park, Change{Kind: ChangeRoles, Subject: kim, Roles: []string{RoleUser}, Reason: "x"})
@@ -322,7 +330,9 @@ func TestNobodyDecidesOnTheirOwnAccount(t *testing.T) {
 		t.Fatal("kim kept the approval right")
 	}
 	_, err = r.ask(park, Change{Kind: ChangeApprover, Subject: han, Grant: false, Reason: "x"})
-	want(t, err, ErrState)
+	if Reason(err) != "last.approver" {
+		t.Fatalf("fewer than three approvers: %v (%q)", err, Reason(err))
+	}
 }
 
 func TestMFAReset(t *testing.T) {
@@ -494,6 +504,9 @@ func TestMailDelivery(t *testing.T) {
 		t.Fatalf("resend with nothing failed: %v", err)
 	}
 	r.d.MailReport(receipt, MailFailed, 3)
+	if dl := r.delivery(reqMails(), MailReceipt, han); dl.State != MailFailed || !dl.Again {
+		t.Fatalf("after three tries: %+v", dl)
+	}
 	// The operators are told once, about the request and not the address.
 	if m := r.mail(MailUndelivered, kim); m.Request != id || m.Failed != MailReceipt {
 		t.Fatalf("notice: %+v", m)
@@ -645,5 +658,57 @@ func TestWithoutTheAuditLogNoChangeIsMade(t *testing.T) {
 	}
 	if _, err := r.d.RequestChange(portal, DoorConsole, jung, r.otp(jung), Change{Kind: ChangeIP, IP: "10.20.1.99", Reason: "x"}); err == nil {
 		t.Fatal("a request without the audit log was accepted")
+	}
+}
+
+// A mail that carried a code is not sent again; a new code is, and then
+// it no longer matters whether the first one arrived.
+func TestAFailedCodeIsReplaced(t *testing.T) {
+	r := ready(t)
+	id := r.received().ID
+	for _, who := range []string{jung, park} {
+		if _, err := r.d.Approve(portal, id, who, r.otp(who)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mails := func() []Delivery {
+		list, _, err := r.d.Requests()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list[0].Mails
+	}
+	r.d.MailReport(r.mail(MailApproved, han), MailFailed, 3)
+	if dl := r.delivery(mails(), MailApproved, han); dl.State != MailFailed || dl.Again {
+		t.Fatalf("the approval mail: %+v", dl)
+	}
+	if err := r.d.ResendActivation(portal, park, han); err != nil {
+		t.Fatal(err)
+	}
+	for _, dl := range mails() {
+		if dl.Kind == MailApproved {
+			t.Fatalf("the void code is still followed: %+v", dl)
+		}
+	}
+	if dl := r.delivery(mails(), MailActivationCode, han); dl.State != MailQueued {
+		t.Fatalf("the new code: %+v", dl)
+	}
+}
+
+func TestTheLastApproverIsNotLocked(t *testing.T) {
+	r := ready(t)
+	for _, who := range []string{jung, kim} {
+		if err := r.d.Lock(portal, park, who, "확인 중"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.d.Lock(portal, park, park, "확인 중"); Reason(err) != "last.approver" {
+		t.Fatalf("the last approver was locked: %v", err)
+	}
+	if err := r.d.Unlock(portal, park, r.otp(park), jung); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Lock(portal, park, park, "확인 중"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -165,12 +165,13 @@ type deliveryOut struct {
 	State string    `json:"state"`
 	Tries int       `json:"tries,omitempty"`
 	At    time.Time `json:"at"`
+	Again bool      `json:"again,omitempty"` // it failed and can be sent once more
 }
 
 func mailsOut(list []account.Delivery) []deliveryOut {
 	out := make([]deliveryOut, 0, len(list))
 	for _, dl := range list {
-		out = append(out, deliveryOut{dl.Kind, dl.To, dl.State, dl.Tries, dl.At})
+		out = append(out, deliveryOut{dl.Kind, dl.To, dl.State, dl.Tries, dl.At, dl.Again})
 	}
 	return out
 }

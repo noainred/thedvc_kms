@@ -301,6 +301,7 @@ func TestBootstrap(t *testing.T) {
 	for name, admins := range map[string][]Admin{
 		"two approvers":  change(func(a []Admin) []Admin { a[2].Approver = false; return a }),
 		"no auditor":     change(func(a []Admin) []Admin { a[0].Roles = []string{RoleUser}; return a }),
+		"no security":    change(func(a []Admin) []Admin { a[1].Roles = []string{RoleKeyAdmin}; return a }),
 		"auditor plus":   change(func(a []Admin) []Admin { a[0].Roles = []string{RoleAuditor, RoleUser}; return a }),
 		"foreign domain": change(func(a []Admin) []Admin { a[1].Email = "park@elsewhere.example"; return a }),
 		"listed twice":   change(func(a []Admin) []Admin { return append(a, a[0]) }),

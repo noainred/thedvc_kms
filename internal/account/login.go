@@ -365,6 +365,11 @@ func (d *Directory) ResendActivation(a kms.Actor, by, email string) error {
 			m.Request = acct.Request
 		}
 		out.mails = []Mail{m}
+		// The codes mailed before are void, and so is what is noted about
+		// whether they arrived.
+		if err := forgetCodes(tx, email); err != nil {
+			return outcome{}, err
+		}
 		return out, put(tx, storage.BucketAccounts, email, acct)
 	})
 }
@@ -396,6 +401,18 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 		if acct.State == StateLocked {
 			out.result = fmt.Errorf("%w: %s is locked already", ErrState, email)
 			return out, nil
+		}
+		if acct.usable() && acct.Approver {
+			// Only an approver unlocks. With the last one locked nobody
+			// could open any account again.
+			others, err := countOthers(tx, email, func(o *account) bool { return o.Approver })
+			if err != nil {
+				return outcome{}, err
+			}
+			if others == 0 {
+				out.result = invalidAs("last.approver", "%s is the only approver left; nobody could unlock it", email)
+				return out, nil
+			}
 		}
 		acct.Before, acct.State, acct.LockReason = acct.State, StateLocked, reason
 		// Whoever is logged in as this account is logged in no longer.

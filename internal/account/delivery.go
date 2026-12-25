@@ -42,6 +42,24 @@ type Delivery struct {
 	State   string    `json:"state"`
 	Tries   int       `json:"tries,omitempty"`
 	At      time.Time `json:"at"` // of the last change of State
+
+	// Again says that ResendMail would send it once more. It is worked
+	// out when the list is read.
+	Again bool `json:"-"`
+}
+
+// carriesCode are the kinds of followed mail that hold an activation code.
+var carriesCode = map[string]bool{MailApproved: true, MailActivationCode: true, MailMFAReset: true}
+
+// forgetCodes drops what is noted about mails that carried an activation
+// code to the address.
+func forgetCodes(tx *storage.Tx, to string) error {
+	return each(tx, storage.BucketAcctAux, auxMail, func(key string, dl *Delivery) error {
+		if dl.To != to || !carriesCode[dl.Kind] {
+			return nil
+		}
+		return tx.Delete(storage.BucketAcctAux, key)
+	})
 }
 
 // tracked reports whether the delivery of a mail is followed.
@@ -69,6 +87,13 @@ func queue(tx *storage.Tx, mails []Mail, now time.Time) error {
 func deliveries(tx *storage.Tx) (map[string][]Delivery, error) {
 	out := map[string][]Delivery{}
 	err := each(tx, storage.BucketAcctAux, auxMail, func(_ string, dl *Delivery) error {
+		if dl.State == MailFailed {
+			_, ok, err := again(tx, *dl)
+			if err != nil {
+				return err
+			}
+			dl.Again = ok
+		}
 		out[dl.Request] = append(out[dl.Request], *dl)
 		return nil
 	})

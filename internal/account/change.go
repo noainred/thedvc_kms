@@ -138,19 +138,18 @@ func (c *change) fits(tx *storage.Tx, subj *account) error {
 		if sameSet(subj.Roles, c.Roles) {
 			return fmt.Errorf("%w: those are the account's roles already", ErrState)
 		}
-		if subj.usable() && hasRole(RoleAuditor)(subj) && !hasRole(RoleAuditor)(&account{Roles: c.Roles}) {
-			others := 0
-			err := each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {
-				if o.Email != subj.Email && o.usable() && hasRole(RoleAuditor)(o) {
-					others++
-				}
-				return nil
-			})
+		// Without an auditor nobody watches; without a security
+		// administrator nobody can ask for a role to be given again.
+		for _, role := range []string{RoleAuditor, RoleSecurity} {
+			if !subj.usable() || !hasRole(role)(subj) || hasRole(role)(&account{Roles: c.Roles}) {
+				continue
+			}
+			others, err := countOthers(tx, subj.Email, hasRole(role))
 			if err != nil {
 				return err
 			}
 			if others == 0 {
-				return fmt.Errorf("%w: %s is the only auditor", ErrState, subj.Email)
+				return invalidAs("last."+role, "%s is the only account in use with the role %s", subj.Email, role)
 			}
 		}
 	case ChangeApprover:
@@ -163,7 +162,7 @@ func (c *change) fits(tx *storage.Tx, subj *account) error {
 				return err
 			}
 			if len(as)-1 < MinApprovers {
-				return fmt.Errorf("%w: at least %d people must hold the approval right", ErrState, MinApprovers)
+				return invalidAs("last.approver", "at least %d people must hold the approval right", MinApprovers)
 			}
 		}
 	case ChangeMFAReset:
@@ -176,6 +175,18 @@ func (c *change) fits(tx *storage.Tx, subj *account) error {
 		return invalidAs("kind", "%q is not a kind of change", c.Kind)
 	}
 	return nil
+}
+
+// countOthers counts the accounts in use, other than one, that match.
+func countOthers(tx *storage.Tx, except string, match func(*account) bool) (int, error) {
+	n := 0
+	err := each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {
+		if o.Email != except && o.usable() && match(o) {
+			n++
+		}
+		return nil
+	})
+	return n, err
 }
 
 // deciders lists the approvers who may decide a change: everyone who

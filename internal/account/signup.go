@@ -131,7 +131,7 @@ func (d *Directory) Bootstrap(a kms.Actor, admins []Admin) error {
 	var accts []*account
 	var codes []issued
 	seen := map[string]bool{}
-	nApprovers, nAuditors := 0, 0
+	nApprovers, nAuditors, nSecurity := 0, 0, 0
 	for _, ad := range admins {
 		email, name, phone, ip, err := d.person(ad.Email, ad.Name, ad.Phone, ad.IP)
 		if err != nil {
@@ -150,6 +150,9 @@ func (d *Directory) Bootstrap(a kms.Actor, admins []Admin) error {
 		if len(ad.Roles) == 1 && ad.Roles[0] == RoleAuditor {
 			nAuditors++
 		}
+		if hasRole(RoleSecurity)(&account{Roles: ad.Roles}) {
+			nSecurity++
+		}
 		accts = append(accts, &account{
 			Email: email, Name: name, Phone: phone, IP: ip, Roles: append([]string{}, ad.Roles...),
 			Approver: ad.Approver, State: StateActivating, Request: "setup", Created: now,
@@ -160,6 +163,10 @@ func (d *Directory) Bootstrap(a kms.Actor, admins []Admin) error {
 	}
 	if nAuditors < 1 {
 		return invalid("at least one auditor is required")
+	}
+	if nSecurity < 1 {
+		// Only a security administrator asks for a role to be given.
+		return invalid("at least one security administrator is required")
 	}
 	for _, acct := range accts {
 		is, err := d.newActivation(a, acct.Email)
