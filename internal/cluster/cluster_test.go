@@ -888,14 +888,9 @@ func TestPromote(t *testing.T) {
 	was, err := s.node.log.roll()
 	must(t, err)
 
-	// It is broken off right after it was decided, and done at the next
-	// start.
 	s.down()
 	s.files()
-	log, err := openLog(filepath.Join(s.dir, fileLog))
-	must(t, err)
-	must(t, log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, promotion{Event: ev}) }))
-	must(t, log.Close())
+	must(t, Promote(s.config(), ev))
 	s.up()
 	leader(t, s)
 	if s.get("k") != "1" || s.get("before") != "the cluster" {

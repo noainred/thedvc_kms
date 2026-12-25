@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
@@ -456,6 +459,25 @@ func TestClusterPromotion(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// The power goes just after it was begun. It takes the same people once
+	// more then.
+	s.stop()
+	db, err := bolt.Open(filepath.Join(s.dir, "data", "cluster.db"), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("meta")).Put([]byte("promote"), []byte(`{"event":{"Actor":"root","Action":"cluster.promote","Outcome":"ok","Detail":{"reason":"주 리전 침수"}},"at":"2026-12-25T10:00:00Z"}`))
+	}), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	s.up()
+	waitFor(t, "it says so", func() bool {
+		return strings.Contains(s.cluster().View.Halted, "order it once more with \"kmsd cluster promote\"")
+	})
+	if s.a.do("GET", "/v1/keys", nil, nil) == nil {
+		t.Error("it works although it was broken off")
+	}
 	var text2 string
 	waitFor(t, "the others are not seen any more", func() bool {
 		text2, err = s.run(in("주 리전 화재", "promote", shares[2:]...), "promote")
@@ -485,6 +507,9 @@ func TestClusterPromotion(t *testing.T) {
 	}
 	if _, err := audit.Verify(bytes.NewReader(raw), nil); err != nil {
 		t.Error(err)
+	}
+	if n := bytes.Count(raw, []byte(`"cluster.promote.unfinished"`)); n != 1 || !bytes.Contains(raw, []byte("주 리전 침수")) {
+		t.Errorf("that it was broken off is on record %d times", n)
 	}
 	if !bytes.Contains(raw, []byte(`"shares":"3,4,5"`)) || !bytes.Contains(raw, []byte("주 리전 화재")) || bytes.Contains(raw, []byte(shares[3])) {
 		t.Error("the record of it is not as it should be")

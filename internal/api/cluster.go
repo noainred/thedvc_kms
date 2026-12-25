@@ -134,6 +134,9 @@ func (s *Server) clusterRoutes(add func(pattern, perm string, keyScoped bool, h 
 			// does the only one of a cluster. One that was taken out of a
 			// cluster has nobody who could approve.
 			v, member := s.cluster.View(r.Context())
+			if member && v.Leader == v.Name && len(v.Members) > 1 {
+				return nil, fmt.Errorf("%w: this key node leads others; hand the lead over first, and have this one taken out there", kms.ErrInvalid)
+			}
 			if (!member || v.Alone()) && s.core.Status().Initialized {
 				if reason, by, err = decided(c, in, "discard"); err != nil {
 					return nil, err

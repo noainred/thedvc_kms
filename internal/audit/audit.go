@@ -49,6 +49,10 @@ type Event struct {
 	Target  string
 	Outcome string
 	Detail  map[string]string
+	// Happened says that it has happened already, whatever becomes of the
+	// record. It is not in the entry. A log that is one of several has to
+	// know: see package cluster.
+	Happened bool `json:",omitempty"`
 }
 
 // Entry is one line of the log.

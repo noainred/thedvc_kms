@@ -433,6 +433,7 @@ func (c *Core) Seal(a Actor) error {
 // Only the key the audit log is signed with stays until then.
 func (c *Core) sealAnd(ev audit.Event) error {
 	c.dropKeys()
+	ev.Happened = true
 	_, err := c.log.Append(ev)
 	c.dropSigner()
 	if err == nil {

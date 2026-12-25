@@ -340,13 +340,16 @@ func (n *Node) admit(ctx context.Context, pin, from string, in joinRequest) (a a
 	if _, err := n.cfg.Audit.Append(audit.Event{Actor: "system", Action: "cluster.join", Target: m.Name, Outcome: audit.OutcomeOK, Detail: detail}); err != nil {
 		return nil, err
 	}
-	if err := undecided(n.raft.AddNonvoter(m.id(), m.target(), 0, slow).Error()); err != nil {
+	added := n.raft.AddNonvoter(m.id(), m.target(), 0, slow)
+	if err := undecided(added.Error()); err != nil {
 		// If the lead was lost over it, the next leader may still take it in
 		// and will tell people. This one will not get to know that it did.
 		n.cfg.Audit.Append(audit.Event{Actor: "system", Action: storage.Undone("cluster.join", err), Target: m.Name, Outcome: audit.OutcomeError, Detail: map[string]string{"error": err.Error(), "key": m.Pin}})
 		return nil, fmt.Errorf("cluster: taking it in: %w", err)
 	}
-	if list, err = n.log.roll(); err != nil {
+	// The list as it was decided. The last one in the log may be of a
+	// change that never comes about.
+	if list, err = n.log.rollAt(added.Index()); err != nil {
 		return nil, err
 	}
 	n.cfg.Logf("cluster: %s at %s came in", m.Name, m.Address)
@@ -751,7 +754,7 @@ func (n *Node) Around(ctx context.Context) Around { return n.peers.around(ctx) }
 // theirs is what the leader records for a member that does not lead: what
 // was done there and nowhere else. The leader does everything else itself.
 var theirs = []string{"sys.unseal", "sys.unseal.share", "sys.unseal.reset", "sys.seal", "sys.share.show", "sys.quorum", "api.denied", "audit.recovered",
-	"cluster.log.other", "cluster.not-done", "cluster.member.told", "cluster.promote.refused", "cluster.discard"}
+	"cluster.log.other", "cluster.not-done", "cluster.member.told", "cluster.promote.refused", "cluster.promote.unfinished", "cluster.discard"}
 
 // passes says whether the leader records what happened at another member:
 // what that did, and what one that lost the lead has to add about its last
@@ -866,7 +869,7 @@ func (n *Node) answer(quit <-chan struct{}) {
 			}
 			return nil, invalid("%s asked for too many records at once", m.Name)
 		}
-		return n.cfg.Audit.Append(ev)
+		return n.recordFor(ev)
 	})
 	add("POST /v1/join", true, func(r *http.Request, _ Member, pin string) (any, error) {
 		var in joinRequest

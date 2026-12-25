@@ -122,6 +122,25 @@ func (l *logFile) roll() (roll, error) {
 	return r, err
 }
 
+// rollAt returns the list of members that the entry with that number made.
+func (l *logFile) rollAt(index uint64) (roll, error) {
+	var e raft.Log
+	if err := l.GetLog(index, &e); errors.Is(err, raft.ErrLogNotFound) {
+		// It was cut off since. What stands for it was decided too.
+		m, err := l.snap()
+		if err != nil || m == nil || m.Index < index {
+			return roll{}, errors.Join(err, errors.New("cluster: the list of members is not in the replicated log"))
+		}
+		return roll{m.MembersI, members(m.Members)}, nil
+	} else if err != nil {
+		return roll{}, fmt.Errorf("cluster: the list of members: %w", err)
+	}
+	if e.Type != raft.LogConfiguration {
+		return roll{}, fmt.Errorf("cluster: entry %d is not a list of members", index)
+	}
+	return roll{index, members(raft.DecodeConfiguration(e.Data))}, nil
+}
+
 func openLog(path string) (*logFile, error) {
 	db, err := bolt.Open(path, 0o600, &logOptions)
 	if err != nil {

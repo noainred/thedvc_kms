@@ -216,6 +216,12 @@ func TestClusterDiscard(t *testing.T) {
 	}
 	g.in, g.view, g.did = true, cluster.View{Leader: "kms-kr-01", Members: []cluster.Seen{self}}, nil
 	in["approval"] = map[string]string{"email": jung, "otp": n.NextOTP(jung)}
+	// One that leads others is told so before the OTP is used up.
+	g.view.Members = []cluster.Seen{self, other}
+	if status, out := call(t, n, "", "POST", "/v1/cluster/join", in); status != 400 || !strings.Contains(fmt.Sprint(out), "hand the lead over") || len(g.did) != 0 {
+		t.Errorf("one that leads, with an approver: %d %v %v", status, out, g.did)
+	}
+	g.view.Members = []cluster.Seen{self}
 	if status, out := call(t, n, "", "POST", "/v1/cluster/join", in); status != 200 || g.by != jung {
 		t.Errorf("with an approver: %d %v %+v", status, out, g)
 	}

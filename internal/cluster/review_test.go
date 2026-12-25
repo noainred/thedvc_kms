@@ -314,7 +314,7 @@ func TestStrangersKnock(t *testing.T) {
 	p.sees(func() (string, bool) { return "", false }) // it has just started
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
-	prt := newPort(ln, Member{Name: b.name, Address: b.addr, Pin: own.Pin}, p, func() bool { return false }, func(string, ...any) {})
+	prt := newPort(ln, Member{Name: b.name, Address: b.addr, Pin: own.Pin}, p, func() bool { return false }, false, func(string, ...any) {})
 	defer prt.close()
 	c.w.set(true)
 	defer c.w.set(false)
@@ -418,8 +418,45 @@ func TestRecordsAreLimited(t *testing.T) {
 	}
 }
 
+// breakOff leaves a promotion of the key node, which is down, at one of its
+// steps, as a crash does.
+func (b *box) breakOff(step string, ev audit.Event) {
+	b.t.Helper()
+	b.files()
+	cfg := b.config()
+	log, err := openLog(filepath.Join(b.dir, fileLog))
+	must(b.t, err)
+	p := promotion{Event: ev, At: time.Now()}
+	must(b.t, log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, p) }))
+	for _, s := range []struct {
+		name string
+		do   func() error
+	}{
+		{"asked", func() error { return nil }},
+		{"drained", func() error { return drain(cfg, log) }},
+		{"counted", func() error { return log.update(func(tx *bolt.Tx) error { return p.collect(tx, b.audit) }) }},
+		{"recorded", func() error {
+			for _, ev := range p.Due {
+				if _, err := b.audit.Append(ev); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"no place", func() error { return b.store.ForgetPlace() }},
+	} {
+		must(b.t, s.do())
+		if s.name == step {
+			break
+		}
+	}
+	must(b.t, log.Close()) // the power is gone here
+	b.store.Close()
+	b.audit.Close()
+}
+
 // A crash between any two steps of a promotion leaves a key node that
-// starts. It may be the last one there is.
+// starts, waits, and can be promoted again. It may be the last one there is.
 func TestPromoteAfterCrash(t *testing.T) {
 	for _, step := range []string{"asked", "drained", "counted", "recorded", "no place"} {
 		t.Run(step, func(t *testing.T) {
@@ -433,37 +470,36 @@ func TestPromoteAfterCrash(t *testing.T) {
 			for _, x := range list {
 				x.down()
 			}
-			b.files()
-			cfg := b.config()
 			log, err := openLog(filepath.Join(b.dir, fileLog))
 			must(t, err)
-			p := promotion{Event: audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK}}
-			write := func() {
-				must(t, log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, p) }))
-			}
-			write()
-			for _, s := range []struct {
-				name string
-				do   func()
-			}{
-				{"asked", func() {}},
-				{"drained", func() { must(t, drain(cfg, log)) }},
-				{"counted", func() { last, _ := b.audit.Head(); p.Seq = last + 1; write() }},
-				{"recorded", func() { b.audit.SetReplicator(nil); _, err := b.audit.Append(p.Event); must(t, err) }},
-				{"no place", func() { must(t, b.store.ForgetPlace()) }},
-			} {
-				s.do()
-				if s.name == step {
-					break
+			must(t, log.update(func(tx *bolt.Tx) error {
+				return writeMeta(tx, keyNotes, []audit.Event{{Actor: "root", Action: "sys.seal", Target: "waited", Outcome: audit.OutcomeOK}})
+			}))
+			must(t, log.Close())
+			ev := audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": "first"}}
+			b.breakOff(step, ev)
+			for range 2 {
+				b.again()
+				until(t, "it waits", func() bool { return errors.Is(b.node.Halted(), ErrUnfinished) })
+				if b.put("k4", "2") == nil {
+					t.Error("it works")
 				}
+				b.down()
 			}
-			must(t, log.Close()) // the power is gone here
-			b.store.Close()
-			b.audit.Close()
-			b.again()
+			b.files()
+			ev.Detail = map[string]string{"reason": "second"}
+			must(t, Promote(b.config(), ev))
+			b.up()
 			leader(t, b)
-			if n := strings.Count(b.log(), `"cluster.promote"`); n != 1 {
-				t.Errorf("%d records of it", n)
+			// The first one is on record as done if it had got that far.
+			first := 1
+			if step == "asked" || step == "drained" {
+				first = 0
+			}
+			for text, want := range map[string]int{`"cluster.promote"`: first + 1, `"cluster.promote.unfinished"`: 1, `"waited"`: 1, `"second"`: 1, `"first"`: first + 1} {
+				if n := strings.Count(b.log(), text); n != want {
+					t.Errorf("%d records of %s, want %d", n, text, want)
+				}
 			}
 			if b.get("k4") != "1" {
 				t.Error("something was lost")
@@ -893,38 +929,160 @@ func TestRemovedAfterOthersWereBuiltAnew(t *testing.T) {
 	}
 }
 
-// A promotion was broken off, and then the others were brought back
-// instead. It must not go on by itself beside them, now or later.
-func TestBrokenPromotionIsVoid(t *testing.T) {
+// The power went during a promotion and is back everywhere, here a moment
+// before it is at the others. The one that was to go on alone does not,
+// takes no part, and says who had wanted what. Once the others are gone
+// for good it can be promoted after all.
+func TestBrokenPromotionWaits(t *testing.T) {
+	for _, step := range []string{"asked", "recorded"} {
+		t.Run(step, func(t *testing.T) {
+			list := three(t)
+			a := leader(t, list...)
+			b, c := others(a, list)[0], others(a, list)[1]
+			must(t, a.put("k", "all"))
+			same(t, list...)
+			for _, x := range list {
+				x.down()
+			}
+			ev := audit.Event{Actor: "root", Source: "admin socket", Action: "cluster.promote", Outcome: audit.OutcomeOK, Detail: map[string]string{"reason": "fire"}}
+			c.breakOff(step, ev)
+			c.again()
+			time.Sleep(50 * time.Millisecond)
+			a.again()
+			b.again()
+			l := leader(t, a, b)
+			must(t, l.put("k", "cluster"))
+			until(t, "it waits", func() bool { return errors.Is(c.node.Halted(), ErrUnfinished) })
+			until(t, "it is on record", func() bool { return strings.Contains(l.log(), `"cluster.promote.unfinished"`) })
+			if !strings.Contains(l.log(), `"fire"`) || strings.Contains(l.log(), `"cluster.promote"`) {
+				t.Error("the record does not say what happened")
+			}
+			if c.put("k", "alone") == nil || c.leading.Load() {
+				t.Error("two originals")
+			}
+			// It has no vote to give: what it holds may be more than was decided.
+			others(l, []*box{a, b})[0].down()
+			until(t, "nobody leads", func() bool { return !l.node.IsLeader() })
+			time.Sleep(10 * quick.election)
+			if a.node.IsLeader() || b.node.IsLeader() {
+				t.Error("it voted")
+			}
+			l.down()
+			c.down()
+			c.files()
+			ev.Detail = map[string]string{"reason": "flood"}
+			must(t, Promote(c.config(), ev))
+			c.up()
+			leader(t, c)
+			if c.get("k") != "all" || !strings.Contains(c.log(), `"flood"`) {
+				t.Errorf("k = %q", c.get("k"))
+			}
+			must(t, c.put("k", "alone"))
+		})
+	}
+}
+
+// It does not even take part while it starts: what it is sent then would be
+// between what it had and what it records itself.
+func TestBrokenPromotionIsApart(t *testing.T) {
 	list := three(t)
 	a := leader(t, list...)
 	b, c := others(a, list)[0], others(a, list)[1]
 	same(t, list...)
 	c.down()
+	c.breakOff("asked", audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK})
+	must(t, leader(t, a, b).put("k", "cluster"))
 	c.files()
-	log, err := openLog(filepath.Join(c.dir, fileLog))
+	cfg := c.config()
+	var err error
+	cfg.ln, err = net.Listen("tcp", c.addr)
 	must(t, err)
-	must(t, log.update(func(tx *bolt.Tx) error {
-		return writeMeta(tx, keyPromote, promotion{Event: audit.Event{Actor: "root", Action: "cluster.promote", Outcome: audit.OutcomeOK}})
-	}))
-	must(t, log.Close())
+	n, err := Open(cfg)
+	must(t, err)
+	was, err := n.log.LastIndex()
+	must(t, err)
+	time.Sleep(20 * quick.election)
+	if is, err := n.log.LastIndex(); err != nil || is != was {
+		t.Errorf("it was given entries %d to %d: %v", was+1, is, err)
+	}
+	// It does say how it is.
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if err := leader(t, a, b).node.peers.ask(ctx, n.own, "GET", "/v1/status", nil, nil); err != nil {
+		t.Error(err)
+	}
+	ended, end := context.WithCancel(context.Background())
+	end()
+	n.Run(ended)
 	c.store.Close()
 	c.audit.Close()
-	must(t, leader(t, a, b).put("k", "cluster"))
-	c.again()
-	until(t, "it stops", func() bool { return c.node.Halted() != nil })
-	if err := c.put("k", "alone"); err == nil {
-		t.Error("two originals")
+	c.store = nil
+}
+
+// What has happened is never said not to have been done, whoever records it
+// and whatever goes wrong then.
+func TestHappenedStays(t *testing.T) {
+	seal := audit.Event{Actor: "root", Source: "admin socket", Action: "sys.seal", Outcome: audit.OutcomeOK, Happened: true}
+	for name, do := range map[string]func(a, b *box){
+		"at another one": func(a, b *box) {
+			// As kms.Core.Seal does.
+			if _, err := b.audit.Append(seal); err != nil {
+				b.audit.Later(seal)
+			}
+		},
+		"waited at another one": func(a, b *box) { b.audit.Later(seal) },
+		"waited at the leader":  func(a, b *box) { a.audit.Later(seal) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			list := three(t)
+			a := leader(t, list...)
+			b, c := others(a, list)[0], others(a, list)[1]
+			same(t, list...)
+			a.audit.Close() // it takes nothing any more, and the others do
+			do(a, b)
+			until(t, "it is on record", func() bool { return strings.Contains(c.log(), `"sys.seal"`) })
+			time.Sleep(4 * time.Second)
+			if strings.Contains(c.log(), `"cluster.not-done"`) {
+				t.Errorf("it is said not to have been done:\n%s", c.log())
+			}
+			if n := strings.Count(c.log(), `"sys.seal"`); n > 2 {
+				t.Errorf("%d records of it", n)
+			}
+		})
 	}
-	must(t, leader(t, a, b).put("k", "cluster 2"))
-	// The others being gone for a moment changes nothing.
-	c.down()
-	a.down()
-	b.down()
-	c.again()
-	until(t, "it stops again", func() bool { return c.node.Halted() != nil })
-	if c.leading.Load() || strings.Contains(c.log(), "cluster.promote") {
-		t.Error("it went on alone")
+}
+
+// Whoever comes in is given the list that was decided, and not a later one
+// that may never be.
+func TestListAsDecided(t *testing.T) {
+	b := newBox(t, "kms-kr-01")
+	must(t, Begin(b.config()))
+	log, err := openLog(filepath.Join(b.dir, fileLog))
+	must(t, err)
+	defer log.Close()
+	pin := func(c string) string { return strings.Repeat(c, 64) }
+	entry := func(i uint64, names ...string) *raft.Log {
+		var c raft.Configuration
+		for j, name := range names {
+			m := Member{Name: name, Address: fmt.Sprintf("10.0.0.%d:8201", j+1), Pin: pin(fmt.Sprint(j))}
+			c.Servers = append(c.Servers, raft.Server{ID: m.id(), Address: m.target()})
+		}
+		return &raft.Log{Index: i, Term: 1, Type: raft.LogConfiguration, Data: raft.EncodeConfiguration(c)}
+	}
+	must(t, log.StoreLogs([]*raft.Log{entry(2, "a", "b"), entry(3, "a"), {Index: 4, Term: 1, Type: raft.LogNoop}}))
+	if r, err := log.roll(); err != nil || r.Index != 3 || len(r.Members) != 1 {
+		t.Errorf("the last one: %+v %v", r, err)
+	}
+	if r, err := log.rollAt(2); err != nil || r.Index != 2 || len(r.Members) != 2 || r.Members[1].Name != "b" {
+		t.Errorf("the one that was decided: %+v %v", r, err)
+	}
+	if r, err := log.rollAt(1); err != nil || len(r.Members) != 1 || r.Members[0].Name != b.name {
+		t.Errorf("the one it began with: %+v %v", r, err)
+	}
+	for _, i := range []uint64{4, 5} {
+		if r, err := log.rollAt(i); err == nil {
+			t.Errorf("entry %d is a list: %+v", i, r)
+		}
 	}
 }
 

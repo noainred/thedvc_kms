@@ -577,6 +577,8 @@ type port struct {
 	peers *peers
 	// guest reports whether somebody who is not a member may have a code.
 	guest func() bool
+	// apart is set if the library must neither hear anybody nor be heard.
+	apart bool
 	logf  func(string, ...any)
 
 	raft, ask *side
@@ -613,6 +615,9 @@ func (s *side) Addr() net.Addr { return s.addr }
 
 // Dial makes it a raft.StreamLayer.
 func (s *side) Dial(a raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
+	if s.p.apart {
+		return nil, errors.New("cluster: this key node does not follow the others")
+	}
 	m, err := parseTarget(a)
 	if err != nil {
 		return nil, err
@@ -628,9 +633,9 @@ func (address) Network() string { return "tcp" }
 
 func (a address) String() string { return string(a) }
 
-func newPort(ln net.Listener, own Member, peers *peers, guest func() bool, logf func(string, ...any)) *port {
+func newPort(ln net.Listener, own Member, peers *peers, guest func() bool, apart bool, logf func(string, ...any)) *port {
 	door := &listen.Door{Total: conns, PerAddr: connsPer, Logf: func(f string, a ...any) { logf("cluster: "+f, a...) }}
-	p := &port{ln: door.Wrap(ln), peers: peers, guest: guest, logf: logf, open: map[*caller]bool{}}
+	p := &port{ln: door.Wrap(ln), peers: peers, guest: guest, apart: apart, logf: logf, open: map[*caller]bool{}}
 	p.raft = &side{p: p, addr: address(own.target()), c: make(chan net.Conn), gone: make(chan struct{})}
 	p.ask = &side{p: p, addr: ln.Addr(), c: make(chan net.Conn), gone: make(chan struct{})}
 	go p.serve()
@@ -704,7 +709,7 @@ func (p *port) serve() {
 				}
 				// The library speaks as the one who leads or wants to. A
 				// standby is never either.
-				if !ok || m.Standby && cs.NegotiatedProtocol != protoAsk {
+				if !ok || (m.Standby || p.apart) && cs.NegotiatedProtocol != protoAsk {
 					return stream.ErrPeer
 				}
 				name = m.Name

@@ -433,7 +433,7 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 	}
 	defer func() {
 		if errors.Is(err, cluster.ErrUnfinished) {
-			return // it was not refused
+			return // it was not refused, and is on record as unfinished
 		}
 		if err != nil {
 			// Whoever wants a second original is worth knowing about.
@@ -442,7 +442,7 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 			c.k.audit.Later(audit.Event{Actor: a.Name, Source: a.Source, Action: "cluster.promote.refused", Target: c.k.cfg.Cluster.Name, Outcome: audit.OutcomeDenied, Detail: d})
 		}
 	}()
-	if err := n.Halted(); err != nil {
+	if err := n.Halted(); err != nil && !errors.Is(err, cluster.ErrUnfinished) {
 		return fmt.Errorf("%w: what this key node holds is not certain: %v", kms.ErrInvalid, err)
 	}
 	v := n.View(ctx)
@@ -487,6 +487,10 @@ func (c *clusterCtl) Promote(ctx context.Context, a kms.Actor, reason, numbers s
 		err := cluster.Promote(c.config(), audit.Event{Actor: a.Name, Source: a.Source, Action: "cluster.promote", Target: name, Outcome: audit.OutcomeOK, Detail: d})
 		if err == nil {
 			c.event(cluster.Event{What: account.ClusterPromoted, Node: name, Reason: reason, At: time.Now().UTC()})
+		}
+		if errors.Is(err, cluster.ErrUnfinished) {
+			// Whoever sits here has to know why, and what to do then.
+			err = fmt.Errorf("%w: %w. Once that is mended, order it again", kms.ErrInvalid, err)
 		}
 		return err
 	})

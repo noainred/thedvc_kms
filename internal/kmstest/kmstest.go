@@ -96,6 +96,13 @@ func start(t *testing.T, issuing bool, clients []api.Client) *Node {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { log.Close() })
+	t.Cleanup(func() {
+		// An answer does not say why something was refused; the log does.
+		if raw, err := os.ReadFile(filepath.Join(n.Dir, "audit.log")); t.Failed() && err == nil {
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			t.Logf("the end of the audit log:\n%s", strings.Join(lines[max(0, len(lines)-12):], "\n"))
+		}
+	})
 	if n.Core, err = kms.New(kms.Config{Store: store, Audit: log, Region: "kr"}); err != nil {
 		t.Fatal(err)
 	}

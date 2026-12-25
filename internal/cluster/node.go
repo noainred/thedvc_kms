@@ -168,6 +168,7 @@ type Node struct {
 	notes   []audit.Event // see Later
 	quota   map[string]*quota
 	ending  atomic.Bool // this member is to stop
+	apart   bool        // the library takes no part: a promotion was broken off
 
 	quit chan struct{}
 	all  sync.WaitGroup
@@ -291,8 +292,10 @@ func begin(cfg Config, own Own, replace bool) error {
 // key nodes that take each other's place, and neither would know. That is
 // for whoever asks for this to see to.
 //
-// It cannot be taken back half way. If it is broken off, Open does the
-// rest.
+// It cannot be taken back half way: this one may have taken more than the
+// others ever had. Nor does it go on by itself after it was broken off,
+// since what broke it off, like the power, may have brought the others
+// back. Open says so then, and this has to be called again.
 func Promote(cfg Config, ev audit.Event) error {
 	if err := cfg.defaults(); err != nil {
 		return err
@@ -304,134 +307,147 @@ func Promote(cfg Config, ev audit.Event) error {
 	if err != nil {
 		return err
 	}
+	defer func() { log.Close() }()
 	m, err := log.snap()
 	last, err2 := log.LastIndex()
-	if err = errors.Join(err, err2); err == nil && m == nil && last == 0 {
-		err = invalid("the others never gave this key node anything")
-	}
-	if err == nil {
-		err = log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, promotion{Event: ev}) })
-	}
-	if err := errors.Join(err, log.Close()); err != nil {
+	if err := errors.Join(err, err2); err != nil {
 		return err
 	}
-	_, err = promoted(cfg, false)
-	return err
-}
-
-// promotion is how far a promotion is. A crash can come between any two
-// steps, and each can be done again.
-type promotion struct {
-	Event audit.Event `json:"event"`
-	// Seq is the number of the record of it. It is known once the store and
-	// the audit log have everything, and from then on nothing is taken from
-	// the replicated log again.
-	Seq uint64 `json:"seq,omitempty"`
-	// Void names who was there again when it was to go on after it had been
-	// broken off. That ends it, for good.
-	Void string `json:"void,omitempty"`
-}
-
-// ErrUnfinished reports a promotion that was begun and is not at its end.
-// It goes on at the next start.
-var ErrUnfinished = errors.New("cluster: this key node is to go on alone, and has not got there yet; it goes on with that at the next start")
-
-// promoted does the rest of a promotion that was begun, if there is one.
-// again says that it was broken off: whoever was gone when it was asked for
-// may be back by now, and then this one must not go on. It cannot follow
-// either, since it may have taken more than the others ever had. void says
-// so then.
-func promoted(cfg Config, again bool) (void string, err error) {
-	log, err := openLog(filepath.Join(cfg.Dir, fileLog))
-	if err != nil {
-		return "", err
-	}
-	defer func() { log.Close() }()
-	var p *promotion
-	var notes *[]audit.Event
-	var owed *[]owing
-	if err := log.view(func(tx *bolt.Tx) error {
-		return errors.Join(readMeta(tx, keyPromote, &p), readMeta(tx, keyNotes, &notes), readMeta(tx, keyOwed, &owed))
-	}); err != nil || p == nil {
-		return "", err
-	}
-	Hold(cfg.Store, cfg.Audit)
-	fail := func(err error) (string, error) {
-		Hold(cfg.Store, cfg.Audit)
-		return "", fmt.Errorf("%w: %w", ErrUnfinished, err)
+	if m == nil && last == 0 {
+		return invalid("the others never gave this key node anything")
 	}
 	// The others know this key node by its key. If one of them is asked to
 	// go on alone too, that is how it finds this one.
 	own, err := ownOf(cfg.Dir, log)
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	if again && p.Void == "" {
-		others, err := newPeers(own, log, cfg.Logf)
-		if err != nil {
-			return fail(err)
+	var p promotion
+	if err := log.update(func(tx *bolt.Tx) error {
+		var before *promotion
+		if err := readMeta(tx, keyPromote, &before); err != nil {
+			return err
 		}
-		others.net = cfg.dial
-		a := others.around(context.Background())
-		if there := append(a.There, a.Anew...); len(there) > 0 {
-			p.Void = strings.Join(there, ", ")
-			if err := log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, p) }); err != nil {
-				return fail(err)
-			}
+		if before != nil {
+			p = *before
 		}
+		p.Event, p.At, p.Told = ev, time.Now().UTC(), false
+		return writeMeta(tx, keyPromote, p)
+	}); err != nil {
+		return err
 	}
-	if p.Void != "" {
-		return p.Void, nil
+	Hold(cfg.Store, cfg.Audit)
+	if err := p.finish(cfg, log, own); err != nil {
+		Hold(cfg.Store, cfg.Audit)
+		return fmt.Errorf("%w: %w", ErrUnfinished, err)
 	}
-	if p.Seq == 0 {
+	cfg.Logf("cluster: %s goes on alone from here, as the first of a new cluster", cfg.Name)
+	return nil
+}
+
+// promotion is how far a promotion is. A crash can come between any two
+// steps, and each can be done again.
+type promotion struct {
+	Event audit.Event `json:"event"` // the record of who asked for it last
+	At    time.Time   `json:"at"`
+	// Told is set once it waits to be recorded that this one was broken off.
+	Told bool `json:"told,omitempty"`
+	// Due are the records to be made here, one after the other, and Next is
+	// the number of the first one. They are known once the store and the
+	// audit log have everything, and from then on nothing is taken from the
+	// replicated log again.
+	Next uint64        `json:"next,omitempty"`
+	Due  []audit.Event `json:"due,omitempty"`
+}
+
+// ErrUnfinished reports a promotion that was begun and is not at its end.
+var ErrUnfinished = errors.New("cluster: this key node was to go on alone, and that was broken off")
+
+func (p *promotion) finish(cfg Config, log *logFile, own Own) error {
+	if p.Next == 0 {
 		if err := drain(cfg, log); err != nil {
-			return fail(err)
+			return err
 		}
 	}
 	// There is nobody to ask from here on.
 	cfg.Store.SetReplicator(nil)
 	cfg.Audit.SetReplicator(nil)
-	if p.Seq == 0 {
-		// What came through and what did not is certain now.
-		if owed != nil {
-			for _, o := range *owed {
-				there, err := has(cfg.Audit, o.Entry)
-				if err != nil {
-					return fail(err)
-				}
-				if ev := o.settle(there); ev != nil {
-					if _, err := cfg.Audit.Append(*ev); err != nil {
-						return fail(err)
-					}
-				}
-			}
-		}
-		if notes != nil {
-			for _, ev := range *notes {
-				if _, err := cfg.Audit.Append(ev); err != nil {
-					return fail(err)
-				}
-			}
-		}
-		last, _ := cfg.Audit.Head()
-		p.Seq = last + 1
-		if err := log.update(func(tx *bolt.Tx) error { return writeMeta(tx, keyPromote, p) }); err != nil {
-			return fail(err)
-		}
+	if err := log.update(func(tx *bolt.Tx) error { return p.collect(tx, cfg.Audit) }); err != nil {
+		return err
 	}
-	if last, _ := cfg.Audit.Head(); last < p.Seq {
-		if _, err := cfg.Audit.Append(p.Event); err != nil {
-			return fail(err)
+	for _, ev := range p.Due {
+		if _, err := cfg.Audit.Append(ev); err != nil {
+			return err
 		}
 	}
 	if err := log.Close(); err != nil {
-		return fail(err)
+		return err
 	}
-	if err := begin(cfg, own, true); err != nil {
-		return fail(err)
+	return begin(cfg, own, true)
+}
+
+// collect puts together what is still to be recorded, and leaves out what
+// was before it was broken off. What came through and what did not is
+// certain now.
+func (p *promotion) collect(tx *bolt.Tx, l *audit.Log) error {
+	last, _ := l.Head()
+	if last+1 < p.Next {
+		return fmt.Errorf("the audit log ends with entry %d, and there were %d already", last, p.Next-1)
 	}
-	cfg.Logf("cluster: %s goes on alone from here, as the first of a new cluster", cfg.Name)
-	return "", nil
+	if p.Next != 0 {
+		p.Due = p.Due[min(last+1-p.Next, uint64(len(p.Due))):]
+	}
+	var notes *[]audit.Event
+	var owed *[]owing
+	if err := errors.Join(readMeta(tx, keyNotes, &notes), readMeta(tx, keyOwed, &owed)); err != nil {
+		return err
+	}
+	if owed != nil {
+		for _, o := range *owed {
+			there, err := has(l, o.Entry)
+			if err != nil {
+				return err
+			}
+			if ev := o.settle(there); ev != nil {
+				p.Due = append(p.Due, *ev)
+			}
+		}
+	}
+	if notes != nil {
+		p.Due = append(p.Due, *notes...)
+	}
+	p.Next, p.Due = last+1, append(p.Due, p.Event)
+	b := tx.Bucket(bucketMeta)
+	return errors.Join(b.Delete(keyNotes), b.Delete(keyOwed), writeMeta(tx, keyPromote, p))
+}
+
+// brokenOff reports whether a promotion was begun here and is not at its
+// end. It then waits to be recorded, once: whoever wants a second original
+// is worth knowing about, whatever became of it.
+func brokenOff(log *logFile, name string) (yes bool, err error) {
+	err = log.update(func(tx *bolt.Tx) error {
+		var p *promotion
+		var notes *[]audit.Event
+		if err := errors.Join(readMeta(tx, keyPromote, &p), readMeta(tx, keyNotes, &notes)); err != nil || p == nil {
+			return err
+		}
+		yes = true
+		if p.Told {
+			return nil
+		}
+		p.Told = true
+		ev := audit.Event{Actor: p.Event.Actor, Source: p.Event.Source, Action: "cluster.promote.unfinished", Target: name, Outcome: audit.OutcomeError, Detail: maps.Clone(p.Event.Detail)}
+		if ev.Detail == nil {
+			ev.Detail = map[string]string{}
+		}
+		ev.Detail["happened"] = p.At.Format(time.RFC3339)
+		var list []audit.Event
+		if notes != nil {
+			list = *notes
+		}
+		return errors.Join(writeMeta(tx, keyNotes, append(list, ev)), writeMeta(tx, keyPromote, p))
+	})
+	return yes, err
 }
 
 // drain puts everything that is in the replicated log into the store and
@@ -485,16 +501,18 @@ func Open(cfg Config) (*Node, error) {
 	if in, err := In(cfg.Dir); err != nil || !in {
 		return nil, errors.Join(err, ErrNone)
 	}
-	void, err := promoted(cfg, true)
-	if err != nil {
-		return nil, err
-	}
 	n := &Node{cfg: cfg, pace: usual, own: Member{Name: cfg.Name, Address: cfg.Address}, view: map[string]*sight{}, quota: map[string]*quota{},
 		turned: make(chan struct{}, 1), stop: make(chan error, 1), wake: make(chan struct{}, 1)}
 	if cfg.pace != nil {
 		n.pace = *cfg.pace
 	}
+	var err error
 	if n.log, err = openLog(filepath.Join(cfg.Dir, fileLog)); err != nil {
+		return nil, err
+	}
+	broken, err := brokenOff(n.log, cfg.Name)
+	if err != nil {
+		n.log.Close()
 		return nil, err
 	}
 	own, err := ownOf(cfg.Dir, n.log)
@@ -557,8 +575,9 @@ func Open(cfg Config) (*Node, error) {
 		}
 		n.own = m
 	}
-	if void != "" {
-		n.f.halt(fmt.Errorf("it was to go on alone, that was broken off, and when it was to go on with it %s could be reached again. What is here may be more than the others ever had: have it taken out there, and let it join again", void))
+	if broken {
+		n.apart = true
+		n.f.halt(fmt.Errorf("%w. If none of the others can be reached, and none will be there again as it is, order it once more with \"kmsd cluster promote\". If they are back, have this key node taken out there, and let it join again", ErrUnfinished))
 	}
 	// From here on nothing is written here that the others do not have.
 	cfg.Store.SetReplicator(inStore{n})
@@ -586,7 +605,7 @@ func (n *Node) start() (err error) {
 			return fmt.Errorf("cluster: %w", err)
 		}
 	}
-	n.port = newPort(ln, n.own, n.peers, n.awaits, n.cfg.Logf)
+	n.port = newPort(ln, n.own, n.peers, n.awaits, n.apart, n.cfg.Logf)
 	logger := hclog.New(&hclog.LoggerOptions{Name: "raft", Level: hclog.Warn, Output: words{n.cfg.Logf}, DisableTime: true})
 	n.trans = raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{Stream: n.port.raft, MaxPool: 3, Timeout: 10 * time.Second, Logger: logger})
 	notify := make(chan bool, 1)
@@ -883,12 +902,56 @@ func (o *owing) settle(there bool) *audit.Event {
 	return nil
 }
 
-// of reports whether the record is of that event. What waits says in
+// of reports whether the record is of that event. What waited says in
 // addition when it happened.
 func (o *owing) of(ev audit.Event) bool {
-	e, d := o.Entry, maps.Clone(ev.Detail)
-	delete(d, "happened")
-	return e.Actor == ev.Actor && e.Source == ev.Source && e.Action == ev.Action && e.Target == ev.Target && e.Outcome == ev.Outcome && maps.Equal(e.Detail, d)
+	e, was, is := o.Entry, maps.Clone(o.Entry.Detail), maps.Clone(ev.Detail)
+	delete(was, "happened")
+	delete(is, "happened")
+	return e.Actor == ev.Actor && e.Source == ev.Source && e.Action == ev.Action && e.Target == ev.Target && e.Outcome == ev.Outcome && maps.Equal(was, is)
+}
+
+// underWay returns the place of the record of the event among those this
+// member does not know the end of, or -1. The caller holds mu.
+func (n *Node) underWay(ev audit.Event) int {
+	for i := len(n.owed) - 1; i >= 0; i-- {
+		if o := &n.owed[i]; o.Happened == nil && o.of(ev) {
+			return i
+		}
+	}
+	return -1
+}
+
+// stands makes a record of what has happened already. If it may yet come
+// through it is made once more only if it did not, and done is true.
+func (n *Node) stands(ev audit.Event) (done bool, err error) {
+	ev.Happened = true
+	if _, err = n.cfg.Audit.Append(ev); !errors.Is(err, storage.ErrUnsettled) {
+		return err == nil, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if i := n.underWay(ev); i >= 0 {
+		n.owed[i].Happened = &ev
+		return true, nil
+	}
+	return false, err
+}
+
+// recordFor makes a record another member asked for. That one learns if
+// it is not certain, and has it made again if it has happened already.
+// Then nothing is owed here.
+func (n *Node) recordFor(ev audit.Event) (audit.Entry, error) {
+	e, err := n.cfg.Audit.Append(ev)
+	if ev.Happened && errors.Is(err, storage.ErrUnsettled) {
+		n.mu.Lock()
+		if i := n.underWay(ev); i >= 0 {
+			n.owed = slices.Delete(slices.Clone(n.owed), i, i+1)
+		}
+		n.mu.Unlock()
+		n.keepNotes()
+	}
+	return e, err
 }
 
 // inLog is what the audit log of a member uses.
@@ -994,14 +1057,12 @@ const maxNotes = 200 // assumed value
 // disk until then.
 func (n *Node) later(ev audit.Event) {
 	n.mu.Lock()
-	for i := len(n.owed) - 1; i >= 0; i-- {
-		if o := &n.owed[i]; o.Happened == nil && o.of(ev) {
-			// It is under way, and may yet come through.
-			o.Happened = &ev
-			n.mu.Unlock()
-			n.keepNotes()
-			return
-		}
+	if i := n.underWay(ev); i >= 0 {
+		// It may yet come through.
+		n.owed[i].Happened = &ev
+		n.mu.Unlock()
+		n.keepNotes()
+		return
 	}
 	full := len(n.notes) >= maxNotes
 	if !full {
@@ -1045,7 +1106,7 @@ func (n *Node) note() {
 		}
 		ev := n.notes[0]
 		n.mu.Unlock()
-		if _, err := n.cfg.Audit.Append(ev); err != nil {
+		if done, _ := n.stands(ev); !done {
 			return
 		}
 		n.mu.Lock()
@@ -1127,12 +1188,12 @@ func (n *Node) repay() {
 			}
 		}
 		if ev := o.settle(there); ev != nil {
-			if _, err := n.cfg.Audit.Append(*ev); err != nil {
+			if done, _ := n.stands(*ev); !done {
 				return
 			}
 		}
 		n.mu.Lock()
-		n.owed = slices.Clone(n.owed[1:])
+		n.owed = slices.DeleteFunc(slices.Clone(n.owed), func(x owing) bool { return x.Entry.Hash == o.Entry.Hash })
 		n.mu.Unlock()
 		n.keepNotes()
 	}
