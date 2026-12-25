@@ -23,9 +23,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Outcomes of an audited action.
@@ -219,6 +224,48 @@ func (l *Log) Head() (seq uint64, hash string) {
 	return l.chain.seq, l.chain.head
 }
 
+// What a caller sends ends up in the log: names of keys, mail addresses,
+// reasons. The log decides itself how much of it, and in what form, so
+// that no caller of Append has to be trusted to have checked.
+const (
+	maxField  = 2048 // bytes of one field or detail
+	maxDetail = 40   // details of one entry
+)
+
+// clean returns s as it can be stored and read back unchanged: valid
+// UTF-8, and no longer than maxField. What is left out is said.
+//
+// Text that is not UTF-8 changes when JSON is written and read, and then
+// the hash of the entry no longer matches: one such entry would make the
+// whole log unreadable.
+func clean(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= maxField {
+		return s
+	}
+	cut := maxField
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s… (%d bytes in all)", s[:cut], len(s))
+}
+
+func cleanDetail(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(in))
+	out := make(map[string]string, len(in))
+	for i, k := range keys {
+		if i == maxDetail {
+			out["left_out"] = strconv.Itoa(len(keys) - i)
+			break
+		}
+		out[clean(k)] = clean(in[k])
+	}
+	return out
+}
+
 // Append writes one entry and returns it once it is on disk.
 func (l *Log) Append(ev Event) (Entry, error) {
 	l.mu.Lock()
@@ -226,12 +273,12 @@ func (l *Log) Append(ev Event) (Entry, error) {
 	e := Entry{
 		Seq:     l.chain.seq + 1,
 		Time:    l.now().UTC().Format(time.RFC3339Nano),
-		Actor:   ev.Actor,
-		Source:  ev.Source,
-		Action:  ev.Action,
-		Target:  ev.Target,
-		Outcome: ev.Outcome,
-		Detail:  ev.Detail,
+		Actor:   clean(ev.Actor),
+		Source:  clean(ev.Source),
+		Action:  clean(ev.Action),
+		Target:  clean(ev.Target),
+		Outcome: clean(ev.Outcome),
+		Detail:  cleanDetail(ev.Detail),
 		Prev:    l.chain.head,
 	}
 	d, err := e.digest()
@@ -247,6 +294,16 @@ func (l *Log) Append(ev Event) (Entry, error) {
 	if err != nil {
 		return Entry{}, fmt.Errorf("audit: %w", err)
 	}
+	// An entry that does not read back as it was written would shut the
+	// log for good. It is not written.
+	var back Entry
+	if err := json.Unmarshal(line, &back); err != nil {
+		return Entry{}, fmt.Errorf("audit: the entry does not read back: %w", err)
+	}
+	next := l.chain
+	if _, err := next.check(&back); err != nil {
+		return Entry{}, fmt.Errorf("audit: the entry does not read back: %w", err)
+	}
 	line = append(line, '\n')
 	if _, err := l.f.Write(line); err != nil {
 		// Do not leave half a line behind for the next entry to run into.
@@ -258,7 +315,7 @@ func (l *Log) Append(ev Event) (Entry, error) {
 		return Entry{}, fmt.Errorf("audit: writing: %w", err)
 	}
 	l.size += int64(len(line))
-	l.chain.seq, l.chain.head = e.Seq, e.Hash
+	l.chain = next
 	return e, nil
 }
 

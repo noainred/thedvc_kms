@@ -5,10 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func openLog(t testing.TB) (*Log, string) {
@@ -214,4 +216,52 @@ func TestFilePermissions(t *testing.T) {
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("log file mode is %v", st.Mode().Perm())
 	}
+}
+
+// Whatever a caller hands over, the log can be read again afterwards. One
+// entry that cannot would keep the key node from ever starting again.
+func TestWhateverIsRecordedReadsBack(t *testing.T) {
+	l, path := openLog(t)
+	bad := []string{"\xff", "ab\xe2\x82", "\xed\xa0\x80", "\x00\x1b[31m", "\u2028\u2029<&>", "한국어\xbb\xe7", strings.Repeat("가", 5000), strings.Repeat("\xff", 5000)}
+	many := map[string]string{}
+	for i := range 200 {
+		many[fmt.Sprintf("key-%03d", i)] = "v"
+	}
+	for _, s := range bad {
+		e, err := l.Append(Event{Actor: s, Source: s, Action: s, Target: s, Outcome: s, Detail: map[string]string{s: s, "reason": s}})
+		if err != nil {
+			t.Fatalf("%.20q: %v", s, err)
+		}
+		if len(e.Target) > maxField+40 || !utf8.ValidString(e.Target) {
+			t.Errorf("%.20q is stored as %d bytes", s, len(e.Target))
+		}
+	}
+	e, err := l.Append(Event{Action: "x", Outcome: OutcomeOK, Detail: many})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Detail) != maxDetail+1 || e.Detail["left_out"] != "160" {
+		t.Errorf("%d details, left out %q", len(e.Detail), e.Detail["left_out"])
+	}
+	l.Close()
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("the log no longer opens: %v", err)
+	}
+	defer again.Close()
+	if seq, _ := again.Head(); seq != uint64(len(bad)+1) {
+		t.Errorf("head is %d", seq)
+	}
+}
+
+func FuzzAppend(f *testing.F) {
+	for _, s := range []string{"", "plain", "\xff\xfe", "ab\xe2\x82", "가나다\u2028", `{"a":1}`} {
+		f.Add(s, s)
+	}
+	l, _ := openLog(f)
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if _, err := l.Append(Event{Actor: a, Action: b, Target: a, Outcome: OutcomeOK, Detail: map[string]string{b: a}}); err != nil {
+			t.Fatal(err) // Append checks itself that the entry reads back
+		}
+	})
 }
