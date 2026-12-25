@@ -188,6 +188,8 @@ type Directory struct {
 	rand    io.Reader
 	kdf     kdf
 	nodes   map[string]*fwNode // the gate nodes' firewalls, as they were last heard from
+	begun   map[string]int     // logins taken in and not judged yet, by network
+	hashing map[string]gate    // passwords being worked through, by door
 }
 
 // New opens the directory on the key node's store.
@@ -198,7 +200,8 @@ func New(cfg Config) (*Directory, error) {
 	d := &Directory{
 		store: cfg.Store, log: cfg.Audit, keys: cfg.Keys, mail: cfg.Mail,
 		domains: map[string]bool{}, nets: cfg.ManagementNets, issuer: cfg.Issuer,
-		now: cfg.Now, rand: cfg.Rand, kdf: argon, nodes: map[string]*fwNode{},
+		now: cfg.Now, rand: cfg.Rand, kdf: argon, nodes: map[string]*fwNode{}, begun: map[string]int{},
+		hashing: map[string]gate{DoorPortal: make(gate, loginsAtOnce), DoorConsole: make(gate, loginsAtOnce)},
 	}
 	for _, dom := range cfg.Domains {
 		dom = strings.ToLower(strings.TrimSpace(dom))

@@ -502,8 +502,6 @@ func sourceOf(s string) string {
 // What it does say is ErrTooMany, to an address that began many logins
 // and finished none; that says something about the address only.
 func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	const action = "account.login.password"
 	if door != DoorPortal && door != DoorConsole {
 		return "", invalid("%q is not a way in", door)
@@ -513,51 +511,10 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 	// What was typed as the address goes into the record only if it is
 	// one. People type passwords into the wrong box.
 	target := "(not a mail address)"
-	var acct *account
-	now := d.now().UTC()
-	shut := false
-	err := d.store.View(func(tx *storage.Tx) error {
-		t, err := tallyOf(tx, auxGuessSource+network(src), now)
-		shut = err == nil && t.shut(now)
-		return err
-	})
-	if err != nil {
-		return "", err
-	}
-	if shut {
-		return "", d.refuse(a, action, "", "too many logins begun from the address", ErrTooMany)
-	}
 	if addr, _, err := normEmail(email); err == nil {
 		email, target = addr, addr
-		err := d.store.View(func(tx *storage.Tx) (err error) {
-			if acct, err = get[account](tx, storage.BucketAccounts, email); err != nil {
-				return err
-			}
-			shut, err = acct.shutTo(tx, src, now)
-			return err
-		})
-		if err == ErrNotFound {
-			acct = nil
-		} else if err != nil {
-			return "", err
-		}
-	}
-	why := ""
-	switch {
-	case acct == nil:
-		why = "no such account"
-	case !acct.usable():
-		why = "the account is " + acct.State
-	case acct.lockedAt(now):
-		why = "locked after wrong tries"
-	case shut:
-		why = "the address is shut after wrong passwords"
-	case src == "":
-		why = "no source address"
-	case door == DoorConsole && src != acct.IP:
-		why = "not the account's IP"
-	case door == DoorConsole && !consoleRole(acct):
-		why = "no role for the console"
+	} else {
+		email = ""
 	}
 	raw, err := d.random(32)
 	if err != nil {
@@ -572,11 +529,21 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 	if err != nil {
 		return "", err
 	}
+
+	// Working a password through takes a tenth of a second and 64 MiB, on
+	// purpose. It is done without the lock, so that logins, which anybody
+	// on the network can begin, do not hold up approvals, sessions and
+	// firewalls. What was true before it is looked at again after it.
+	used, done, err := d.beginLogin(a, action, email, src)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	// One thing is opened with the key and one password is worked
-	// through, whatever was found above.
+	// through, whatever was found.
 	var stored []byte
-	if acct != nil && acct.Password != "" {
-		stored, err = d.open(a, "password", email, acct.Password)
+	if used != "" {
+		stored, err = d.open(a, "password", email, used)
 	} else {
 		var spare []byte
 		spare, err = d.open(a, "login-code", keyOf(tk), cipher)
@@ -585,15 +552,41 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 	if err != nil {
 		return "", err
 	}
+	defer wipe(stored)
+	if !d.hashing[door].enter() {
+		return "", d.refuse(a, action, "", "too many logins at once", ErrTooMany)
+	}
 	right := d.checkPassword(stored, password)
-	wipe(stored)
+	d.hashing[door].leave()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now().UTC()
 	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
-		t := ticket{Door: door, Code: cipher, CodeExpires: now.Add(LoginCodeTTL), Sends: 1, Source: src}
 		out := outcome{action: action, target: target, detail: map[string]string{"door": door, "from": src}}
+		// Whoever sends many guesses at once has them judged one after the
+		// other here, each knowing what became of those before it.
+		if shut, err := sourceShut(tx, src, now); err != nil {
+			return outcome{}, err
+		} else if shut {
+			out.detail["reason"] = "too many logins begun from the address"
+			out.result = ErrTooMany
+			return out, nil
+		}
+		acct, why, err := mayBegin(tx, door, email, src, now)
+		if err != nil {
+			return outcome{}, err
+		}
+		t := ticket{Door: door, Code: cipher, CodeExpires: now.Add(LoginCodeTTL), Sends: 1, Source: src}
 		switch {
 		case why != "":
 			out.denied = true
 			out.detail["reason"] = why
+		case acct.Password != used:
+			// Changed since it was looked at. Neither right nor wrong can
+			// be said of the password that is in use now.
+			out.denied = true
+			out.detail["reason"] = "the password was changed meanwhile"
 		case !right:
 			out.denied = true
 			out.detail["reason"] = "wrong password"
@@ -613,6 +606,86 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		return "", err
 	}
 	return tk, nil
+}
+
+// beginLogin takes a login in, or refuses the address it comes from. It
+// returns the stored password of the account, if there is one, and what
+// to call when the login has been judged. Logins that have not been count
+// against their address like those that have: otherwise a thousand sent at
+// once would all be taken in before the first is counted.
+func (d *Directory) beginLogin(a kms.Actor, action, email, src string) (stored string, done func(), err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now().UTC()
+	from := network(src)
+	full := false
+	err = d.store.View(func(tx *storage.Tx) error {
+		t, err := tallyOf(tx, auxGuessSource+from, now)
+		if err != nil {
+			return err
+		}
+		n := t.Count
+		if now.Sub(t.Since) >= LockFor {
+			n = 0
+		}
+		full = t.shut(now) || n+d.begun[from] >= SourceLogins
+		acct, err := get[account](tx, storage.BucketAccounts, email)
+		if err == ErrNotFound {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		stored = acct.Password
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if full {
+		return "", nil, d.refuse(a, action, "", "too many logins begun from the address", ErrTooMany)
+	}
+	d.begun[from]++
+	return stored, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.begun[from]--; d.begun[from] <= 0 {
+			delete(d.begun, from)
+		}
+	}, nil
+}
+
+func sourceShut(tx *storage.Tx, src string, now time.Time) (bool, error) {
+	t, err := tallyOf(tx, auxGuessSource+network(src), now)
+	return err == nil && t.shut(now), err
+}
+
+// mayBegin says why nobody logs in to the account through the door from
+// the address, whatever the password. The account is nil if there is none.
+func mayBegin(tx *storage.Tx, door, email, src string, now time.Time) (acct *account, why string, err error) {
+	acct, err = get[account](tx, storage.BucketAccounts, email)
+	if err == ErrNotFound {
+		return nil, "no such account", nil
+	} else if err != nil {
+		return nil, "", err
+	}
+	shut, err := acct.shutTo(tx, src, now)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case !acct.usable():
+		why = "the account is " + acct.State
+	case acct.lockedAt(now):
+		why = "locked after wrong tries"
+	case shut:
+		why = "the address is shut after wrong passwords"
+	case src == "":
+		why = "no source address"
+	case door == DoorConsole && src != acct.IP:
+		why = "not the account's IP"
+	case door == DoorConsole && !consoleRole(acct):
+		why = "no role for the console"
+	}
+	return acct, why, nil
 }
 
 // LoginResend mails a new login code for a ticket.
