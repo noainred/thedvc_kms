@@ -75,6 +75,11 @@ func (p *Portal) event(e keyclient.AuthEvent) eventView {
 	if v.What == "" {
 		v.What = "재인증"
 	}
+	if e.About != "" {
+		// What the OTP went to, as the key node was told it: here an
+		// approver sees a decision that was not theirs.
+		v.What += " · " + wording.Local(e.About)
+	}
 	if v.How == "" {
 		v.How = e.How
 	}

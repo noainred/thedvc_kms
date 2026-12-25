@@ -31,6 +31,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
@@ -77,7 +79,8 @@ const (
 	RequestTTL       = 7 * 24 * time.Hour
 	ActivationTTL    = 24 * time.Hour
 	ActivationWindow = 30 * 24 * time.Hour
-	SignupsPerDay    = 3
+	SignupsPerDay    = 3  // for one mail address, from one PC
+	SignupsToOne     = 12 // for one mail address, from all of them
 	LoginFailures    = 5
 	LockFor          = 15 * time.Minute
 	RecoveryCodes    = 6
@@ -188,7 +191,8 @@ type Directory struct {
 	rand    io.Reader
 	kdf     kdf
 	nodes   map[string]*fwNode // the gate nodes' firewalls, as they were last heard from
-	begun   map[string]int     // logins taken in and not judged yet, by network
+	begun   map[string]int     // logins taken in and not judged yet, by sourceKey
+	strays  map[string]*stray  // sessions that came to the wrong door, by key
 	hashing map[string]gate    // passwords being worked through, by door
 }
 
@@ -200,7 +204,7 @@ func New(cfg Config) (*Directory, error) {
 	d := &Directory{
 		store: cfg.Store, log: cfg.Audit, keys: cfg.Keys, mail: cfg.Mail,
 		domains: map[string]bool{}, nets: cfg.ManagementNets, issuer: cfg.Issuer,
-		now: cfg.Now, rand: cfg.Rand, kdf: argon, nodes: map[string]*fwNode{}, begun: map[string]int{},
+		now: cfg.Now, rand: cfg.Rand, kdf: argon, nodes: map[string]*fwNode{}, begun: map[string]int{}, strays: map[string]*stray{},
 		hashing: map[string]gate{DoorPortal: make(gate, loginsAtOnce), DoorConsole: make(gate, loginsAtOnce)},
 	}
 	for _, dom := range cfg.Domains {
@@ -296,11 +300,12 @@ type account struct {
 // is. Its owner is shown the last ones, so that a try that was not
 // theirs is noticed by the one person who can tell.
 type AuthEvent struct {
-	At   time.Time `json:"at"`
-	What string    `json:"what"`           // the action of the audit record: account.login, account.request.approve, …
-	How  string    `json:"how"`            // password, otp, otp+mail, otp+recovery, password+otp
-	From string    `json:"from,omitempty"` // the address it came from
-	OK   bool      `json:"ok"`
+	At    time.Time `json:"at"`
+	What  string    `json:"what"`            // the action of the audit record: account.login, account.request.approve, …
+	About string    `json:"about,omitempty"` // what an OTP was asked for again for: the number of a request, or an account
+	How   string    `json:"how"`             // password, otp, otp+mail, otp+recovery, password+otp
+	From  string    `json:"from,omitempty"`  // the address it came from
+	OK    bool      `json:"ok"`
 }
 
 // How many an account keeps. The audit log keeps them all.
@@ -470,7 +475,8 @@ const bySetup = "setup"
 
 var (
 	domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-	localRE  = regexp.MustCompile(`^[a-z0-9]([a-z0-9._+-]{0,62}[a-z0-9])?$`)
+	localRE  = regexp.MustCompile(`^[a-z0-9_+-]+(\.[a-z0-9_+-]+)*$`)
+	linkRE   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:`)
 	phoneRE  = regexp.MustCompile(`^\+?[0-9][0-9 -]{5,30}$`)
 )
 
@@ -479,7 +485,7 @@ var (
 func normEmail(s string) (email, domain string, err error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	local, dom, ok := strings.Cut(s, "@")
-	if !ok || len(s) > 254 || !localRE.MatchString(local) || !domainRE.MatchString(dom) {
+	if !ok || len(s) > 254 || len(local) > 64 || !localRE.MatchString(local) || !domainRE.MatchString(dom) {
 		return "", "", invalidAs("email", "that is not a mail address")
 	}
 	return s, dom, nil
@@ -498,21 +504,32 @@ func (d *Directory) CompanyAddress(s string) (string, error) {
 	return email, nil
 }
 
-// text checks a line a person typed: not empty unless allowed, not long,
-// no control characters.
+// text checks a line a person typed: not empty unless allowed, no more
+// than max letters, nothing that does not show, and no web address.
+//
+// Most of these lines are read by somebody else, in a mail of this
+// product or on the page where they decide. A character that turns the
+// writing direction or breaks the line makes such a text say something it
+// does not, and a link in one would come with this product's name on it.
 func text(field, s string, max int, required bool) (string, error) {
 	s = strings.TrimSpace(s)
 	name := strings.TrimPrefix(field, "the ")
 	if s == "" && required {
 		return "", invalidAs(name+".required", "%s is required", field)
 	}
-	if len(s) > max {
+	if utf8.RuneCountInString(s) > max {
 		return "", invalidAs(name+".long", "%s is too long", field)
 	}
+	if !utf8.ValidString(s) {
+		return "", invalidAs(name+".characters", "%s has characters that cannot be used", field)
+	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) {
 			return "", invalidAs(name+".characters", "%s has characters that cannot be used", field)
 		}
+	}
+	if linkRE.MatchString(s) {
+		return "", invalidAs(name+".link", "%s has a web address in it", field)
 	}
 	return s, nil
 }

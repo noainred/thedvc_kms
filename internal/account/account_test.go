@@ -206,13 +206,20 @@ func yoonApplies() Application {
 // account takes han all the way to an activated account.
 func (r *rig) account() {
 	r.t.Helper()
-	id := r.received().ID
-	for _, who := range []string{jung, park} {
+	r.join(hanApplies(), jung, park)
+}
+
+// join takes an application all the way to an activated account.
+func (r *rig) join(app Application, approvers ...string) {
+	r.t.Helper()
+	id := r.receivedFrom(app).ID
+	for _, who := range approvers {
 		if _, err := r.d.Approve(portal, id, who, r.otp(who)); err != nil {
 			r.t.Fatal(err)
 		}
 	}
-	r.activate(han, r.mail(MailApproved, han).Code)
+	email := strings.ToLower(app.Email)
+	r.activate(email, r.mail(MailApproved, email).Code)
 }
 
 func (r *rig) state(email string) string {

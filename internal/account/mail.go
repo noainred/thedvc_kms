@@ -19,6 +19,9 @@ const (
 	MailActivationCode  = "activation-code"  // a first administrator's code, or a new code
 	MailActivated       = "activated"        // to the account and to who approved it
 	MailLocked          = "locked"           // to the security administrators, and to the owner of the account; Shut says what
+	MailShut            = "shut"             // to the owner, the approvers, the security administrators and the auditors: a security administrator locked the account
+	MailOpened          = "opened"           // to the same: the lock was lifted
+	MailDecided         = "decided"          // to an approver: what their OTP was used for just now; Result says which decision
 
 	// Changes to an account that exists: its IP, its roles, its approval
 	// right, its MFA. The board names them; they are worded in the mailer.
@@ -34,6 +37,13 @@ const (
 	MailEmergency     = "emergency"        // to the approvers, security administrators, auditors and the account: it was changed at the key node with key shares
 	MailFirewall      = "firewall"         // to the security administrators: a node's firewall rules were changed by hand; Account names the node, Result what was found
 	MailBackup        = "backup"           // to the operators and security administrators: the key node could not make a backup
+)
+
+// What an approver's OTP was used for, in the Result of a MailDecided.
+const (
+	DecidedApprove = "approve"
+	DecidedReject  = "reject"
+	DecidedUnlock  = "unlock"
 )
 
 // Mail is one mail to send. What it says is put into words by the mailer;
@@ -62,6 +72,7 @@ type Mail struct {
 	Result string // how a request ended: ReqApproved, ReqRejected, ReqExpired
 	Failed string // kind of the mail that could not be delivered
 	Shut   string // what wrong passwords shut; empty for a whole account
+	Door   string // the way in that was shut
 
 	Emergency bool // it was done at the key node with key shares, not by approvers
 }

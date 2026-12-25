@@ -528,7 +528,7 @@ func (c *Console) decidePost(w http.ResponseWriter, r *http.Request, me who) {
 	case keyclient.Invalid(err):
 		text, bad := ruleText(err), ""
 		if strings.HasPrefix(keyclient.Reason(err), "reason.") {
-			text, bad = "거부 사유는 200자 안에서, 줄바꿈 없이 적어 주세요.", "reason"
+			text, bad = "거부 사유는 200자 안에서, 줄바꿈과 웹 주소 없이 적어 주세요.", "reason"
 		}
 		c.decidePage(w, http.StatusUnprocessableEntity, it, reject, reason, text, bad)
 	case keyclient.Denied(err):
@@ -555,6 +555,8 @@ func ruleText(err error) string {
 		return "사용 중인 감사자가 이 계정뿐이라 역할을 바꿀 수 없습니다. 다른 감사자를 먼저 두세요."
 	case "last.security":
 		return "사용 중인 보안 관리자가 이 계정뿐이라 역할을 바꿀 수 없습니다. 다른 보안 관리자를 먼저 두세요."
+	case "requester":
+		return "요청한 사람의 계정이 잠겼거나 요청할 역할이 없어져 승인할 수 없습니다. 거부로 닫아 주세요."
 	case "approvers":
 		return "결재할 사람이 모자랍니다. 요청하는 사람과 대상 계정을 뺀 결재 권한 보유자가 필요한 인원만큼 있어야 합니다."
 	}

@@ -54,7 +54,7 @@ func TestSelfShowsOnlyOnesOwn(t *testing.T) {
 		t.Fatalf("recent: %+v", s.Recent)
 	}
 	for i, want := range []AuthEvent{
-		{What: "account.change.request", How: "otp", OK: true},
+		{What: "account.change.request", About: han, How: "otp", OK: true},
 		{What: "account.login", How: "otp+mail", From: cafe, OK: true},
 		{What: "account.login", How: "password", From: "198.51.100.7"},
 	} {

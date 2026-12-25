@@ -141,7 +141,9 @@ func (c *change) fits(tx *storage.Tx, subj *account) error {
 		// Without an auditor nobody watches; without a security
 		// administrator nobody can ask for a role to be given again.
 		for _, role := range []string{RoleAuditor, RoleSecurity} {
-			if !subj.usable() || !hasRole(role)(subj) || hasRole(role)(&account{Roles: c.Roles}) {
+			// Whatever state the account is in: one that is locked now may
+			// be the only one there is.
+			if !hasRole(role)(subj) || hasRole(role)(&account{Roles: c.Roles}) {
 				continue
 			}
 			others, err := countOthers(tx, subj.Email, hasRole(role))
@@ -156,12 +158,12 @@ func (c *change) fits(tx *storage.Tx, subj *account) error {
 		if subj.Approver == c.Grant {
 			return fmt.Errorf("%w: the account's approval right is that already", ErrState)
 		}
-		if !c.Grant && subj.usable() {
-			as, err := approvers(tx)
+		if !c.Grant {
+			others, err := countOthers(tx, subj.Email, func(o *account) bool { return o.Approver })
 			if err != nil {
 				return err
 			}
-			if len(as)-1 < MinApprovers {
+			if others < MinApprovers {
 				return invalidAs("last.approver", "at least %d people must hold the approval right", MinApprovers)
 			}
 		}
@@ -303,7 +305,7 @@ func (d *Directory) RequestChange(a kms.Actor, door, by, otp string, in Change) 
 	var rcpt ChangeReceipt
 	err = d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: subject, detail: map[string]string{"kind": c.Kind, "by": who.Email}}
-		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, How: "otp", From: a.From}); err != nil {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, About: subject, How: "otp", From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		subj, err := get[account](tx, storage.BucketAccounts, subject)
@@ -478,7 +480,7 @@ func (d *Directory) decideChange(a kms.Actor, id, approver, otp, action string, 
 	var info ChangeInfo
 	err = d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: id, detail: map[string]string{"by": who.Email}}
-		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, How: "otp", From: a.From}); err != nil {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, About: id, How: "otp", From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		if !known {
@@ -518,6 +520,8 @@ func (d *Directory) decideChange(a kms.Actor, id, approver, otp, action string, 
 			out.mails = nil
 			return out, nil
 		}
+		out.mails = append(out.mails, Mail{Kind: MailDecided, To: who.Email, Account: c.Subject, Request: id, Change: c.Kind,
+			Role: strings.Join(c.Roles, ","), Grant: c.Grant, Result: decisionOf(action), At: now})
 		if err := put(tx, storage.BucketChanges, id, c); err != nil {
 			return outcome{}, err
 		}
@@ -549,6 +553,12 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 		return err
 	}
 	return d.decideChange(a, id, approver, otp, "account.change.approve", prepare, func(tx *storage.Tx, c *change, now time.Time, out *outcome) error {
+		if why, err := c.stillAsked(tx); err != nil {
+			return err
+		} else if why != nil {
+			out.result = why
+			return nil
+		}
 		c.Approvals = append(c.Approvals, Approval{By: out.detail["by"], At: now})
 		out.detail["approvals"] = fmt.Sprintf("%d of %d", len(c.Approvals), c.Need)
 		if len(c.Approvals) < c.Need {
@@ -582,6 +592,11 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 		case ChangeApprover:
 			out.detail["approver"] = strconv.FormatBool(c.Grant)
 			subj.Approver = c.Grant
+			if !c.Grant {
+				if err := withdrawApprovals(tx, subj.Email, out); err != nil {
+					return err
+				}
+			}
 		case ChangeMFAReset:
 			if is.id == "" {
 				return fmt.Errorf("account: no activation code was made ready for %s", id)
@@ -598,14 +613,39 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 	})
 }
 
+// stillAsked says why the change can no longer be approved, or nil: who
+// asked for it was locked since, or has lost the role it takes to ask.
+func (c *change) stillAsked(tx *storage.Tx) (why, err error) {
+	by, err := get[account](tx, storage.BucketAccounts, c.By)
+	if err != nil && err != ErrNotFound {
+		return nil, err
+	}
+	if err == ErrNotFound || !by.usable() || c.Kind != ChangeIP && !hasRole(RoleSecurity)(by) {
+		return invalidAs("requester", "%s, who asked for it, could not ask for it any more; reject it", c.By), nil
+	}
+	return nil, nil
+}
+
+// decisionOf names an approver's decision for the mail about it.
+func decisionOf(action string) string {
+	if strings.HasSuffix(action, ".reject") {
+		return DecidedReject
+	}
+	return DecidedApprove
+}
+
 // moveIP gives an account another address to log in from.
 func moveIP(tx *storage.Tx, subj *account, ip string, out *outcome) error {
 	out.detail["ip"] = subj.IP + " -> " + ip
 	subj.IP = ip
-	// A console session belongs to the PC of the old address.
+	// A console session belongs to the PC of the old address, and so does
+	// a login that is under way there.
 	ended, err := endSessions(tx, func(s *session) bool { return s.Email == subj.Email && s.Door == DoorConsole })
+	if err != nil {
+		return err
+	}
 	out.detail["sessions_ended"] = strconv.Itoa(ended)
-	return err
+	return dropTickets(tx, func(t *ticket) bool { return t.Email == subj.Email && t.Door == DoorConsole })
 }
 
 // startAnew takes away everything an account proved itself with, and
@@ -620,6 +660,9 @@ func startAnew(tx *storage.Tx, subj *account, is issued, by []string, now time.T
 		return err
 	}
 	subj.State, subj.ResetBy = StateActivating, by
+	if err := withdrawApprovals(tx, subj.Email, out); err != nil {
+		return err
+	}
 	if err := putActivation(tx, subj, is); err != nil {
 		return err
 	}

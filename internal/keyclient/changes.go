@@ -104,11 +104,12 @@ func (c *Client) RejectChange(ctx context.Context, p Person, id, otp, reason str
 
 // AuthEvent is one time an account proved, or failed to prove, who it is.
 type AuthEvent struct {
-	At   time.Time `json:"at"`
-	What string    `json:"what"`
-	How  string    `json:"how"` // password, otp, otp+mail, otp+recovery, password+otp
-	From string    `json:"from"`
-	OK   bool      `json:"ok"`
+	At    time.Time `json:"at"`
+	What  string    `json:"what"`
+	About string    `json:"about"` // what an OTP was asked for again for: the number of a request, or an account
+	How   string    `json:"how"`   // password, otp, otp+mail, otp+recovery, password+otp
+	From  string    `json:"from"`
+	OK    bool      `json:"ok"`
 }
 
 // Self is an account as its owner sees it.

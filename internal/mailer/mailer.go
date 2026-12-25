@@ -24,8 +24,10 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/account"
@@ -41,7 +43,7 @@ const (
 const (
 	// Tries is how often a mail is tried before it is given up.
 	Tries     = 3
-	queueSize = 256
+	queueSize = 256 // mails waiting in one lane
 	dialTime  = 10 * time.Second
 	sendTime  = 15 * time.Second
 )
@@ -72,12 +74,34 @@ type Config struct {
 	Report func(msg account.Mail, state string, tries int)
 }
 
-// Mailer sends mails one at a time.
+// Mailer sends mails. They go out in three lanes that do not wait for
+// each other, one mail at a time in each.
 type Mailer struct {
 	cfg   Config
 	host  string
 	roots *x509.CertPool
-	queue chan account.Mail
+	lanes [lanes]*lane
+}
+
+// The lanes. Anybody on the network can apply for an account in any name
+// and so have mails sent that cannot be delivered or that nobody waits
+// for. They must not keep a login code, which lives five minutes, or an
+// approval from going out.
+const (
+	laneLogin     = iota // codes of people who gave the right password
+	laneApplicant        // whatever an application begun by anybody causes
+	laneOthers
+	lanes
+)
+
+func laneOf(kind string) int {
+	switch kind {
+	case account.MailLoginCode:
+		return laneLogin
+	case account.MailSignupCode, account.MailExists:
+		return laneApplicant
+	}
+	return laneOthers
 }
 
 // New checks the configuration. It does not connect.
@@ -104,7 +128,10 @@ func New(cfg Config) (*Mailer, error) {
 	if (cfg.Username == "") != (cfg.Password == nil) {
 		return nil, errors.New("mail: a user name and a password go together")
 	}
-	m := &Mailer{cfg: cfg, host: host, queue: make(chan account.Mail, queueSize)}
+	m := &Mailer{cfg: cfg, host: host}
+	for i := range m.lanes {
+		m.lanes[i] = &lane{wake: make(chan struct{}, 1)}
+	}
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile)
 		if err != nil {
@@ -139,56 +166,75 @@ func New(cfg Config) (*Mailer, error) {
 // waiting already the mail is dropped and that is recorded: a code that
 // did not arrive is asked for again.
 func (m *Mailer) Send(msg account.Mail) {
-	select {
-	case m.queue <- msg:
-	default:
-		m.record("mail.dropped", msg, audit.OutcomeError, "too many mails are waiting")
-		m.cfg.Logf("mail: dropped a %s mail: too many are waiting", msg.Kind)
-		// Told from another goroutine: whoever calls Send may hold what
-		// the report needs.
-		go m.cfg.Report(msg, account.MailFailed, 0)
+	if m.lanes[laneOf(msg.Kind)].put(job{msg: msg}) {
+		return
 	}
+	m.record("mail.dropped", msg, audit.OutcomeError, "too many mails are waiting")
+	m.cfg.Logf("mail: dropped a %s mail: too many are waiting", msg.Kind)
+	// Told from another goroutine: whoever calls Send may hold what the
+	// report needs.
+	go m.cfg.Report(msg, account.MailFailed, 0)
 }
 
 // Run delivers the waiting mails until ctx is done. Mails still waiting
 // then are not sent.
 func (m *Mailer) Run(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case msg := <-m.queue:
-			m.deliver(ctx, msg)
-		}
+	var all sync.WaitGroup
+	for _, l := range m.lanes {
+		all.Go(func() {
+			for {
+				j, ok := l.take(ctx)
+				if !ok {
+					return
+				}
+				m.try(ctx, l, j)
+			}
+		})
 	}
+	all.Wait()
 }
 
-// deliver sends one mail, trying up to three times. The record that it
+// try sends one mail, or puts it back to be tried again later: a mail that
+// waits for its next try keeps no other from going out. The record that it
 // is about to be sent is written first: without it nothing is sent.
-func (m *Mailer) deliver(ctx context.Context, msg account.Mail) {
-	if err := m.record("mail.send", msg, audit.OutcomeOK, ""); err != nil {
-		m.cfg.Logf("mail: a %s mail was not sent: the audit log cannot be written: %v", msg.Kind, err)
-		m.cfg.Report(msg, account.MailFailed, 0)
-		return
-	}
-	var err error
-	for try := 1; try <= Tries; try++ {
-		if try > 1 {
-			m.cfg.Report(msg, account.MailRetrying, try-1)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(m.cfg.Wait(try - 1)):
-			}
-		}
-		if err = m.sendOnce(ctx, msg); err == nil {
-			m.cfg.Report(msg, account.MailSent, try)
+func (m *Mailer) try(ctx context.Context, l *lane, j job) {
+	msg := j.msg
+	if j.tries == 0 {
+		if err := m.record("mail.send", msg, audit.OutcomeOK, ""); err != nil {
+			m.cfg.Logf("mail: a %s mail was not sent: the audit log cannot be written: %v", msg.Kind, err)
+			m.cfg.Report(msg, account.MailFailed, 0)
 			return
 		}
-		m.cfg.Logf("mail: %s mail, try %d of %d: %v", msg.Kind, try, Tries, err)
+	}
+	err := m.sendOnce(ctx, msg)
+	j.tries++
+	if err == nil {
+		m.cfg.Report(msg, account.MailSent, j.tries)
+		return
+	}
+	if ctx.Err() != nil {
+		return // stopping, which is not the mail's fault
+	}
+	m.cfg.Logf("mail: %s mail, try %d of %d: %v", msg.Kind, j.tries, Tries, err)
+	if j.tries < Tries && !final(err) {
+		m.cfg.Report(msg, account.MailRetrying, j.tries)
+		j.due = time.Now().Add(m.cfg.Wait(j.tries))
+		l.back(j)
+		return
 	}
 	m.record("mail.failed", msg, audit.OutcomeError, err.Error())
-	m.cfg.Report(msg, account.MailFailed, Tries)
+	m.cfg.Report(msg, account.MailFailed, j.tries)
+}
+
+// errFinal marks what another try would not change.
+var errFinal = errors.New("trying again is of no use")
+
+// final reports whether the mail can never be sent: this program cannot
+// write it, or the mail server refused it for good. RFC 5321, 4.2.1: after
+// a reply of 5yz the client should not repeat the same request.
+func final(err error) bool {
+	var reply *textproto.Error
+	return errors.Is(err, errFinal) || errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600
 }
 
 func (m *Mailer) record(action string, msg account.Mail, outcome, reason string) error {
@@ -282,11 +328,11 @@ func (m *Mailer) connect(ctx context.Context) (*smtp.Client, error) {
 
 func (m *Mailer) sendOnce(ctx context.Context, msg account.Mail) error {
 	if a, err := mail.ParseAddress(msg.To); err != nil || a.Address != msg.To || strings.ContainsAny(msg.To, "\r\n") {
-		return fmt.Errorf("mail: %q is not an address a mail can go to", msg.To)
+		return fmt.Errorf("mail: %q is not an address a mail can go to; %w", msg.To, errFinal)
 	}
 	subject, body, err := compose(msg, m.cfg.Contact, m.cfg.Now().Location())
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; %w", err, errFinal)
 	}
 	raw, err := m.message(msg.To, subject, body)
 	if err != nil {

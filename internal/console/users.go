@@ -74,7 +74,7 @@ func (c *Console) shut(a keyclient.Account) []string {
 		if from == "" {
 			from = "처음 보는 모든 PC"
 		}
-		out = append(out, from+" · "+c.clock(s.Until)+"까지")
+		out = append(out, wording.Door(s.Door)+" · "+from+" · "+c.clock(s.Until)+"까지")
 	}
 	return out
 }
@@ -316,9 +316,11 @@ func (c *Console) actPost(w http.ResponseWriter, r *http.Request, me who) {
 		text, bad := ruleText(err), ""
 		switch why := keyclient.Reason(err); {
 		case strings.HasPrefix(why, "reason."):
-			text, bad = "사유는 200자 안에서, 줄바꿈 없이 적어 주세요.", "reason"
+			text, bad = "사유는 200자 안에서, 줄바꿈과 웹 주소 없이 적어 주세요.", "reason"
 		case why == "last.approver" && name == "lock":
-			text = "사용 중인 결재 권한 보유자가 이 계정뿐이라 잠글 수 없습니다. 잠그면 아무도 잠금을 풀 수 없게 됩니다."
+			text = "이 계정까지 잠그면 본인 말고는 잠금을 풀 수 있는 결재 권한 보유자가 없어 잠글 수 없습니다."
+		case why == "last.auditor" && name == "lock":
+			text = "감사자가 이 계정뿐이라 잠글 수 없습니다. 다른 감사자를 먼저 두세요."
 		case why == "" && name == "roles" || why == "role":
 			text, bad = "역할은 하나 이상 골라야 합니다. 감사자는 다른 역할과 함께 가질 수 없고, 키 관리자와 운영자도 함께 가질 수 없습니다.", "role"
 		}

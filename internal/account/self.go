@@ -283,12 +283,7 @@ func (d *Directory) ChangePassword(a kms.Actor, door, token, source, current, ne
 		if err := endOthers(tx, who.Email, token); err != nil {
 			return outcome{}, err
 		}
-		if err := each(tx, storage.BucketAcctAux, auxTicket, func(key string, t *ticket) error {
-			if t.Email != who.Email {
-				return nil
-			}
-			return tx.Delete(storage.BucketAcctAux, key)
-		}); err != nil {
+		if err := dropTickets(tx, func(t *ticket) bool { return t.Email == who.Email }); err != nil {
 			return outcome{}, err
 		}
 		out := outcome{action: action, target: who.Email}

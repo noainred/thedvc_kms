@@ -697,18 +697,19 @@ func TestAFailedCodeIsReplaced(t *testing.T) {
 
 func TestTheLastApproverIsNotLocked(t *testing.T) {
 	r := ready(t)
-	for _, who := range []string{jung, kim} {
-		if err := r.d.Lock(portal, park, who, "확인 중"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := r.d.Lock(portal, park, park, "확인 중"); Reason(err) != "last.approver" {
-		t.Fatalf("the last approver was locked: %v", err)
-	}
-	if err := r.d.Unlock(portal, park, r.otp(park), jung); err != nil {
+	if err := r.d.Lock(portal, park, kim, "확인 중"); err != nil {
 		t.Fatal(err)
 	}
+	// park could unlock jung again, but one administrator alone, or
+	// whoever has taken over that account, is not to shut out all others.
+	r.join(yoonApplies(), jung, park)
+	if err := r.d.Lock(portal, park, jung, "확인 중"); Reason(err) != "last.approver" {
+		t.Fatalf("every approver but the one who locks was locked: %v", err)
+	}
 	if err := r.d.Lock(portal, park, park, "확인 중"); err != nil {
+		t.Fatalf("one's own account, with jung there to unlock it: %v", err)
+	}
+	if err := r.d.Unlock(portal, jung, r.otp(jung), park); err != nil {
 		t.Fatal(err)
 	}
 }

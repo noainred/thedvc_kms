@@ -247,15 +247,18 @@ func (d *Directory) Signup(a kms.Actor, app Application) (string, error) {
 	err = d.change(a, func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: "account.signup", target: email, detail: map[string]string{"role": app.Role}}
 		// So many for one mail address, and so many from one PC: each
-		// sends a mail to an address nobody has proved to be theirs.
+		// sends a mail to an address nobody has proved to be theirs. The
+		// tight limit is on the two together: somebody who applies in
+		// another's name uses up their own share of it, not the other's.
 		type count struct {
 			key    string
 			limit  int
 			recent []time.Time
 		}
-		counts := []count{{key: auxRate + email, limit: SignupsPerDay}}
+		from := network(a.From)
+		counts := []count{{key: auxRate + "both/" + email + "/" + from, limit: SignupsPerDay}, {key: auxRate + "to/" + email, limit: SignupsToOne}}
 		if a.From != "" {
-			counts = append(counts, count{key: auxRate + "pc/" + network(a.From), limit: SignupsPerPC})
+			counts = append(counts, count{key: auxRate + "pc/" + from, limit: SignupsPerPC})
 		}
 		for i := range counts {
 			c := &counts[i]
@@ -518,7 +521,7 @@ func (d *Directory) decide(a kms.Actor, id, approver, otp, action string, prepar
 	var info RequestInfo
 	err = d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: id, detail: map[string]string{"by": who.Email}}
-		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, How: "otp", From: a.From}); err != nil {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, About: id, How: "otp", From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		if !strings.HasPrefix(id, "R-") {
@@ -551,6 +554,11 @@ func (d *Directory) decide(a kms.Actor, id, approver, otp, action string, prepar
 		if out.result != nil {
 			return out, nil
 		}
+		// What is approved is what the node in between passed on, not what
+		// the approver saw on their screen. This mail comes from the key
+		// node itself: it is how they can tell.
+		out.mails = append(out.mails, Mail{Kind: MailDecided, To: who.Email, Account: req.Email, Request: id, Role: req.Role,
+			Result: decisionOf(action), At: now})
 		if err := put(tx, storage.BucketRequests, id, req); err != nil {
 			return outcome{}, err
 		}

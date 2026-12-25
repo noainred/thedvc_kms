@@ -127,9 +127,10 @@ func (c *Client) Requests(ctx context.Context, p Person) (list []Request, unveri
 }
 
 // Shut is an address an account takes no password from for a while,
-// after wrong ones. From is empty for every address the account has not
-// been used at.
+// after wrong ones, through one of the doors. From is empty for every
+// address the account has not been used at.
 type Shut struct {
+	Door  string    `json:"door"`
 	From  string    `json:"from"`
 	Until time.Time `json:"until"`
 }

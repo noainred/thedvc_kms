@@ -4,7 +4,6 @@ import (
 	"math/bits"
 	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/storage"
@@ -66,9 +65,10 @@ type seat struct {
 	At time.Time `json:"at"`
 }
 
-// tally counts tries. Email and From say whose they are.
+// tally counts tries. Email, Door and From say whose they are.
 type tally struct {
 	Email string    `json:"email,omitempty"`
+	Door  string    `json:"door,omitempty"`
 	From  string    `json:"from,omitempty"`
 	Count int       `json:"count"`
 	Since time.Time `json:"since"` // the first one counted
@@ -131,23 +131,50 @@ func tallyOf(tx *storage.Tx, key string, now time.Time) (*tally, error) {
 }
 
 // atHome reports whether the account is known to be used at the address.
+// It is the address itself that is known, not the network around it.
 func (a *account) atHome(ip string, now time.Time) bool {
-	if network(ip) == network(a.IP) {
+	if ip == "" {
+		return false
+	}
+	if ip == a.IP {
 		return true
 	}
 	for _, s := range a.Seats {
-		if network(s.IP) == network(ip) && now.Sub(s.At) < FamiliarFor {
+		if s.IP == ip && now.Sub(s.At) < FamiliarFor {
 			return true
 		}
 	}
 	return false
 }
 
+// place is what an address is counted as when somebody there gives the
+// name of the account. The account may be nil.
+//
+// Where the account is at home its address stands for itself: nobody else
+// has it, so whatever the neighbours in the same IPv6 network do shuts
+// them out and not the owner.
+func place(a *account, ip string, now time.Time) string {
+	if a != nil && a.atHome(ip, now) {
+		return ip
+	}
+	return network(ip)
+}
+
+// The counts are kept apart for each way in. The node a person comes
+// through is what says where they come from; one that has been taken over
+// can say anything, and must not be able to shut a way in that is not its
+// own.
+func pairKey(email, door, place string) string {
+	return auxGuessPair + email + "/" + door + "/" + place
+}
+func strangeKey(email, door string) string { return auxGuessStrange + email + "/" + door }
+func sourceKey(door, place string) string  { return auxGuessSource + door + "/" + place }
+
 // seen remembers an address the account logged in from.
 func (a *account) seen(ip string, now time.Time) {
 	seats := []seat{{ip, now}}
 	for _, s := range a.Seats {
-		if network(s.IP) != network(ip) && now.Sub(s.At) < FamiliarFor && len(seats) < familiarSeats {
+		if s.IP != ip && now.Sub(s.At) < FamiliarFor && len(seats) < familiarSeats {
 			seats = append(seats, s)
 		}
 	}
@@ -155,23 +182,23 @@ func (a *account) seen(ip string, now time.Time) {
 }
 
 // shutTo reports whether the account takes no password from the address
-// at the moment.
-func (a *account) shutTo(tx *storage.Tx, ip string, now time.Time) (bool, error) {
-	t, err := tallyOf(tx, auxGuessPair+a.Email+"/"+network(ip), now)
+// through the door at the moment.
+func (a *account) shutTo(tx *storage.Tx, door, ip string, now time.Time) (bool, error) {
+	t, err := tallyOf(tx, pairKey(a.Email, door, place(a, ip, now)), now)
 	if err != nil || t.shut(now) {
 		return true, err
 	}
 	if a.atHome(ip, now) {
 		return false, nil
 	}
-	t, err = tallyOf(tx, auxGuessStrange+a.Email, now)
+	t, err = tallyOf(tx, strangeKey(a.Email, door), now)
 	return err != nil || t.shut(now), err
 }
 
 // wrongPassword counts a wrong password for an account that is in use.
 // The security administrators and the owner are told when it shuts
 // something: the owner is the one who knows whether it was them.
-func wrongPassword(tx *storage.Tx, email, from string, now time.Time, out *outcome) error {
+func wrongPassword(tx *storage.Tx, email, door, from string, now time.Time, out *outcome) error {
 	acct, err := get[account](tx, storage.BucketAccounts, email)
 	if err != nil {
 		return err
@@ -185,10 +212,10 @@ func wrongPassword(tx *storage.Tx, email, from string, now time.Time, out *outco
 		if err != nil {
 			return err
 		}
-		t.Email, t.From = email, from
+		t.Email, t.Door, t.From = email, door, from
 		if t.add(now, limit, longer) {
 			out.detail["shut"], out.detail["shut_until"] = what, t.Until.Format(time.RFC3339)
-			m := Mail{Kind: MailLocked, Account: email, Shut: what, At: now, Expires: t.Until}
+			m := Mail{Kind: MailLocked, Account: email, Shut: what, Door: door, At: now, Expires: t.Until}
 			if err := tellSecurity(tx, m, out, email); err != nil {
 				return err
 			}
@@ -199,14 +226,15 @@ func wrongPassword(tx *storage.Tx, email, from string, now time.Time, out *outco
 		}
 		return put(tx, storage.BucketAcctAux, key, t)
 	}
-	if err := count(auxGuessPair+email+"/"+network(from), network(from), LoginFailures, ShutAddress); err != nil {
+	here := place(acct, from, now)
+	if err := count(pairKey(email, door, here), here, LoginFailures, ShutAddress); err != nil {
 		return err
 	}
 	if acct.atHome(from, now) {
 		return nil
 	}
 	failures := out.detail["failures"]
-	err = count(auxGuessStrange+email, "", StrangeFailures, ShutStrange)
+	err = count(strangeKey(email, door), "", StrangeFailures, ShutStrange)
 	if failures != "" {
 		out.detail["failures"] = failures
 	}
@@ -225,9 +253,9 @@ func tellSecurity(tx *storage.Tx, m Mail, out *outcome, but string) error {
 	})
 }
 
-// begun counts a login begun from an address.
-func begun(tx *storage.Tx, from string, now time.Time, out *outcome) error {
-	key := auxGuessSource + network(from)
+// begun counts a login begun through a door from a place.
+func begun(tx *storage.Tx, door, from string, now time.Time, out *outcome) error {
+	key := sourceKey(door, from)
 	t, err := tallyOf(tx, key, now)
 	if err != nil {
 		return err
@@ -235,13 +263,13 @@ func begun(tx *storage.Tx, from string, now time.Time, out *outcome) error {
 	if now.Sub(t.Since) >= LockFor {
 		t.Count = 0
 	}
-	t.From = network(from)
+	t.Door, t.From = door, from
 	if t.add(now, SourceLogins, always) {
 		out.detail["shut"], out.detail["shut_until"] = ShutSource, t.Until.Format(time.RFC3339)
 		// While somebody keeps at it, the first, second, fourth, eighth …
 		// time is worth a mail, not every one.
 		if bits.OnesCount(uint(t.Shuts)) == 1 {
-			if err := tellSecurity(tx, Mail{Kind: MailLocked, Shut: ShutSource, At: now, Expires: t.Until}, out, ""); err != nil {
+			if err := tellSecurity(tx, Mail{Kind: MailLocked, Shut: ShutSource, Door: door, At: now, Expires: t.Until}, out, ""); err != nil {
 				return err
 			}
 		}
@@ -251,9 +279,10 @@ func begun(tx *storage.Tx, from string, now time.Time, out *outcome) error {
 
 // finished takes a login that went through off the counts: off that of
 // its address, and the wrong passwords typed there before it.
-func finished(tx *storage.Tx, acct *account, from string, now time.Time) error {
+func finished(tx *storage.Tx, acct *account, door, from string, now time.Time) error {
+	here := place(acct, from, now)
 	acct.seen(from, now)
-	key := auxGuessSource + network(from)
+	key := sourceKey(door, here)
 	t, err := tallyOf(tx, key, now)
 	if err != nil {
 		return err
@@ -264,12 +293,14 @@ func finished(tx *storage.Tx, acct *account, from string, now time.Time) error {
 			return err
 		}
 	}
-	return tx.Delete(storage.BucketAcctAux, auxGuessPair+acct.Email+"/"+network(from))
+	return tx.Delete(storage.BucketAcctAux, pairKey(acct.Email, door, here))
 }
 
-// Shut is an address an account takes no password from for a while.
-// From is empty for all addresses the account is not at home at.
+// Shut is an address an account takes no password from for a while, at
+// one of the doors. From is empty for all addresses the account is not at
+// home at.
 type Shut struct {
+	Door  string
 	From  string
 	Until time.Time
 }
@@ -280,7 +311,7 @@ func shuts(tx *storage.Tx, now time.Time) (map[string][]Shut, error) {
 	for _, prefix := range []string{auxGuessPair, auxGuessStrange} {
 		err := each(tx, storage.BucketAcctAux, prefix, func(_ string, t *tally) error {
 			if t.shut(now) {
-				out[t.Email] = append(out[t.Email], Shut{From: t.From, Until: t.Until})
+				out[t.Email] = append(out[t.Email], Shut{Door: t.Door, From: t.From, Until: t.Until})
 			}
 			return nil
 		})
@@ -295,18 +326,14 @@ func shuts(tx *storage.Tx, now time.Time) (map[string][]Shut, error) {
 // reports whether any of them had something shut.
 func forgetGuesses(tx *storage.Tx, email string, now time.Time) (bool, error) {
 	any := false
-	drop := func(key string, t *tally) error {
-		any = any || t.shut(now)
-		return tx.Delete(storage.BucketAcctAux, key)
-	}
-	if err := each(tx, storage.BucketAcctAux, auxGuessPair+email+"/", drop); err != nil {
-		return false, err
-	}
-	err := each(tx, storage.BucketAcctAux, auxGuessStrange+email, func(key string, t *tally) error {
-		if strings.TrimPrefix(key, auxGuessStrange) != email {
-			return nil // a longer address that begins the same
+	for _, prefix := range []string{auxGuessPair, auxGuessStrange} {
+		err := each(tx, storage.BucketAcctAux, prefix+email+"/", func(key string, t *tally) error {
+			any = any || t.shut(now)
+			return tx.Delete(storage.BucketAcctAux, key)
+		})
+		if err != nil {
+			return false, err
 		}
-		return drop(key, t)
-	})
-	return any, err
+	}
+	return any, nil
 }

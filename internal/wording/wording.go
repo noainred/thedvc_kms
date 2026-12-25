@@ -55,6 +55,17 @@ func Local(email string) string {
 	return l
 }
 
+// Door is a way in as the screens name it.
+func Door(door string) string {
+	switch door {
+	case "portal":
+		return "포털"
+	case "console":
+		return "관리 콘솔"
+	}
+	return door
+}
+
 // Change names a kind of change to an account.
 func Change(q keyclient.ChangeRequest) string {
 	switch q.Kind {

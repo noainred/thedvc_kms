@@ -64,7 +64,7 @@ func forgetCodes(tx *storage.Tx, to string) error {
 
 // tracked reports whether the delivery of a mail is followed.
 func tracked(m Mail) bool {
-	return (strings.HasPrefix(m.Request, "R-") || strings.HasPrefix(m.Request, "C-")) && m.Kind != MailUndelivered
+	return (strings.HasPrefix(m.Request, "R-") || strings.HasPrefix(m.Request, "C-")) && m.Kind != MailUndelivered && m.Kind != MailDecided
 }
 
 func mailKey(request, kind, to string) string { return auxMail + request + "/" + kind + "/" + to }

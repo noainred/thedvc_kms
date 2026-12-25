@@ -263,10 +263,14 @@ func TestTexts(t *testing.T) {
 	kinds := []string{account.MailSignupCode, account.MailReceipt, account.MailApprovalRequest, account.MailApproved, account.MailRejected, account.MailLoginCode,
 		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest,
 		account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult, account.MailMFAReset,
-		account.MailOTPChanged, account.MailPassword, account.MailRecoveryNew, account.MailUndelivered, account.MailFirewall, account.MailEmergency, account.MailBackup}
+		account.MailOTPChanged, account.MailPassword, account.MailRecoveryNew, account.MailUndelivered, account.MailFirewall, account.MailEmergency, account.MailBackup,
+		account.MailShut, account.MailOpened, account.MailDecided}
 	for _, kind := range kinds {
 		m := base
 		m.Kind = kind
+		if kind == account.MailDecided {
+			m.Result = account.DecidedApprove
+		}
 		if withCode[kind] {
 			m.Code, m.TTL = "CODE-7", 24*time.Hour
 		}
@@ -310,6 +314,40 @@ func TestTexts(t *testing.T) {
 	m.Kind, m.Code, m.TTL = account.MailApproved, "ABCDE-FGHJK", 24*time.Hour
 	if _, body, _ = compose(m, "보안팀", time.UTC); !strings.Contains(body, "승인: jung.ciso, kim.storage · 12-24 09:20") || !strings.Contains(body, "24시간 안에") {
 		t.Errorf("the approval mail:\n%s", body)
+	}
+}
+
+// The mail about a decision is there to be compared with what the screen
+// showed, so it says all of it.
+func TestTextOfADecision(t *testing.T) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	base := account.Mail{Kind: account.MailDecided, To: "jung.ciso@corp.example", Account: "han.dr@corp.example", Request: "R-0031",
+		Role: account.RoleOperator, Result: account.DecidedApprove, At: at}
+	for name, c := range map[string]struct {
+		change func(*account.Mail)
+		want   []string
+	}{
+		"an application": {func(m *account.Mail) {}, []string{"R-0031", "han.dr@corp.example", "계정 신청(운영자)", "승인"}},
+		"a change": {func(m *account.Mail) {
+			m.Request, m.Change, m.Role, m.Result = "C-0004", account.ChangeRoles, "security", account.DecidedReject
+		}, []string{"C-0004", "역할 변경(보안 관리자)", "거부"}},
+		"an unlock": {func(m *account.Mail) { m.Request, m.Role, m.Result = "", "", account.DecidedUnlock }, []string{"han.dr@corp.example", "잠긴 계정", "잠금 해제"}},
+	} {
+		m := base
+		c.change(&m)
+		_, body, err := compose(m, "보안팀", time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: %q is missing:\n%s", name, w, body)
+			}
+		}
+	}
+	base.Result = "something"
+	if _, _, err := compose(base, "보안팀", time.UTC); err == nil {
+		t.Error("a decision nobody knows was worded")
 	}
 }
 
@@ -389,13 +427,13 @@ func TestReport(t *testing.T) {
 	// A mail that never gets into the queue is reported, too. Nothing
 	// takes mails out yet.
 	for i := 0; i < queueSize; i++ {
-		m.queue <- loginMail
+		if !m.lanes[laneLogin].put(job{msg: loginMail}) {
+			t.Fatal("full too early")
+		}
 	}
 	m.Send(loginMail)
 	expect(told{account.MailFailed, 0})
-	for i := 0; i < queueSize; i++ {
-		<-m.queue
-	}
+	m.lanes[laneLogin].jobs = nil
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -415,5 +453,66 @@ func TestReport(t *testing.T) {
 	expect(told{account.MailFailed, 0})
 	if len(s.Mails()) != before {
 		t.Fatal("a mail went out without a record")
+	}
+}
+
+// A mail that cannot be delivered, or waits to be tried again, keeps no
+// other mail from going out. Anybody can cause such mails.
+func TestAMailInTroubleHoldsUpNoOther(t *testing.T) {
+	r := newRig(t)
+	s := &mailtest.Server{StartTLS: true}
+	m := r.mailer(r.start(s), TLSStart, func(c *Config) { c.Wait = nil }) // the real pauses: 10 seconds, then a minute
+	const busy, person = "busy@corp.example", "jung.ciso@corp.example"
+	s.Refuse(busy, "450 mailbox busy, try later")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+	start := time.Now()
+	for i := 0; i < 20; i++ {
+		m.Send(account.Mail{Kind: account.MailSignupCode, To: busy, Code: "123456", TTL: time.Minute, At: start})
+		m.Send(account.Mail{Kind: account.MailLoginCode, To: busy, Code: "123456", TTL: time.Minute, At: start})
+	}
+	m.Send(account.Mail{Kind: account.MailSignupCode, To: person, Code: "123456", TTL: time.Minute, At: start})
+	m.Send(account.Mail{Kind: account.MailLoginCode, To: person, Code: "123456", TTL: time.Minute, At: start})
+	for len(s.Mails()) < 2 {
+		if time.Since(start) > 8*time.Second {
+			t.Fatalf("after %v only %d of 2 mails arrived", time.Since(start), len(s.Mails()))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// What another try would not change is not tried again.
+func TestARefusalForGoodIsFinal(t *testing.T) {
+	r := newRig(t)
+	s := &mailtest.Server{StartTLS: true}
+	type told struct {
+		to, state string
+		tries     int
+	}
+	got := make(chan told, 10)
+	m := r.mailer(r.start(s), TLSStart, func(c *Config) {
+		c.Report = func(msg account.Mail, state string, tries int) { got <- told{msg.To, state, tries} }
+	})
+	s.Refuse("nobody@corp.example", "550 5.1.1 no such user")
+	s.Refuse("later@corp.example", "450 4.2.1 try later")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+	for _, c := range []struct {
+		to    string
+		tries int
+	}{{"nobody@corp.example", 1}, {"a..b@corp.example", 1}, {"later@corp.example", Tries}} {
+		m.Send(account.Mail{Kind: account.MailLoginCode, To: c.to, Code: "123456", TTL: time.Minute, At: time.Now()})
+		for {
+			g := <-got
+			if g.state == account.MailRetrying {
+				continue
+			}
+			if want := (told{c.to, account.MailFailed, c.tries}); g != want {
+				t.Errorf("told %+v, want %+v", g, want)
+			}
+			break
+		}
 	}
 }

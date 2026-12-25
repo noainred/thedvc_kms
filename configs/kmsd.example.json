@@ -12,10 +12,8 @@
   "clients": [
     {
       "name": "gate-kr-01",
-      "allow": ["sys.status", "keys.encrypt", "keys.decrypt", "vault.read", "vault.write",
-                "accounts.login", "accounts.read", "accounts.self",
+      "allow": ["accounts.login", "accounts.read", "accounts.self",
                 "accounts.decide", "accounts.manage"],
-      "keys": ["vault-cred-*"],
       "door": "console"
     },
     {

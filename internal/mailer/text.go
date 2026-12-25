@@ -137,13 +137,13 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		switch m.Shut {
 		case account.ShutAddress:
 			subject = "비밀번호가 여러 번 틀렸습니다"
-			add("한 PC에서 %s 계정의 비밀번호를 %d번 틀려, 그 PC에서는 %s까지 이 계정으로 로그인할 수 없습니다. 다른 PC에서는 그대로 로그인할 수 있습니다.", short(m.Account), account.LoginFailures, until)
+			add("한 PC에서 %s 계정의 비밀번호를 %d번 틀려, 그 PC에서는 %s까지 이 계정으로 %s에 로그인할 수 없습니다. 다른 PC에서는 그대로 로그인할 수 있습니다.", short(m.Account), account.LoginFailures, until, doorName(m.Door))
 		case account.ShutStrange:
 			subject = "비밀번호가 여러 번 틀렸습니다"
-			add("%s 계정이 쓰인 적 없는 여러 PC에서 비밀번호를 %d번 틀려, 그런 PC에서는 %s까지 이 계정으로 로그인할 수 없습니다. 승인된 접속 IP와 최근에 로그인한 PC에서는 그대로 로그인할 수 있습니다.", short(m.Account), account.StrangeFailures, until)
+			add("%s 계정이 쓰인 적 없는 여러 PC에서 비밀번호를 %d번 틀려, 그런 PC에서는 %s까지 이 계정으로 %s에 로그인할 수 없습니다. 승인된 접속 IP와 최근에 로그인한 PC에서는 그대로 로그인할 수 있습니다.", short(m.Account), account.StrangeFailures, until, doorName(m.Door))
 		case account.ShutSource:
 			subject = "한 PC에서 로그인 시도가 이어지고 있습니다"
-			add("한 PC에서 %s 안에 로그인을 %d번 시작하고 끝내지 못해, 그 PC에서는 %s까지 로그인할 수 없습니다. 여러 계정의 비밀번호를 맞춰 보는 시도일 수 있습니다.", span(account.LockFor), account.SourceLogins, until)
+			add("한 PC에서 %s 안에 %s 로그인을 %d번 시작하고 끝내지 못해, 그 PC에서는 %s까지 로그인할 수 없습니다. 여러 계정의 비밀번호를 맞춰 보는 시도일 수 있습니다.", span(account.LockFor), doorName(m.Door), account.SourceLogins, until)
 		default:
 			subject = "로그인 실패로 계정이 잠겼습니다"
 			add("%s 계정이 비밀번호를 맞힌 뒤의 인증에서 %d번 틀려 %s까지 잠겼습니다.", short(m.Account), account.LoginFailures, until)
@@ -153,6 +153,38 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		} else {
 			add("어디서 시도했는지는 감사 로그에서 확인해 주세요.")
 		}
+	case account.MailShut:
+		subject = "계정이 잠겼습니다"
+		add("보안 관리자가 %s 계정을 잠갔습니다. 이 계정으로는 로그인할 수 없고, 로그인돼 있던 화면은 모두 로그아웃됐습니다.", short(m.Account))
+		add("사유: %s", m.Reason)
+		add("처리: %s · %s", shorts(m.By), at)
+		add("잠금은 결재자 한 사람이 자기 OTP로 확인하고 풉니다. 모르는 일이라면 %s로 바로 알려 주세요.", contact)
+	case account.MailOpened:
+		subject = "계정의 잠금이 풀렸습니다"
+		add("%s 계정의 잠금이 풀렸습니다.", short(m.Account))
+		add("처리: %s · %s", shorts(m.By), at)
+		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
+	case account.MailDecided:
+		what := map[string]string{account.DecidedApprove: "승인", account.DecidedReject: "거부", account.DecidedUnlock: "잠금 해제"}[m.Result]
+		if what == "" {
+			return "", "", fmt.Errorf("mail: a decided mail with the result %q", m.Result)
+		}
+		subject = "방금 입력한 OTP로 처리한 일" + ref
+		about := "계정 신청(" + roles(m.Role) + ")"
+		if m.Change != "" {
+			about = changeText(m)
+		}
+		if m.Result == account.DecidedUnlock {
+			about = "잠긴 계정"
+		}
+		add("키 노드가 받은 그대로 알려 드립니다.")
+		if m.Request != "" {
+			add("번호: %s · 대상 계정: %s · 내용: %s", m.Request, m.Account, about)
+		} else {
+			add("대상 계정: %s · 내용: %s", m.Account, about)
+		}
+		add("처리: %s · %s", what, at)
+		add("콘솔 화면에서 본 것과 하나라도 다르면 화면을 보여 준 서버를 믿을 수 없다는 뜻입니다. %s로 바로 알려 주세요.", contact)
 	case account.MailChangeReceipt:
 		subject = "요청이 접수됐습니다" + ref
 		add("%s 요청을 접수했습니다.", changeText(m))
@@ -262,6 +294,16 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		return "", "", fmt.Errorf("mail: a %s mail must not carry a code", m.Kind)
 	}
 	return product + " " + subject, strings.Join(lines, "\n\n") + "\n", nil
+}
+
+func doorName(door string) string {
+	switch door {
+	case account.DoorPortal:
+		return "포털"
+	case account.DoorConsole:
+		return "관리 콘솔"
+	}
+	return "이 제품"
 }
 
 // changeText says what a change asks for. It names no IP: a mail does

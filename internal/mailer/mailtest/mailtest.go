@@ -36,6 +36,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	failData int
+	refuse   map[string]string // by recipient, the answer to RCPT TO
 	mails    []string
 	clear    []string
 }
@@ -79,6 +80,17 @@ func (s *Server) FailNext(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failData = n
+}
+
+// Refuse makes the server answer mails to an address with reply, such as
+// "550 no such user".
+func (s *Server) Refuse(to, reply string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refuse == nil {
+		s.refuse = map[string]string{}
+	}
+	s.refuse[strings.ToUpper("RCPT TO:<"+to+">")] = reply
 }
 
 // Mails returns the mails that arrived, as they came over the wire.
@@ -158,6 +170,13 @@ func (s *Server) talk(conn net.Conn) {
 		case strings.HasPrefix(cmd, "MAIL FROM"), strings.HasPrefix(cmd, "RCPT TO"):
 			if s.NeedLogin && !authed {
 				say("530 log in first")
+				continue
+			}
+			s.mu.Lock()
+			no := s.refuse[cmd]
+			s.mu.Unlock()
+			if no != "" {
+				say(no)
 				continue
 			}
 			say("250 ok")

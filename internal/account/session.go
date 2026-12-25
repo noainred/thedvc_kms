@@ -113,6 +113,52 @@ func endSessions(tx *storage.Tx, match func(*session) bool) (int, error) {
 	return n, err
 }
 
+// strayEvery is how often a session that keeps coming to the wrong door is
+// recorded.
+const strayEvery = time.Hour
+
+// stray counts how often a session came to the wrong door since that was
+// recorded last.
+type stray struct {
+	at    time.Time
+	times int
+}
+
+// astray refuses a session at a door it is not for. The first time is
+// recorded, and then once an hour with how often it was in between: whoever
+// has a session could otherwise fill the audit log with it, and without
+// room for the audit log the key node does nothing.
+func (d *Directory) astray(a kms.Actor, key string, s *session, now time.Time) error {
+	was := d.strays[key]
+	if was != nil && now.Sub(was.at) < strayEvery {
+		was.times++
+		return ErrNoSession
+	}
+	for k, v := range d.strays {
+		if now.Sub(v.at) > SessionMax {
+			delete(d.strays, k)
+		}
+	}
+	d.strays[key] = &stray{at: now}
+	return d.change(a, func(*storage.Tx) (outcome, error) {
+		out := outcome{action: "account.session", target: s.Email, result: ErrNoSession, detail: map[string]string{"reason": "not through the door of the login"}}
+		if was != nil {
+			out.detail["times_before"] = strconv.Itoa(was.times)
+		}
+		return out, nil
+	})
+}
+
+// dropTickets removes the logins that match and are not finished yet.
+func dropTickets(tx *storage.Tx, match func(*ticket) bool) error {
+	return each(tx, storage.BucketAcctAux, auxTicket, func(key string, t *ticket) error {
+		if !match(t) {
+			return nil
+		}
+		return tx.Delete(storage.BucketAcctAux, key)
+	})
+}
+
 // Session checks a session and returns who it belongs to, with the roles
 // the account has now, not the ones it had at the login. It has to come
 // through the door and from the address of the login.
@@ -154,11 +200,15 @@ func (d *Directory) Session(a kms.Actor, door, token, source string) (Identity, 
 	case s.Door != door:
 		// Not removed: the session is good at its own door, and another
 		// node asking about it must not be able to end it.
-		return Identity{}, d.refuse(a, "account.session", s.Email, "not through the door of the login", ErrNoSession)
+		return Identity{}, d.astray(a, key, s, now)
 	case sourceOf(source) != s.Source:
 		why, denied = "used from another address: "+sourceOf(source), true
 	case acct == nil || !acct.usable():
 		why = "the account can no longer log in"
+	case door == DoorConsole && s.Source != acct.IP:
+		// Changing the IP ends these sessions. It is looked at here all
+		// the same: this is the check every page of the console goes by.
+		why, denied = "no longer the account's IP", true
 	case door == DoorConsole && !consoleRole(acct):
 		why = "the account no longer has a role for the console"
 	}

@@ -2,6 +2,7 @@ package account
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,6 +144,11 @@ func (d *Directory) Emergency(a kms.Actor, e Emergency, shares [][]byte) error {
 			return err
 		}
 	}
+	if e.Kind == EmergencyUnlock {
+		if is, err = d.codeToOpen(a, e.Subject); err != nil {
+			return err
+		}
+	}
 	now := d.now().UTC()
 	return d.change(a, func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: e.Subject, detail: map[string]string{"kind": e.Kind, "reason": e.Reason}}
@@ -168,7 +174,7 @@ func (d *Directory) Emergency(a kms.Actor, e Emergency, shares [][]byte) error {
 			subj.Approver = true
 			out.detail["approver"] = "true"
 		case EmergencyUnlock:
-			out.result, err = open(tx, subj, now, &out)
+			out.result, err = open(tx, subj, is, now, &out)
 		case ChangeMFAReset:
 			// Those who were told of it are told as well when the account
 			// is set up again.
@@ -198,17 +204,11 @@ func (d *Directory) Emergency(a kms.Actor, e Emergency, shares [][]byte) error {
 // itself. A reset account hears of it in the mail with its new code.
 func (e Emergency) tell(tx *storage.Tx, subj *account, now time.Time, out *outcome) error {
 	m := Mail{Kind: MailEmergency, Name: subj.Name, Account: subj.Email, Change: e.Kind, Grant: true, Reason: e.Reason, Emergency: true, At: now}
-	watches := func(o *account) bool {
-		return o.Approver || hasRole(RoleSecurity)(o) || hasRole(RoleAuditor)(o)
+	if err := tellWatchers(tx, m, subj.Email, out); err != nil {
+		return err
 	}
-	return each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {
-		if o.Email == subj.Email && e.Kind == ChangeMFAReset {
-			return nil
-		}
-		if o.Email == subj.Email || (o.usable() && watches(o)) {
-			m.To = o.Email
-			out.mails = append(out.mails, m)
-		}
-		return nil
-	})
+	if e.Kind == ChangeMFAReset {
+		out.mails = slices.DeleteFunc(out.mails, func(m Mail) bool { return m.To == subj.Email })
+	}
+	return nil
 }

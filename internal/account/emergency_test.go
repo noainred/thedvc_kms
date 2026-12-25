@@ -157,12 +157,11 @@ func TestEmergencyAfterAMissedActivation(t *testing.T) {
 
 func TestEmergencyUnlock(t *testing.T) {
 	r := ready(t)
-	for _, who := range []string{jung, kim} {
-		if err := r.d.Lock(portal, park, who, "확인 중"); err != nil {
-			t.Fatal(err)
-		}
+	r.join(yoonApplies(), jung, park)
+	if err := r.d.Lock(portal, park, jung, "확인 중"); err != nil {
+		t.Fatal(err)
 	}
-	// park is left alone and cannot unlock the others with a lost OTP.
+	// Of the two who are left neither can unlock with a lost OTP.
 	r.mustEmergency(Emergency{Kind: EmergencyUnlock, Subject: jung, Reason: "남은 결재자의 OTP 분실"})
 	if r.state(jung) != StateActivated {
 		t.Fatalf("after unlocking: %q", r.state(jung))
@@ -173,6 +172,9 @@ func TestEmergencyUnlock(t *testing.T) {
 	}
 	if len(r.mails) != 0 {
 		t.Fatalf("mails about nothing: %v", r.mails)
+	}
+	if err := r.d.Lock(portal, park, kim, "확인 중"); err != nil {
+		t.Fatal(err)
 	}
 	// A locked account gets no new address and no new code: that would go
 	// around the lock.

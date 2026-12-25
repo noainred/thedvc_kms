@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // What a person types reaches these before anything else does.
@@ -37,7 +38,7 @@ func FuzzFormFields(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		if out, err := text("it", s, 80, true); err == nil {
-			if out == "" || len(out) > 80 || strings.ContainsAny(out, "\r\n\x00\x1b") {
+			if out == "" || utf8.RuneCountInString(out) > 80 || !utf8.ValidString(out) || strings.ContainsAny(out, "\r\n\x00\x1b") {
 				t.Fatalf("text %q became %q", s, out)
 			}
 		}

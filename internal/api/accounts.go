@@ -121,7 +121,7 @@ func acctOut(a account.AccountInfo) accountOut {
 	out := accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver, State: a.State,
 		LockReason: a.LockReason, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil), Opens: a.Opens}
 	for _, s := range a.Shut {
-		out.Shut = append(out.Shut, shutOut{s.From, s.Until})
+		out.Shut = append(out.Shut, shutOut{s.Door, s.From, s.Until})
 	}
 	return out
 }
@@ -198,6 +198,7 @@ func (c caller) visitor(source string) (kms.Actor, error) {
 }
 
 type shutOut struct {
+	Door  string    `json:"door"`
 	From  string    `json:"from"` // empty: every address the account is not at home at
 	Until time.Time `json:"until"`
 }

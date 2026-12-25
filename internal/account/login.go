@@ -328,9 +328,11 @@ func (d *Directory) ResendActivation(a kms.Actor, by, email string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	const action = "account.activation.resend"
-	email = strings.ToLower(strings.TrimSpace(email))
-	by, err := d.admin(a, by, RoleSecurity, action, email)
+	email, _, err := normEmail(email)
 	if err != nil {
+		return err
+	}
+	if by, err = d.admin(a, by, RoleSecurity, action, email); err != nil {
 		return err
 	}
 	is, err := d.newActivation(a, email)
@@ -372,14 +374,18 @@ func (d *Directory) ResendActivation(a kms.Actor, by, email string) error {
 
 // Lock shuts an account at once. It is a step that closes, so a security
 // administrator takes it alone, with a reason. A locked account's IP is
-// no longer among the allowed ones.
+// no longer among the allowed ones, and approvals it gave to what is still
+// waiting no longer count. The owner hears of it, and so does everybody
+// who watches over the accounts: nobody is shut out quietly.
 func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	const action = "account.lock"
-	email = strings.ToLower(strings.TrimSpace(email))
-	reason, err := text("the reason", reason, 200, true)
+	email, _, err := normEmail(email)
 	if err != nil {
+		return err
+	}
+	if reason, err = text("the reason", reason, 200, true); err != nil {
 		return err
 	}
 	if by, err = d.admin(a, by, RoleSecurity, action, email); err != nil {
@@ -398,19 +404,17 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 			out.result = fmt.Errorf("%w: %s is locked already", ErrState, email)
 			return out, nil
 		}
-		if acct.usable() && acct.Approver {
-			// Only an approver unlocks. With the last one locked nobody
-			// could open any account again.
-			others, err := countOthers(tx, email, func(o *account) bool { return o.Approver })
-			if err != nil {
-				return outcome{}, err
-			}
-			if others == 0 {
-				out.result = invalidAs("last.approver", "%s is the only approver left; nobody could unlock it", email)
-				return out, nil
-			}
+		if out.result, err = mayLock(tx, acct, by); err != nil || out.result != nil {
+			return out, err
 		}
 		acct.Before, acct.State, acct.LockReason = acct.State, StateLocked, reason
+		if err := withdrawApprovals(tx, email, &out); err != nil {
+			return outcome{}, err
+		}
+		m := Mail{Kind: MailShut, Name: acct.Name, Account: email, Reason: reason, By: []string{by}, At: d.now().UTC()}
+		if err := tellWatchers(tx, m, email, &out); err != nil {
+			return outcome{}, err
+		}
 		// Whoever is logged in as this account is logged in no longer.
 		ended, err := endSessions(tx, func(s *session) bool { return s.Email == email })
 		if err != nil {
@@ -421,24 +425,128 @@ func (d *Directory) Lock(a kms.Actor, by, email, reason string) error {
 	})
 }
 
+// mayLock says why an account cannot be locked, or nil. An approver must
+// be left who can undo it, other than whoever locks: one administrator,
+// or whoever has taken over that account, cannot shut everybody out. And
+// an auditor must be left, who sees what is done.
+func mayLock(tx *storage.Tx, acct *account, by string) (why, err error) {
+	left := func(in func(*account) bool) (n int, err error) {
+		err = each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {
+			if o.Email != acct.Email && in(o) {
+				n++
+			}
+			return nil
+		})
+		return n, err
+	}
+	if acct.Approver {
+		// While the first administrators set their accounts up, the ones
+		// who have not done so yet count: one of them has to stay.
+		n, err := left(func(o *account) bool {
+			return o.Approver && o.Email != by && (o.usable() || !acct.usable() && o.State == StateActivating)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return invalidAs("last.approver", "besides %s no approver would be left who could unlock it", by), nil
+		}
+	}
+	if hasRole(RoleAuditor)(acct) {
+		n, err := left(func(o *account) bool {
+			return hasRole(RoleAuditor)(o) && (o.usable() || !acct.usable() && o.State == StateActivating)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return invalidAs("last."+RoleAuditor, "%s is the only auditor left; nobody would be watching", acct.Email), nil
+		}
+	}
+	return nil, nil
+}
+
+// withdrawApprovals takes back the approvals an account gave to whatever
+// is still waiting: it was locked, set up anew, or lost the right. What an
+// approver who can no longer approve said yes to needs another's yes.
+func withdrawApprovals(tx *storage.Tx, email string, out *outcome) error {
+	without := func(in []Approval) []Approval {
+		var keep []Approval
+		for _, ap := range in {
+			if ap.By != email {
+				keep = append(keep, ap)
+			}
+		}
+		return keep
+	}
+	var ids []string
+	err := each(tx, storage.BucketRequests, "R-", func(key string, r *request) error {
+		keep := without(r.Approvals)
+		if r.State != ReqPending || len(keep) == len(r.Approvals) {
+			return nil
+		}
+		r.Approvals = keep
+		ids = append(ids, r.ID)
+		return put(tx, storage.BucketRequests, key, r)
+	})
+	if err != nil {
+		return err
+	}
+	err = each(tx, storage.BucketChanges, "C-", func(key string, c *change) error {
+		keep := without(c.Approvals)
+		if c.State != ReqPending || len(keep) == len(c.Approvals) {
+			return nil
+		}
+		c.Approvals = keep
+		ids = append(ids, c.ID)
+		return put(tx, storage.BucketChanges, key, c)
+	})
+	if len(ids) > 0 {
+		out.detail["approvals_withdrawn"] = strings.Join(ids, " ")
+	}
+	return err
+}
+
+// tellWatchers sends the mail to the account it is about and to everybody
+// in use who watches over the accounts: approvers, security administrators
+// and auditors.
+func tellWatchers(tx *storage.Tx, m Mail, subject string, out *outcome) error {
+	return each(tx, storage.BucketAccounts, "", func(_ string, o *account) error {
+		if o.Email == subject || o.usable() && (o.Approver || hasRole(RoleSecurity)(o) || hasRole(RoleAuditor)(o)) {
+			m.To = o.Email
+			out.mails = append(out.mails, m)
+		}
+		return nil
+	})
+}
+
 // Unlock opens an account a security administrator locked. Locking shuts
 // something and one administrator may do it at once; unlocking opens
 // something, so it takes the approval of one approver, who proves who
 // they are with a fresh OTP. Nobody unlocks their own account. The
 // account goes back to the state it was locked in, and its count of
-// wrong tries starts again.
+// wrong tries starts again. One that was still waiting for activation is
+// mailed a new code.
 func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	const action = "account.unlock"
-	email = strings.ToLower(strings.TrimSpace(email))
+	email, _, err := normEmail(email)
+	if err != nil {
+		return err
+	}
 	who, step, err := d.reauth(a, approver, otp, action, email, func(acct *account) bool { return acct.Approver && acct.Email != email })
 	if err != nil {
 		return err
 	}
+	is, err := d.codeToOpen(a, email)
+	if err != nil {
+		return err
+	}
 	return d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
+		now := d.now().UTC()
 		out := outcome{action: action, target: email, detail: map[string]string{"by": who.Email}}
-		if err := accepted(tx, who.Email, step, AuthEvent{At: d.now().UTC(), What: action, How: "otp", From: a.From}); err != nil {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, About: email, How: "otp", From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		acct, err := get[account](tx, storage.BucketAccounts, email)
@@ -448,16 +556,45 @@ func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
 		} else if err != nil {
 			return outcome{}, err
 		}
-		if out.result, err = open(tx, acct, d.now().UTC(), &out); err != nil || out.result != nil {
+		locked := acct.State == StateLocked
+		if out.result, err = open(tx, acct, is, now, &out); err != nil || out.result != nil {
 			return out, err
+		}
+		out.mails = append(out.mails, Mail{Kind: MailDecided, To: who.Email, Account: email, Result: DecidedUnlock, At: now})
+		if locked {
+			m := Mail{Kind: MailOpened, Name: acct.Name, Account: email, By: []string{who.Email}, At: now}
+			if err := tellWatchers(tx, m, email, &out); err != nil {
+				return outcome{}, err
+			}
 		}
 		return out, put(tx, storage.BucketAccounts, email, acct)
 	})
 }
 
+// codeToOpen makes the activation code ready that opening the account
+// takes, if it was locked before it was activated. What needs the key
+// node's keys is done before the store is locked for the change.
+func (d *Directory) codeToOpen(a kms.Actor, email string) (is issued, err error) {
+	waiting := false
+	err = d.store.View(func(tx *storage.Tx) error {
+		acct, err := get[account](tx, storage.BucketAccounts, email)
+		if err == ErrNotFound {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		waiting = acct.State == StateLocked && acct.Before == StateActivating
+		return nil
+	})
+	if err != nil || !waiting {
+		return issued{}, err
+	}
+	return d.newActivation(a, email)
+}
+
 // open undoes a lock, whoever or whatever set it. The first result says
-// why there is nothing to open.
-func open(tx *storage.Tx, acct *account, now time.Time, out *outcome) (why, err error) {
+// why there is nothing to open. is comes from codeToOpen.
+func open(tx *storage.Tx, acct *account, is issued, now time.Time, out *outcome) (why, err error) {
 	wasShut, err := forgetGuesses(tx, acct.Email, now)
 	if err != nil {
 		return nil, err
@@ -469,10 +606,23 @@ func open(tx *storage.Tx, acct *account, now time.Time, out *outcome) (why, err 
 		return nil, nil
 	case acct.State != StateLocked:
 		return fmt.Errorf("%w: %s is not locked", ErrState, acct.Email), nil
+	case acct.Before == StateActivating:
+		// The code it was mailed before has been about while the account
+		// was locked, and may be why it was. It gets another.
+		if is.id == "" {
+			return nil, fmt.Errorf("account: no activation code was made ready for %s", acct.Email)
+		}
+		if err := putActivation(tx, acct, is); err != nil {
+			return nil, err
+		}
+		if err := forgetCodes(tx, acct.Email); err != nil {
+			return nil, err
+		}
+		out.mails = append(out.mails, Mail{Kind: MailActivationCode, To: acct.Email, Name: acct.Name, Account: acct.Email, Code: is.code, TTL: ActivationTTL, At: now})
 	case acct.Before != StateActivated && acct.Before != StateActive:
-		// A lock always remembers a usable state. One that does not is
+		// A lock always remembers the state before it. One that does not is
 		// not opened on a guess.
-		return fmt.Errorf("%w: %s was not in use when it was locked", ErrState, acct.Email), nil
+		return fmt.Errorf("%w: it is not known what %s was before it was locked", ErrState, acct.Email), nil
 	}
 	out.detail["locked_for"] = acct.LockReason
 	acct.State, acct.Before, acct.LockReason = acct.Before, "", ""
@@ -534,7 +684,7 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 	// purpose. It is done without the lock, so that logins, which anybody
 	// on the network can begin, do not hold up approvals, sessions and
 	// firewalls. What was true before it is looked at again after it.
-	used, done, err := d.beginLogin(a, action, email, src)
+	used, done, err := d.beginLogin(a, action, door, email, src)
 	if err != nil {
 		return "", err
 	}
@@ -566,7 +716,11 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		out := outcome{action: action, target: target, detail: map[string]string{"door": door, "from": src}}
 		// Whoever sends many guesses at once has them judged one after the
 		// other here, each knowing what became of those before it.
-		if shut, err := sourceShut(tx, src, now); err != nil {
+		here, err := placeOf(tx, email, src, now)
+		if err != nil {
+			return outcome{}, err
+		}
+		if shut, err := sourceShut(tx, door, here, now); err != nil {
 			return outcome{}, err
 		} else if shut {
 			out.detail["reason"] = "too many logins begun from the address"
@@ -590,14 +744,14 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		case !right:
 			out.denied = true
 			out.detail["reason"] = "wrong password"
-			if err := wrongPassword(tx, email, src, now, &out); err != nil {
+			if err := wrongPassword(tx, email, door, src, now, &out); err != nil {
 				return outcome{}, err
 			}
 		default:
 			t.Email = email
 			out.mails = []Mail{{Kind: MailLoginCode, To: email, Account: email, Code: code, TTL: LoginCodeTTL, At: now}}
 		}
-		if err := begun(tx, src, now, &out); err != nil {
+		if err := begun(tx, door, here, now, &out); err != nil {
 			return outcome{}, err
 		}
 		return out, put(tx, storage.BucketAcctAux, auxTicket+keyOf(tk), t)
@@ -613,14 +767,18 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 // to call when the login has been judged. Logins that have not been count
 // against their address like those that have: otherwise a thousand sent at
 // once would all be taken in before the first is counted.
-func (d *Directory) beginLogin(a kms.Actor, action, email, src string) (stored string, done func(), err error) {
+func (d *Directory) beginLogin(a kms.Actor, action, door, email, src string) (stored string, done func(), err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now().UTC()
-	from := network(src)
-	full := false
+	from, full := "", false
 	err = d.store.View(func(tx *storage.Tx) error {
-		t, err := tallyOf(tx, auxGuessSource+from, now)
+		here, err := placeOf(tx, email, src, now)
+		if err != nil {
+			return err
+		}
+		from = sourceKey(door, here)
+		t, err := tallyOf(tx, from, now)
 		if err != nil {
 			return err
 		}
@@ -654,8 +812,17 @@ func (d *Directory) beginLogin(a kms.Actor, action, email, src string) (stored s
 	}, nil
 }
 
-func sourceShut(tx *storage.Tx, src string, now time.Time) (bool, error) {
-	t, err := tallyOf(tx, auxGuessSource+network(src), now)
+// placeOf is what the address of a login is counted as: see place.
+func placeOf(tx *storage.Tx, email, src string, now time.Time) (string, error) {
+	acct, err := get[account](tx, storage.BucketAccounts, email)
+	if err != nil && err != ErrNotFound {
+		return "", err
+	}
+	return place(acct, src, now), nil
+}
+
+func sourceShut(tx *storage.Tx, door, from string, now time.Time) (bool, error) {
+	t, err := tallyOf(tx, sourceKey(door, from), now)
 	return err == nil && t.shut(now), err
 }
 
@@ -668,7 +835,7 @@ func mayBegin(tx *storage.Tx, door, email, src string, now time.Time) (acct *acc
 	} else if err != nil {
 		return nil, "", err
 	}
-	shut, err := acct.shutTo(tx, src, now)
+	shut, err := acct.shutTo(tx, door, src, now)
 	switch {
 	case err != nil:
 		return nil, "", err
@@ -778,7 +945,7 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 		}
 		return Identity{}, d.refuse(a, action, "", "the first step had failed", ErrCode)
 	}
-	if !acct.usable() || acct.lockedAt(now) || (door == DoorConsole && !consoleRole(acct)) {
+	if !acct.usable() || acct.lockedAt(now) || (door == DoorConsole && (!consoleRole(acct) || t.Source != acct.IP)) {
 		return Identity{}, d.refuse(a, action, t.Email, "the account cannot log in now", ErrCode)
 	}
 	seed, err := d.open(a, "otp", acct.Email, acct.OTP)
@@ -855,7 +1022,7 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 			out.detail["recovery_left"] = strconv.Itoa(len(left))
 		}
 		acct.LastLogin = now
-		if err := finished(tx, acct, t.Source, now); err != nil {
+		if err := finished(tx, acct, t.Door, t.Source, now); err != nil {
 			return outcome{}, err
 		}
 		token, err := d.newSession(tx, acct, t.Door, t.Source, now, &out)
