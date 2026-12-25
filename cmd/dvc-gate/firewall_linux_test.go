@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/api"
+	"github.com/noainred/thedvc_kms/internal/firewall"
 	"github.com/noainred/thedvc_kms/internal/firewall/firewalltest"
 	"github.com/noainred/thedvc_kms/internal/kmstest"
 )
@@ -32,13 +36,20 @@ func TestFirewall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pages, stopPages := context.WithCancel(context.Background())
-	defer stopPages()
-	ready := make(chan string, 1)
-	go serve(pages, cfg, ready)
-	<-ready
+	cfg.Firewall.Socket = filepath.Join(t.TempDir(), "door.sock")
 
+	// opens says whether the console starts to speak TLS with a PC.
 	opens := func(from string) bool {
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}, Timeout: 200 * time.Millisecond}
+		c, err := tls.DialWithDialer(&d, "tcp", "10.20.1.99:9444", &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			return false
+		}
+		c.Close()
+		return true
+	}
+	// reaches says whether the PC gets as far as the console's port.
+	reaches := func(from string) bool {
 		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}, Timeout: 200 * time.Millisecond}
 		c, err := d.Dial("tcp", "10.20.1.99:9444")
 		if err != nil {
@@ -55,7 +66,17 @@ func TestFirewall(t *testing.T) {
 			}
 		}
 	}
-	if !opens(stranger) {
+
+	// Without the firewall service there is no console, and nobody has to
+	// think of starting them in the right order.
+	if err := serve(t.Context(), cfg, nil); err == nil || !strings.Contains(err.Error(), "9444") {
+		t.Fatalf("the console without the firewall service: %v", err)
+	}
+	plain, err := net.Listen("tcp", "0.0.0.0:9444")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reaches(stranger) {
 		t.Fatal("the test network does not work")
 	}
 
@@ -64,16 +85,34 @@ func TestFirewall(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.Every = 50 * time.Millisecond
-	shut, told := make(chan bool, 1), g.Ready
-	g.Ready = func() {
-		told()
-		shut <- !opens(jung) && !opens(stranger)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- g.Run(ctx) }()
-	if !<-shut {
+	door := firewall.DoorAt(cfg.Firewall.Socket, cfg.port)
+	go func() { done <- keep(ctx, cfg, g) }()
+	until("the firewall service", func() bool { return door.Kept(ctx) == nil })
+	if reaches("127.0.0.1") || reaches(stranger) {
 		t.Fatal("the firewall says it is ready with the port open")
+	}
+	plain.Close()
+
+	// A console that was given another port since has nobody to keep it.
+	moved := *cfg
+	moved.port, moved.Console.Listen = 9445, "0.0.0.0:9445"
+	if err := serve(ctx, &moved, nil); !errors.Is(err, firewall.ErrNotKept) {
+		t.Fatalf("a console on a port nobody keeps: %v", err)
+	}
+	if c, err := net.Dial("tcp", "127.0.0.1:9445"); err == nil {
+		c.Close()
+		t.Fatal("the port nobody keeps is open")
+	}
+
+	ready, over := make(chan string, 1), make(chan error, 1)
+	go func() { over <- serve(ctx, cfg, ready) }()
+	select {
+	case <-ready:
+	case err := <-over:
+		t.Fatal(err)
 	}
 	until("the list", func() bool { return opens(jung) && opens(park) })
 	if opens(stranger) || opens("127.0.0.1") {
@@ -99,11 +138,18 @@ func TestFirewall(t *testing.T) {
 		t.Fatal("the other PCs are out as well")
 	}
 
-	// Somebody opens the server's firewall by hand.
-	if out, err := exec.Command(firewalltest.NFT(), "flush", "ruleset").CombinedOutput(); err != nil {
-		t.Fatalf("nft: %v: %s", err, out)
+	// Somebody opens the server's firewall by hand. For a moment the port
+	// can be reached, and still the console does not speak to a PC that is
+	// on no list.
+	for range 5 {
+		if out, err := exec.Command(firewalltest.NFT(), "flush", "ruleset").CombinedOutput(); err != nil {
+			t.Fatalf("nft: %v: %s", err, out)
+		}
+		if opens(stranger) {
+			t.Fatal("the console spoke to a PC on no list while the rules were gone")
+		}
 	}
-	until("the rules being back", func() bool { return !opens(stranger) })
+	until("the rules being back", func() bool { return !reaches(stranger) })
 	until("the record of it", func() bool { return strings.Contains(n.Audit(), `"action":"firewall.restore"`) })
 
 	// The service stops: the port stays shut, to everybody.
@@ -111,7 +157,7 @@ func TestFirewall(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if opens(park) || opens(stranger) {
+	if reaches(park) || reaches(stranger) {
 		t.Fatal("the port is open with no service to keep it")
 	}
 	if log := n.Audit(); !strings.Contains(log, `"actor":"gate-kr-01-fw"`) || !strings.Contains(log, `"action":"firewall.apply"`) {

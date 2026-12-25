@@ -32,6 +32,8 @@ CapabilityBoundingSet=CAP_IPC_LOCK
 AmbientCapabilities=CAP_IPC_LOCK
 LimitCORE=0
 MemorySwapMax=0
+# Several times what it takes with every connection in use.
+MemoryMax=1G
 UMask=0077
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes

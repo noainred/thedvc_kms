@@ -8,6 +8,10 @@
 #
 # It has an account and a certificate of its own. The pages cannot change
 # the firewall, and this service cannot read an account.
+#
+# It read the console's port when it started. After a change of
+# console.listen start this service again, not only the pages: they do not
+# serve a port that this one does not keep.
 
 [Unit]
 Description=the DVC Gate KMS gate node: firewall of the management console
@@ -30,7 +34,8 @@ Group=dvc-gate-fw
 ExecStart=/opt/dvc-gate/current/bin/dvc-gate firewall -config /etc/dvc-gate/dvc-gate.json
 Restart=always
 RestartSec=2s
-# It reports every time it has looked at the rules, every five seconds.
+# It reports every time it has looked at the rules, every five seconds or
+# more often.
 WatchdogSec=120s
 TimeoutStartSec=60s
 TimeoutStopSec=30s
@@ -40,11 +45,16 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 LimitCORE=0
 MemorySwapMax=0
+MemoryMax=256M
 UMask=0077
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 
-# It writes no file at all.
+# The one place it writes: a local socket on which the console asks
+# whether its port is kept and who may come in. The console's service is
+# given this service's group for it, and the group opens nothing else.
+RuntimeDirectory=dvc-gate-firewall
+RuntimeDirectoryMode=0750
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

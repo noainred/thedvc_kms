@@ -11,7 +11,8 @@
 //
 // A second service, "dvc-gate firewall", runs apart from the pages under
 // an account of its own. It keeps the console's port shut to every
-// address the key node does not name.
+// address the key node does not name. The console asks it about every
+// connection and serves nothing without its answer.
 //
 // Usage:
 //
@@ -38,15 +39,20 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/noainred/thedvc_kms/internal/console"
 	"github.com/noainred/thedvc_kms/internal/firewall"
+	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/service"
 )
 
 var version = "dev"
 
-const defaultConfigPath = "/etc/dvc-gate/dvc-gate.json"
+const (
+	defaultConfigPath = "/etc/dvc-gate/dvc-gate.json"
+	defaultSocket     = "/run/dvc-gate-firewall/door.sock"
+)
 
 // Config is the gate node's configuration file. It holds no secret: the
 // private keys are in files of their own, which it names. Both services
@@ -70,6 +76,10 @@ type Config struct {
 		Key  string `json:"key"`
 		// NFT is the nft program. Default /usr/sbin/nft.
 		NFT string `json:"nft,omitempty"`
+		// Socket is where the console asks the firewall service whether it
+		// keeps the console's port and who may come in. Default
+		// /run/dvc-gate-firewall/door.sock.
+		Socket string `json:"socket,omitempty"`
 	} `json:"firewall"`
 	// PortalURL is the portal, which the login page links to for
 	// applying and activating, as https://host:port.
@@ -80,7 +90,7 @@ type Config struct {
 	// Left out, there is no such socket.
 	StatusSocket string `json:"status_socket,omitempty"`
 
-	port string
+	port uint16
 }
 
 // loadConfig reads the file and checks what both services need of it.
@@ -92,9 +102,15 @@ func loadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.port, err = service.Port("console.listen", cfg.Console.Listen); err != nil {
+	port, err := service.Port("console.listen", cfg.Console.Listen)
+	if err != nil {
 		return nil, err
 	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return nil, fmt.Errorf("configuration: console.listen must name its port by number: %q", port)
+	}
+	cfg.port = uint16(n)
 	if err := service.Required(map[string]string{
 		"console.tls.cert": cfg.Console.TLS.Cert, "console.tls.key": cfg.Console.TLS.Key,
 		"key_api.address": cfg.KeyAPI.Address, "key_api.ca": cfg.KeyAPI.CA, "key_api.cert": cfg.KeyAPI.Cert, "key_api.key": cfg.KeyAPI.Key,
@@ -112,6 +128,12 @@ func loadConfig(path string) (*Config, error) {
 	if !filepath.IsAbs(cfg.Firewall.NFT) {
 		return nil, errors.New("configuration: firewall.nft must be an absolute path")
 	}
+	if cfg.Firewall.Socket == "" {
+		cfg.Firewall.Socket = defaultSocket
+	}
+	if err := service.Local("firewall.socket", cfg.Firewall.Socket); err != nil {
+		return nil, err
+	}
 	return &cfg, service.Local("status_socket", cfg.StatusSocket)
 }
 
@@ -124,7 +146,7 @@ func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, e
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := console.New(console.Config{Keys: keys, PortalURL: cfg.PortalURL, MailDomain: cfg.MailDomain, Port: cfg.port, Logf: logf})
+	c, err := console.New(console.Config{Keys: keys, PortalURL: cfg.PortalURL, MailDomain: cfg.MailDomain, Port: strconv.Itoa(int(cfg.port)), Logf: logf})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -142,9 +164,16 @@ func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
 	if err != nil {
 		return err
 	}
+	// The configuration may have been changed since the firewall service
+	// read it. Then the port in it is one that nobody keeps.
+	door := firewall.DoorAt(cfg.Firewall.Socket, cfg.port)
+	if err := door.Kept(ctx); err != nil {
+		return fmt.Errorf("the console is not served on port %d: %w; start the firewall service again after a change of console.listen (systemctl restart dvc-gate-firewall)", cfg.port, err)
+	}
 	log.Printf("gate: key API %s; portal %s", cfg.KeyAPI.Address, cfg.PortalURL)
 	log.Print("gate: device access is not part of this version; only the management console is served")
 	return service.Pages{Name: "gate: management console", Version: version, Listen: cfg.Console.Listen, Handler: handler, TLS: tlsCfg, Status: cfg.StatusSocket,
+		Admit: door.Admit,
 		Ready: func(addr string) {
 			if ready != nil {
 				ready <- addr
@@ -152,7 +181,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- string) error {
 		}}.Serve(ctx)
 }
 
-// guard makes the service that keeps the firewall, from the configuration.
+// guard makes what keeps the firewall, from the configuration.
 func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, error) {
 	if err := service.Private(map[string]string{"firewall.key": cfg.Firewall.Key}); err != nil {
 		return nil, err
@@ -161,20 +190,46 @@ func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	port, err := strconv.ParseUint(cfg.port, 10, 16)
-	if err != nil {
-		return nil, fmt.Errorf("configuration: console.listen must name its port by number: %q", cfg.port)
-	}
 	return &firewall.Agent{
-		Rules: &firewall.NFT{Path: cfg.Firewall.NFT, Ports: firewall.Ports{Console: uint16(port)}},
-		Keys:  keys,
-		Ready: func() {
-			logf("gate %s: firewall: port %d is shut to every address the key node does not name", version, port)
-			service.Notify("READY=1")
-		},
-		Alive: func() { service.Notify("WATCHDOG=1") },
-		Logf:  logf,
+		Rules:   &firewall.NFT{Path: cfg.Firewall.NFT, Ports: firewall.Ports{Console: cfg.port}},
+		Keys:    keys,
+		Console: cfg.port,
+		Watch:   firewall.Watch,
+		Alive:   func() { service.Notify("WATCHDOG=1") },
+		Logf:    logf,
 	}, nil
+}
+
+// keep runs the firewall service until ctx is done: the rules, and the
+// local socket on which the console asks about them. It is ready when
+// the port is shut and the socket answers. Without either it ends, and
+// the console with it.
+func keep(ctx context.Context, cfg *Config, g *firewall.Agent) error {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	srv := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 4 << 10}
+	defer srv.Close()
+	g.Ready = func(context.Context) error {
+		ln, err := localsock.ListenGroup(cfg.Firewall.Socket)
+		if err != nil {
+			return err
+		}
+		go func() {
+			if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+				stop(fmt.Errorf("the socket for the console: %w", err))
+			}
+		}()
+		g.Logf("gate %s: firewall: port %d is shut to every address the key node does not name", version, cfg.port)
+		service.Notify("READY=1")
+		return nil
+	}
+	if err := g.Run(ctx); err != nil {
+		return err
+	}
+	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 func usage() {
@@ -232,7 +287,7 @@ func main() {
 		}
 		var g *firewall.Agent
 		if g, err = guard(cfg, log.Printf); err == nil {
-			err = g.Run(ctx)
+			err = keep(ctx, cfg, g)
 		}
 	default:
 		usage()

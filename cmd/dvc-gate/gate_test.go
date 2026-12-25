@@ -5,17 +5,21 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/kmstest"
+	"github.com/noainred/thedvc_kms/internal/localsock"
 )
 
 var gate = api.Client{Name: "gate-kr-01", Door: "console",
@@ -48,6 +52,25 @@ func goodConfig(t *testing.T, n *kmstest.Node) map[string]any {
 	}
 }
 
+// firewallSays stands in for the firewall service: it keeps the port,
+// and lets everyone in or nobody.
+func firewallSays(t *testing.T, cfg *Config, port int) *atomic.Bool {
+	t.Helper()
+	cfg.Firewall.Socket = filepath.Join(t.TempDir(), "door.sock")
+	ln, err := localsock.ListenGroup(cfg.Firewall.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := new(atomic.Bool)
+	in.Store(true)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"kept":%v,"admitted":%v}`, r.FormValue("port") == strconv.Itoa(port), in.Load())
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return in
+}
+
 func listen(c map[string]any, addr string) { c["console"].(map[string]any)["listen"] = addr }
 
 // The gate node as it is started: from a configuration file, over TLS
@@ -63,6 +86,8 @@ func TestServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Console.Listen = "127.0.0.1:0"
+	// The firewall service, as far as the console hears of it.
+	admits := firewallSays(t, cfg, 19444)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() { done <- serve(ctx, cfg, ready) }()
@@ -119,6 +144,14 @@ func TestServe(t *testing.T) {
 	if log := n.Audit(); !strings.Contains(log, `"actor":"gate-kr-01"`) || !strings.Contains(log, `"from":"127.0.0.1","reason":"not the account's IP"`) {
 		t.Error("the login did not reach the key node under the gate node's name")
 	}
+
+	// A PC the firewall service does not name gets no TLS, let alone a page.
+	admits.Store(false)
+	if res, err := browser(0).Get("https://" + addr + "/login"); err == nil {
+		res.Body.Close()
+		t.Error("a PC that is not on the firewall's list was served")
+	}
+	admits.Store(true)
 
 	// Older TLS and plain HTTP get nothing.
 	if res, err := browser(tls.VersionTLS12).Get("https://" + addr + "/login"); err == nil {
@@ -185,7 +218,8 @@ func TestConfigIsChecked(t *testing.T) {
 		"one certificate for pages and firewall": func(c map[string]any) {
 			c["firewall"].(map[string]string)["cert"] = c["key_api"].(map[string]string)["cert"]
 		},
-		"a relative status socket": func(c map[string]any) { c["status_socket"] = "status.sock" },
+		"a relative path to the firewall's socket": func(c map[string]any) { c["firewall"].(map[string]string)["socket"] = "door.sock" },
+		"a relative status socket":                 func(c map[string]any) { c["status_socket"] = "status.sock" },
 	} {
 		c := good()
 		change(c)
@@ -217,11 +251,8 @@ func TestConfigIsChecked(t *testing.T) {
 	// A port by name would leave the firewall guessing.
 	c = good()
 	listen(c, ":https")
-	if cfg, err = loadConfig(writeConfig(t, c)); err == nil {
-		_, err = guard(cfg, t.Logf)
-	}
-	if err == nil {
-		t.Error("the firewall took a port without a number")
+	if _, err = loadConfig(writeConfig(t, c)); err == nil {
+		t.Error("a port without a number was accepted")
 	}
 	// What the file cannot show is caught when the console is built.
 	for what, change := range map[string]func(map[string]any){

@@ -135,6 +135,28 @@ else
 	echo "--    firewalld does not start here; not checked with it"
 fi
 
+say "the console and its firewall agree"
+sock=/run/dvc-gate-firewall/door.sock
+is "the socket is for the two of them" "660 dvc-gate-fw:dvc-gate-fw" "$(stat -c '%a %U:%G' $sock)"
+door() { runuser -u "$1" ${4:+-G $4} -- curl -s -m 3 --unix-socket $sock "http://x/v1/door?port=$2&from=$3"; }
+is "the port is kept, and nobody is let in" '{"kept":true,"admitted":false}' "$(door root 9444 127.0.0.1)"
+is "another port is not kept" '{"kept":false,"admitted":false}' "$(door root 9445 127.0.0.1)"
+no "the portal's account cannot ask" door dvc-portal 9444 127.0.0.1
+no "nor the console's account outside its service" door dvc-gate 9444 127.0.0.1
+is "the running console can" "1" "$(grep -E '^Groups:' "/proc/$(pid dvc-gate)/status" | tr '\t' ' ' | tr ' ' '\n' | grep -cx "$(id -g dvc-gate-fw)")"
+cp -p /etc/dvc-gate/dvc-gate.json /root/dvc-gate.json
+sed -i 's/":9444"/":9445"/' /etc/dvc-gate/dvc-gate.json
+systemctl restart dvc-gate 2>/dev/null
+no "the console alone does not move to another port" sh -c 'sleep 3; curl -sk -m 1 https://127.0.0.1:9445/login || ss -ltn | grep -q :9445'
+ok "and says what to do" sh -c 'journalctl -u dvc-gate --no-pager | grep -q "systemctl restart dvc-gate-firewall"'
+systemctl restart dvc-gate-firewall
+ok "with the firewall started again it does" until_ok 20 active dvc-gate
+is "and the new port is the one that is kept" '{"kept":true,"admitted":false}' "$(door root 9445 127.0.0.1)"
+cp -p /root/dvc-gate.json /etc/dvc-gate/dvc-gate.json
+systemctl restart dvc-gate-firewall
+ok "and back" until_ok 20 active dvc-gate
+ok "the port is shut" shut
+
 say "when one of the two stops"
 old=$(pid dvc-gate)
 kill -9 "$(pid dvc-gate-firewall)"

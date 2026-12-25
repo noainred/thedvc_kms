@@ -21,6 +21,10 @@ Type=notify
 NotifyAccess=main
 User=dvc-gate
 Group=dvc-gate
+# To ask the firewall service whether the port is kept and who may come
+# in, over the local socket in its runtime directory. Nothing else is open
+# to that group; the firewall's private key is not.
+SupplementaryGroups=dvc-gate-fw
 ExecStart=/opt/dvc-gate/current/bin/dvc-gate server -config /etc/dvc-gate/dvc-gate.json
 Restart=on-failure
 RestartSec=5s
@@ -35,6 +39,8 @@ CapabilityBoundingSet=CAP_IPC_LOCK
 AmbientCapabilities=CAP_IPC_LOCK
 LimitCORE=0
 MemorySwapMax=0
+# Several times what it takes with every connection in use.
+MemoryMax=1G
 UMask=0077
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes

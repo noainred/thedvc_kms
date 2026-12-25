@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/firewall/firewalltest"
+	"github.com/noainred/thedvc_kms/internal/keyclient"
 )
 
 func knock(from, to string) error {
@@ -215,5 +216,81 @@ func TestPortsAreChecked(t *testing.T) {
 	n := &NFT{Path: "/nonexistent/nft", Ports: Ports{Console: 9444}}
 	if err := n.Apply(context.Background(), Lists{}); err == nil {
 		t.Error("rules went in without nft")
+	}
+}
+
+// The kernel says when rules change, whoever changes them, and the table
+// is back long before the next look.
+func TestWatchTheKernel(t *testing.T) {
+	if !firewalltest.Apart(t) {
+		return
+	}
+	firewalltest.Loopback(t)
+	console := answer(t, "127.0.0.1:9444")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	changes, err := Watch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := func() {
+		t.Helper()
+		select {
+		case <-changes:
+			t.Fatal("a change was told though nobody changed anything")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	quiet()
+	nftRun(t, `table inet theirs { chain a { type filter hook input priority 100; }; }`)
+	select {
+	case <-changes:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a change was not told")
+	}
+	for len(changes) > 0 {
+		<-changes
+	}
+	// Looking changes nothing.
+	n := &NFT{Path: firewalltest.NFT(), Ports: Ports{Console: 9444}}
+	if _, err := n.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	quiet()
+
+	k := &node{doors: keyclient.Doors{Console: []string{"127.0.0.11"}, Revision: "one"}}
+	ready, done := make(chan bool, 1), make(chan error, 1)
+	a := &Agent{Rules: n, Keys: k, Every: time.Hour, Watch: Watch, Logf: t.Logf, Ready: func(context.Context) error { ready <- true; return nil }}
+	go func() { done <- a.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); knock("127.0.0.11", console) != nil; {
+		if time.Now().After(end) {
+			t.Fatal("the list did not come into force")
+		}
+	}
+	for _, spoil := range []string{"flush ruleset", "delete table inet dvc_gate", "insert rule inet dvc_gate input accept"} {
+		time.Sleep(2 * Settle)
+		if knock("127.0.0.13", console) == nil {
+			t.Fatal("the port is open before anything was done to it")
+		}
+		nftRun(t, spoil)
+		// A knock on a shut port takes its time to fail, so what counts is
+		// when the last one that got through was made.
+		from, last := time.Now(), time.Duration(0)
+		for knock("127.0.0.13", console) == nil {
+			if last = time.Since(from); last > 2*time.Second {
+				t.Fatalf("after %q the port stays open", spoil)
+			}
+		}
+		t.Logf("%q: a PC on no list got through for %s", spoil, last.Round(100*time.Microsecond))
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

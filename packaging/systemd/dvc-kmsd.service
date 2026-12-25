@@ -40,6 +40,10 @@ CapabilityBoundingSet=CAP_IPC_LOCK
 AmbientCapabilities=CAP_IPC_LOCK
 LimitCORE=0
 MemorySwapMax=0
+# A key node that is killed for its memory comes up sealed, so this is well
+# above what it takes: about 1 GB with the most passwords being checked at
+# one time (eight, of 64 MiB each).
+MemoryMax=3G
 
 # The only places it may write. /run/dvc-kms holds the local admin socket,
 # which root reaches and no other account does.
