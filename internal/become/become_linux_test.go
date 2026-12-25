@@ -1,6 +1,7 @@
 package become
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,48 @@ func TestOwner(t *testing.T) {
 	}
 	if st := fi.Sys().(*syscall.Stat_t); st.Uid != 4320 || st.Gid != 4321 {
 		t.Errorf("made by %d:%d", st.Uid, st.Gid)
+	}
+}
+
+// A command that is handed over runs as the owner of the directory, with
+// what it was given open.
+func TestHand(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root has something to give up")
+	}
+	dir, err := os.MkdirTemp("/tmp", "become")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.Command("/bin/sh", "-c", "id -u; id -G; echo text >&3")
+	if handed, err := Hand(cmd, dir); err != nil || handed || cmd.SysProcAttr != nil {
+		t.Fatalf("a directory of root's: %v %v", handed, err)
+	}
+	if err := os.Chown(dir, 4320, 4321); err != nil {
+		t.Skip(err)
+	}
+	f, err := os.OpenFile(filepath.Join(t.TempDir(), "for root"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd.ExtraFiles = []*os.File{f}
+	if handed, err := Hand(cmd, dir); err != nil || !handed {
+		t.Fatalf("%v %v", handed, err)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		if errors.Is(err, syscall.EPERM) {
+			t.Skipf("this root cannot become another account: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if string(out) != "4320\n4321\n" {
+		t.Errorf("it ran as %q", out)
+	}
+	if b, err := os.ReadFile(f.Name()); err != nil || string(b) != "text\n" {
+		t.Errorf("%q %v", b, err)
 	}
 }
 

@@ -41,7 +41,7 @@ sources() {
 }
 
 rpm() {
-	for f in "$name.tar.gz" "$name-vendor.tar.gz" dvc-kms.sysusers dvc-gate.sysusers dvc-portal.sysusers dvc-gate-kms.spec; do
+	for f in "$name.tar.gz" "$name-vendor.tar.gz" dvc-kms.sysusers dvc-gate.sysusers dvc-portal.sysusers dvc-recovery.sysusers dvc-gate-kms.spec; do
 		[ -f "$dir/$f" ] || { echo "$dir/$f is missing; run the sources step first" >&2; exit 1; }
 	done
 	rpmbuild -ba "$dir/dvc-gate-kms.spec" \

@@ -18,50 +18,57 @@ import (
 	"github.com/noainred/thedvc_kms/internal/nodes"
 )
 
-// teller passes on what happens to the nodes, one thing after another and
+// nodeTeller passes on what happens to the nodes, one thing after another and
 // apart from the request it happened in: a node does not wait for mails to
 // be written. stop returns once all that was handed in is passed on.
-func teller(dir *account.Directory) (tell func(kms.Actor, nodes.Notice), stop func()) {
-	type notice struct {
-		a kms.Actor
-		n nodes.Notice
-	}
-	queue, end, done := make(chan notice, 256), make(chan struct{}), make(chan struct{})
-	pass := func(n notice) {
+func nodeTeller(dir *account.Directory) (tell func(kms.Actor, nodes.Notice), stop func()) {
+	return teller(func(a kms.Actor, n nodes.Notice) {
 		if dir == nil {
-			log.Printf("nodes: %s %s", n.n.What, n.n.Node)
+			log.Printf("nodes: %s %s", n.What, n.Node)
 			return
 		}
-		err := dir.NodeEvent(n.a, account.NodeNotice{What: n.n.What, Node: n.n.Node, Reason: n.n.Reason, By: n.n.By, At: n.n.At, Until: n.n.Until})
+		err := dir.NodeEvent(a, account.NodeNotice{What: n.What, Node: n.Node, Reason: n.Reason, By: n.By, At: n.At, Until: n.Until})
 		if err != nil {
-			log.Printf("nodes: mailing that %q happened to %q: %v", n.n.What, n.n.Node, err)
+			log.Printf("nodes: mailing that %q happened to %q: %v", n.What, n.Node, err)
 		}
+	}, func(n nodes.Notice) {
+		log.Printf("nodes: too much happens at once; nobody is mailed that %q happened to %q", n.What, n.Node)
+	})
+}
+
+// teller hands what it is told to pass, one after another and on its own.
+// What there is no room for goes to lost; it is in the audit log all the
+// same.
+func teller[T any](pass func(kms.Actor, T), lost func(T)) (tell func(kms.Actor, T), stop func()) {
+	type notice struct {
+		a kms.Actor
+		n T
 	}
+	queue, end, done := make(chan notice, 256), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			select {
 			case n := <-queue:
-				pass(n)
+				pass(n.a, n.n)
 				continue
 			case <-end:
 			}
 			for {
 				select {
 				case n := <-queue:
-					pass(n)
+					pass(n.a, n.n)
 				default:
 					return
 				}
 			}
 		}
 	}()
-	return func(a kms.Actor, n nodes.Notice) {
+	return func(a kms.Actor, n T) {
 		select {
 		case queue <- notice{a, n}:
 		default:
-			// It is in the audit log all the same.
-			log.Printf("nodes: too much happens at once; nobody is mailed that %q happened to %q", n.What, n.Node)
+			lost(n)
 		}
 	}, func() { close(end); <-done }
 }

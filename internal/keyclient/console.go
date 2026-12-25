@@ -206,6 +206,40 @@ type NodeCerts struct {
 	Nodes []NodeCert `json:"nodes"`
 }
 
+// What can be wrong with the recovery server, as the key node names it.
+const (
+	TroubleAway    = "away"
+	TroubleRefused = "refused"
+	TroubleFull    = "full"
+	TroubleForeign = "foreign"
+	TroubleCopy    = "copy"
+)
+
+// Recovery is how far the recovery server is. Trouble names the kind of
+// problem; one that is not in the list above is another.
+type Recovery struct {
+	On      bool      `json:"on"`
+	Name    string    `json:"name"`
+	Set     time.Time `json:"set"`
+	Linked  bool      `json:"linked"`
+	Trouble string    `json:"trouble"`
+	Since   time.Time `json:"since"`
+	Began   time.Time `json:"began"`
+	Sent    time.Time `json:"sent"`
+	Waiting uint64    `json:"waiting"` // changes that are only at the key node
+	Copy    time.Time `json:"copy"`
+	Size    int64     `json:"size"`
+	Free    int64     `json:"free"`
+	Keys    bool      `json:"keys"` // keys can be made
+}
+
+// Recovery says how far the recovery server is.
+func (c *Client) Recovery(ctx context.Context, p Person) (Recovery, error) {
+	var out Recovery
+	err := c.post(ctx, "/v1/accounts/recovery", p, &out)
+	return out, err
+}
+
 // NodeCerts lists the nodes and their certificates.
 func (c *Client) NodeCerts(ctx context.Context, p Person) (NodeCerts, error) {
 	var out NodeCerts

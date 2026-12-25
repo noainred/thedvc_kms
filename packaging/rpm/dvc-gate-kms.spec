@@ -4,8 +4,8 @@
 # source archives. The build needs no network: the Go modules are in the
 # second archive.
 #
-# The programs that serve (kmsd, dvc-gate, dvc-portal) are not in these
-# packages. They reach a server only through dvc-upgrade, from a signed
+# The programs that serve (kmsd, dvc-gate, dvc-portal, dvc-recovery) are not
+# in these packages. They reach a server only through dvc-upgrade, from a signed
 # release, so that the first version is checked the same way as every later
 # one.
 
@@ -29,6 +29,7 @@ Source1:        %{name}-%{version}-vendor.tar.gz
 Source2:        dvc-kms.sysusers
 Source3:        dvc-gate.sysusers
 Source4:        dvc-portal.sysusers
+Source5:        dvc-recovery.sysusers
 
 ExclusiveArch:  x86_64 aarch64
 BuildRequires:  golang >= 1.26
@@ -92,6 +93,23 @@ permissions.
 The portal program is not in this package. Install it with
 "dvc-upgrade install" from a signed release.
 
+%package recovery
+Summary:        the DVC Gate KMS recovery server: service account and service unit
+Requires:       %{name}-upgrade = %{version}-%{release}
+Requires:       systemd
+%{?sysusers_requires_compat}
+%{?systemd_requires}
+
+%description recovery
+What a recovery server needs before a release is installed: the
+dvc-recovery service account and service unit, and the directories with
+their permissions. A recovery server keeps every change of the key node as
+it happens, to put another key node together from when it is gone. It
+belongs on a server of its own, away from the key node.
+
+The program is not in this package. Install it with "dvc-upgrade install"
+from a signed release.
+
 %package release-tools
 Summary:        the DVC Gate KMS release signing tool
 
@@ -114,6 +132,7 @@ it.
 cmp %{SOURCE2} packaging/systemd/dvc-kms.sysusers
 cmp %{SOURCE3} packaging/systemd/dvc-gate.sysusers
 cmp %{SOURCE4} packaging/systemd/dvc-portal.sysusers
+cmp %{SOURCE5} packaging/systemd/dvc-recovery.sysusers
 %setup -q -T -D -a 1
 
 %build
@@ -131,12 +150,13 @@ go test ./...
 install -D -m 0755 _build/dvc-upgrade %{buildroot}%{_sbindir}/dvc-upgrade
 install -D -m 0755 _build/dvc-release %{buildroot}%{_bindir}/dvc-release
 install -D -m 0755 _build/dvc-ca %{buildroot}%{_bindir}/dvc-ca
-for unit in dvc-kmsd dvc-gate dvc-gate-firewall dvc-portal; do
+for unit in dvc-kmsd dvc-gate dvc-gate-firewall dvc-portal dvc-recovery; do
 	install -D -m 0644 packaging/systemd/$unit.service %{buildroot}%{_unitdir}/$unit.service
 done
 install -D -m 0644 %{SOURCE2} %{buildroot}%{_sysusersdir}/dvc-kms.conf
 install -D -m 0644 %{SOURCE3} %{buildroot}%{_sysusersdir}/dvc-gate.conf
 install -D -m 0644 %{SOURCE4} %{buildroot}%{_sysusersdir}/dvc-portal.conf
+install -D -m 0644 %{SOURCE5} %{buildroot}%{_sysusersdir}/dvc-recovery.conf
 install -D -m 0644 configs/upgrade.example.json %{buildroot}%{_sysconfdir}/dvc-kms/upgrade.json
 install -d -m 0750 %{buildroot}%{_sysconfdir}/dvc-kms/tls
 install -d -m 0755 %{buildroot}/opt/dvc-kms
@@ -151,11 +171,15 @@ for node in gate portal; do
 	install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-$node
 done
 install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-gate-fw
+install -D -m 0644 configs/upgrade-recovery.example.json %{buildroot}%{_sysconfdir}/dvc-recovery/upgrade.json
+install -d -m 0755 %{buildroot}/opt/dvc-recovery
+install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-recovery
 # The programs' own commands (init, unseal, check) are the installed
 # release's, so they always match the version that is running.
 ln -s /opt/dvc-kms/current/bin/kmsd %{buildroot}%{_sbindir}/kmsd
 ln -s /opt/dvc-gate/current/bin/dvc-gate %{buildroot}%{_sbindir}/dvc-gate
 ln -s /opt/dvc-portal/current/bin/dvc-portal %{buildroot}%{_sbindir}/dvc-portal
+ln -s /opt/dvc-recovery/current/bin/dvc-recovery %{buildroot}%{_sbindir}/dvc-recovery
 
 %pre keynode
 %sysusers_create_compat %{SOURCE2}
@@ -199,6 +223,18 @@ fi
 
 %postun portal
 %systemd_postun dvc-portal.service
+
+%pre recovery
+%sysusers_create_compat %{SOURCE5}
+
+%post recovery
+%systemd_post dvc-recovery.service
+
+%preun recovery
+%systemd_preun dvc-recovery.service
+
+%postun recovery
+%systemd_postun dvc-recovery.service
 
 %files upgrade
 %doc README.md
@@ -250,6 +286,18 @@ fi
 %config(noreplace) %attr(0644,root,root) %{_sysconfdir}/dvc-portal/upgrade.json
 %dir %attr(0755,root,root) /opt/dvc-portal
 %dir %attr(0700,dvc-portal,dvc-portal) %{_sharedstatedir}/dvc-portal
+
+%files recovery
+%doc configs/dvc-recovery.example.json
+%{_sbindir}/dvc-recovery
+%{_unitdir}/dvc-recovery.service
+%{_sysusersdir}/dvc-recovery.conf
+%dir %attr(0755,root,root) %{_sysconfdir}/dvc-recovery
+%config(noreplace) %attr(0644,root,root) %{_sysconfdir}/dvc-recovery/upgrade.json
+%dir %attr(0755,root,root) /opt/dvc-recovery
+# All that came from the key node, encrypted. Removing the package leaves it
+# where it is.
+%dir %attr(0700,dvc-recovery,dvc-recovery) %{_sharedstatedir}/dvc-recovery
 
 %files release-tools
 %doc configs/dvc-release.example.json

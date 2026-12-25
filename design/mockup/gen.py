@@ -1234,6 +1234,65 @@ renewed by the service, over and over.'''.split(chr(10)))}
 Why? It is mailed and recorded: 서버 교체
 gate-kr-02 is shut out. It takes a new code
 to enroll it again.'''.split(chr(10)))}""",note='설명: 시안의 "재발급 승인"을 키 노드 서버의 명령으로 만들었습니다. 최초 관리자들이 활성화를 마치기 전, 처음 설치할 때는 승인할 사람이 없으므로 OTP를 묻지 않습니다.')
+body=stats([('복구 저장 서버','연결됨',mono('kms-rec-01')+' · 12-20 14:05부터'),('키 노드에만 있는 변경','0건','마지막 확인 12-24 09:41 · 1분마다 확인'),('마지막 전체 사본','12-24 02:00','하루 1회 · 이후는 변경 기록 · 38 MB'),('새 키 만들기 · 회전','가능','복구 저장 서버가 받았다고 답해야 만들어집니다')])
+body+=sec('실시간으로 보내는 데이터',table([('데이터',20,L),('내용',44,L),('전송',22,L),('상태',14,L)],[
+ ['키 저장소','루트 키로 감싼 용도별 키와 모든 버전','완료 확인 뒤 처리(동기)',chip('연결됨')],
+ ['계정 · 역할 · 방화벽','사용자 계정, 역할, 결재 권한, 암호화된 비밀번호 해시와 OTP 시드, 허용 IP, 신청과 결재 기록','즉시',chip('연결됨')],
+ ['금고','암호화된 장비 계정 비밀번호와 SSH 키','즉시',chip('연결됨')],
+ ['노드 인증서','감싼 상태의 노드 CA 키, 발급과 폐기 기록','즉시',chip('연결됨')],
+ ['감사 로그','해시 체인으로 묶인 모든 기록','즉시',chip('연결됨')],
+ ['키 노드 설정','설정 파일과 버전','바뀔 때 전체 사본과 함께',chip('연결됨')],
+],1000),'키를 만들거나 회전하는 작업은 복구 저장 서버가 받았다고 확인해야 완료됩니다. 나머지는 요청을 먼저 처리하고 바로 뒤따라 보냅니다. 복구 저장 서버에 남은 자리: 212 GB')
+body+=sec('문제가 있을 때 보이는 상태',table([('상태',20,L),('뜻',50,L),('새 키',14,L),('메일',16,L)],[
+ [chip('닿지 않음','r'),'복구 저장 서버에 닿지 않습니다. 변경은 키 노드에 쌓아 두고, 다시 이어지면 밀린 것부터 보냅니다','멈춤','30초 뒤 · 하루 1회'],
+ [chip('디스크가 참','r'),'복구 저장 서버의 디스크에 자리가 모자라 받지 못합니다','멈춤','30초 뒤 · 하루 1회'],
+ [chip('받지 않음','r'),'복구 저장 서버가 이 키 노드를 알아보지 못합니다. 그 서버가 바뀌었는지 확인하고 다시 잇습니다','멈춤','30초 뒤 · 하루 1회'],
+ [chip('보내기를 멈춤','r'),'같은 키 노드가 두 대 돌고 있습니다. 키 노드가 복제됐는지 확인합니다','멈춤','바로'],
+ [chip('전체 사본 실패','a'),'변경은 가고 있지만 하루 한 번의 전체 사본을 보내지 못했습니다','가능','30초 뒤 · 하루 1회'],
+],1000),'상태마다 같은 뜻의 문장이 화면 맨 위에 나옵니다. 주소와 자세한 오류는 키 노드 서버의 명령으로만 봅니다. 30초와 하루 1회는 가정한 값입니다.')
+P.append(page('RecoveryBuilt','실시간 복구 저장 · 만든 화면','실시간 복구 저장','"실시간 복구 저장" 보드와 달라진 부분만 그렸습니다. 전송 지연 시간 대신 키 노드에만 있는 변경의 수를 보이고, 문제의 종류를 나누었습니다. 접근 정책과 세션 녹화는 아직 만들지 않아 표에 없습니다. 보기만 하는 화면이라 "복구 훈련 요청" 단추가 없습니다.',body,1320))
+bare('RecoveryPair','복구 저장 서버 · 서버에서 쓰는 명령',f"""{hd('두 서버를 잇기','두 서버가 서로의 공개 키를 기억하게 합니다. 처음 한 번, 그리고 어느 한 쪽을 새로 세웠을 때 합니다.')}
+{term('''[kms-rec-01]# dvc-recovery pair
+
+K7QF2M-9TXAEN-…
+
+On the key node, run
+
+  kmsd recovery set kms-rec-01:8300
+
+with the address the key node reaches this
+server by, and type this code. It works once,
+until 10:40, and is not shown again.'''.split(chr(10)))}
+{term('''[kms-kr-01]# kmsd recovery set kms-rec-01:8300
+Code, from "dvc-recovery pair" there:
+Why is this needed? It is mailed and recorded: 처음 설치
+Send everything this key node has, encrypted, to
+kms-rec-01:8300? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+Paired with kms-rec-01. The first whole copy is
+on its way.
+It is there. From now on every change follows
+within a moment.'''.split(chr(10)))}
+{nt('시안의 "노드 인증서"를 쓰지 않습니다. 복구 저장 서버가 필요한 날은 키 노드와 그 CA가 없어진 날이기 때문입니다. 이은 사실은 결재자 · 보안 관리자 · 감사자에게 메일로 갑니다.')}""",1130,maxw=560,zone='서버의 로컬 터미널',second=f"""{hd('키 노드가 없어졌을 때','되살리는 것은 사람이 합니다. 이전 키 노드가 켜져 있으면 먼저 끕니다.')}
+{term('''[kms-rec-01]# dvc-recovery export kr.recovery
+kr.recovery holds the key node as it was at
+2026-12-24 09:41:07:
+the whole copy that came at 2026-12-24 02:00:03,
+412 changes and 1893 entries of the audit log
+after it. It opens with the key shares of the
+set be1f9211.
+
+Take it to the server that is to be the key
+node, and run
+
+  kmsd restore kr.recovery'''.split(chr(10)))}
+{term('''[새 서버]# kmsd restore kr.recovery
+Key share, 1 of 3:
+Key share, 2 of 3:
+Key share, 3 of 3:'''.split(chr(10)))}
+{nt('-before 로 시각을 정하면 그때의 상태로 만듭니다. 기록이 빠지거나 바뀌었으면 복원하지 않습니다. -check 를 붙이면 아무것도 바꾸지 않고 끝까지 열어 봅니다.')}""",note='설명: 시안에는 없던 "잇기" 명령과, 시안의 복원 절차 가운데 서버에서 치는 부분입니다. 코드와 숫자는 예시입니다.')
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1243,7 +1302,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
- ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey','CertsBuilt','NodeEnroll'])]
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey','CertsBuilt','NodeEnroll','RecoveryBuilt','RecoveryPair'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

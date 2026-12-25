@@ -104,6 +104,7 @@ type Log struct {
 	chain  chain
 	signer Signer
 	now    func() time.Time
+	notify func()
 }
 
 // chain checks entries in order and remembers the last one.
@@ -217,6 +218,14 @@ func (l *Log) SetClock(now func() time.Time) {
 	l.now = now
 }
 
+// SetNotify sets what is called after every entry. It must not wait for
+// anything, and must not use the log.
+func (l *Log) SetNotify(f func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notify = f
+}
+
 // Head returns the sequence number and hash of the last entry.
 func (l *Log) Head() (seq uint64, hash string) {
 	l.mu.Lock()
@@ -316,6 +325,9 @@ func (l *Log) Append(ev Event) (Entry, error) {
 	}
 	l.size += int64(len(line))
 	l.chain = next
+	if l.notify != nil {
+		l.notify()
+	}
 	return e, nil
 }
 
@@ -345,6 +357,74 @@ func (s *Snapshot) Reader() io.Reader { return io.NewSectionReader(s.f, 0, s.Siz
 
 // Close lets go of the snapshot.
 func (s *Snapshot) Close() error { return s.f.Close() }
+
+// Tail reads the lines of the log as they are, from a certain entry on, and
+// goes on as the log does.
+type Tail struct {
+	l   *Log
+	f   *os.File
+	off int64
+	seq uint64 // of the last line read
+}
+
+// Tail returns one that begins after the given entry.
+func (l *Log) Tail(after uint64) (*Tail, error) {
+	l.mu.Lock()
+	name, last := l.f.Name(), l.chain.seq
+	l.mu.Unlock()
+	if after > last {
+		return nil, fmt.Errorf("audit: there is no entry %d; the last one is %d", after, last)
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("audit: %w", err)
+	}
+	t := &Tail{l: l, f: f}
+	// The entries are numbered from one, a line each.
+	br := bufio.NewReaderSize(f, 1<<20)
+	for t.seq < after {
+		line, err := br.ReadSlice('\n')
+		t.off += int64(len(line))
+		switch {
+		case err == bufio.ErrBufferFull:
+			continue
+		case err != nil:
+			f.Close()
+			return nil, fmt.Errorf("audit: looking for entry %d: %w", after, err)
+		}
+		t.seq++
+	}
+	return t, nil
+}
+
+// Next returns the next lines, without their line ending: as many as there
+// are and fit, but one at least if there is one. The first has the number
+// that is returned with them.
+func (t *Tail) Next(size int) (first uint64, lines [][]byte, err error) {
+	t.l.mu.Lock()
+	end := t.l.size
+	t.l.mu.Unlock()
+	br := bufio.NewReader(io.NewSectionReader(t.f, t.off, end-t.off))
+	first = t.seq + 1
+	for {
+		line, err := br.ReadBytes('\n')
+		if err == io.EOF && len(line) == 0 {
+			return first, lines, nil
+		}
+		if err != nil {
+			return first, nil, fmt.Errorf("audit: reading entry %d: %w", t.seq+1, err)
+		}
+		if size -= len(line); size < 0 && len(lines) > 0 {
+			return first, lines, nil
+		}
+		t.off += int64(len(line))
+		t.seq++
+		lines = append(lines, bytes.TrimSuffix(line, []byte{'\n'}))
+	}
+}
+
+// Close lets go of the file.
+func (t *Tail) Close() error { return t.f.Close() }
 
 // ErrNotAfter reports a log that does not go on from a certain entry.
 var ErrNotAfter = errors.New("audit: the log does not go on from that entry")

@@ -79,7 +79,8 @@ func cmdBackup(a *admin, _ []string) error {
 	return nil
 }
 
-const restoreUsage = `Puts a key node back from a backup made by "kmsd backup" or the daily backups.
+const restoreUsage = `Puts a key node back from a backup made by "kmsd backup" or the daily backups, or
+from a file "dvc-recovery export" wrote on the recovery server.
 It runs without the key node, on the server that is to be the key node, and
 takes as many key shares as unsealing does.
 
@@ -150,6 +151,9 @@ func report(out io.Writer, r backup.Restored, check bool) {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "\nmade\t%s by version %s\n", when(r.Created), r.Version)
 	fmt.Fprintf(w, "region\t%s\n", r.Region)
+	if s := r.Stream; s != nil {
+		fmt.Fprintf(w, "goes on until\t%s: %d changes and %d entries of the audit log after it\n", when(s.Until), s.Changes, s.Entries)
+	}
 	fmt.Fprintf(w, "holds\t%d keys, %d accounts, audit log up to entry %d\n", r.Keys, r.Accounts, r.AuditSeq)
 	w.Flush()
 	if check {
@@ -162,6 +166,9 @@ func report(out io.Writer, r backup.Restored, check bool) {
 	}
 	if r.Nodes != 0 {
 		fmt.Fprintf(out, "%d node(s) had a certificate then. The key node takes none of before: enroll\nthem again with \"kmsd node enroll\".\n", r.Nodes)
+	}
+	if r.Linked {
+		fmt.Fprint(out, "It goes on sending to its recovery server once it is unsealed, in a stream of its\nown. If the key node of before still runs somewhere, stop it first: only one of\nthem may send.\n")
 	}
 	if r.Aside != "" {
 		fmt.Fprintf(out, "The audit log that was here belongs to another key node. It was moved to %s.\n", r.Aside)
@@ -176,6 +183,11 @@ root key once more with "kmsd rekey".
 `)
 	}
 	switch {
+	case !r.LogKept && r.Stream != nil:
+		fmt.Fprintf(out, `
+What was changed after %s is lost: it never came to
+the recovery server, or came after the time that was asked for.
+`, when(r.Stream.Until))
 	case !r.LogKept:
 		fmt.Fprintf(out, `
 What was changed after the backup is lost, and there is no audit log here
@@ -199,7 +211,8 @@ as it was before.
 // noChange are the records of what leaves nothing behind in the store that
 // anybody would have to do again.
 var noChange = []string{"account.login", "account.logout", "account.session.", "account.signup.resend", "account.activation.start", "account.otp.start",
-	"api.", "audit.", "firewall.", "key.decrypt", "key.encrypt", "key.rewrap", "key.sign", "mail.", "sys.", "vault.get", "vault.rewrap"}
+	"api.", "audit.", "firewall.", "key.decrypt", "key.encrypt", "key.rewrap", "key.sign", "mail.", "node.mail",
+	"recovery.back", "recovery.behind", "recovery.copy", "recovery.link.approve", "recovery.lost", "recovery.mail", "recovery.stream.", "sys.", "vault.get", "vault.rewrap"}
 
 func changes(all []audit.Entry) []audit.Entry {
 	var out []audit.Entry

@@ -1,0 +1,8 @@
+{
+  "name": "recovery-01.corp.example",
+  "listen": ":8300",
+  "dir": "/var/lib/dvc-recovery",
+  "keep_days": 30,
+  "min_free_mib": 1024,
+  "status_socket": "/run/dvc-recovery/status.sock"
+}

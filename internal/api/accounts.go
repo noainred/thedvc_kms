@@ -663,6 +663,8 @@ func (s *Server) accountRoutes(add route) {
 	})
 	// Which nodes there are, and what is good of their certificates.
 	list("POST /v1/accounts/nodes", "nodes", func(*account.Directory) (any, error) { return s.nodeList() })
+	// How far the recovery server is.
+	list("POST /v1/accounts/recovery", "recovery", func(*account.Directory) (any, error) { return s.recoverySeen() })
 	// What the firewalls let in: addresses and nothing about whose they
 	// are. A node's firewall asks for it on its own, with nobody logged
 	// in, and says what it has in force.

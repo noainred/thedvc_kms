@@ -1,8 +1,10 @@
 package backup
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +17,9 @@ import (
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/nodes"
+	"github.com/noainred/thedvc_kms/internal/recovery"
 	"github.com/noainred/thedvc_kms/internal/storage"
+	"github.com/noainred/thedvc_kms/internal/stream"
 )
 
 // ErrInPlace is returned for a key node that is there and holds keys. A
@@ -24,7 +28,7 @@ var ErrInPlace = errors.New("backup: there is a key node with keys here already;
 
 // Restore is a restore to be done.
 type Restore struct {
-	From     io.Reader // the backup
+	From     io.Reader // the backup, or what "dvc-recovery export" gave out
 	Name     string    // and what it is called, for the record
 	DataDir  string
 	AuditDir string
@@ -54,6 +58,18 @@ type Restored struct {
 	Aside string
 	// Config is where the backup's configuration file was put.
 	Config string
+	// Stream says what a recovery server had besides the backup.
+	Stream *Stream
+	// Linked says that the key node goes on sending to a recovery server.
+	Linked bool
+}
+
+// Stream is what came to a recovery server after the backup in it was made.
+type Stream struct {
+	ID      string
+	Changes int
+	Entries int       // of the audit log
+	Until   time.Time // the last entry, by the clock of the key node
 }
 
 const (
@@ -82,6 +98,18 @@ func (r Restore) Do() (out Restored, err error) {
 	defer os.Remove(newStore)
 	defer os.Remove(newLog)
 
+	in := bufio.NewReader(r.From)
+	var later *stream.Bundle
+	var from io.Reader = in
+	if head, _ := in.Peek(len(stream.BundleMagic)); string(head) == stream.BundleMagic {
+		if later, err = stream.OpenBundle(in); err != nil {
+			return out, err
+		}
+		if from, err = later.Copy(); err != nil {
+			return out, err
+		}
+	}
+
 	var shares [][]byte
 	defer func() {
 		for _, s := range shares {
@@ -89,7 +117,7 @@ func (r Restore) Do() (out Restored, err error) {
 		}
 	}()
 	var config []byte
-	out.Manifest, err = Read(r.From, func(h Header) (*kms.BackupKey, error) {
+	out.Manifest, err = Read(from, func(h Header) (*kms.BackupKey, error) {
 		if shares, err = r.Shares(h); err != nil {
 			return nil, err
 		}
@@ -125,6 +153,11 @@ func (r Restore) Do() (out Restored, err error) {
 	}
 	if err := storage.Check(newStore); err != nil {
 		return out, err
+	}
+	if later != nil {
+		if err := goOn(later, newStore, newLog, shares, &out); err != nil {
+			return out, err
+		}
 	}
 	if err := r.follow(log, newLog, &out); err != nil {
 		return out, err
@@ -273,11 +306,148 @@ func (r Restore) tryOut(newStore, newLog string, shares [][]byte, out *Restored)
 	if out.Nodes, err = nodes.AfterRestore(s, now()); err != nil {
 		return err
 	}
-	return core.Report(actor, "sys.restore", r.Name, map[string]string{
+	if out.Linked, err = recovery.AfterRestore(s); err != nil {
+		return err
+	}
+	detail := map[string]string{
 		"made":      out.Created.Format(time.RFC3339),
 		"audit_seq": strconv.FormatUint(out.AuditSeq, 10),
 		"later":     strconv.Itoa(len(out.Later)),
-	}, nil)
+	}
+	if st := out.Stream; st != nil {
+		detail["stream"], detail["changes"] = st.ID, strconv.Itoa(st.Changes)
+	}
+	return core.Report(actor, "sys.restore", r.Name, detail, nil)
+}
+
+// goOn takes a store and an audit log that came out of a backup on to where
+// the recovery server was: change by change, entry by entry. Each frame has
+// to be the next one, and to be from this very stream.
+func goOn(b *stream.Bundle, newStore, newLog string, shares [][]byte, out *Restored) error {
+	bk, err := kms.BackupKeyFrom(shares)
+	if err != nil {
+		return err
+	}
+	defer bk.Wipe()
+	raw, err := bk.UnwrapStream(b.Opening.Key)
+	if err != nil {
+		return fmt.Errorf("%w: the backup in it opens, and what came after it does not", ErrFile)
+	}
+	defer wipe(raw)
+	key, err := stream.NewKey(raw, b.Opening.ID)
+	if err != nil {
+		return err
+	}
+	defer key.Wipe()
+
+	s, err := storage.Open(newStore)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	st := &Stream{ID: b.Opening.ID, Until: out.Created}
+	have := map[byte]uint64{stream.Audit: out.AuditSeq}
+	if err := s.View(func(tx *storage.Tx) error {
+		have[stream.Change], _ = tx.Journal()
+		id, err := recovery.StreamIn(tx)
+		if err == nil && id != st.ID {
+			err = fmt.Errorf("%w: the backup in it is not from the same stream as what comes after it", ErrFile)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(newLog, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	lines := bufio.NewWriterSize(log, 1<<20)
+
+	// Many changes in one transaction: a disk takes a few hundred
+	// transactions a second.
+	var waiting [][]byte
+	held := 0
+	apply := func() error {
+		if len(waiting) == 0 {
+			return nil
+		}
+		err := s.Update(func(tx *storage.Tx) error {
+			for _, raw := range waiting {
+				if err := tx.Apply(raw); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		waiting, held = nil, 0
+		return err
+	}
+	at := map[byte]stream.Head{}
+	for {
+		f, err := b.Frame()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrFile, err)
+		}
+		h, begun := at[f.Kind]
+		switch {
+		case begun && (f.Number != h.Number+1 || f.Prev != h.Mark):
+			return fmt.Errorf("%w: something is missing before number %d", ErrFile, f.Number)
+		case !begun && f.Number > have[f.Kind]+1:
+			return fmt.Errorf("%w: something is missing between the backup in it and number %d", ErrFile, f.Number)
+		}
+		plain, err := key.Open(f)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrFile, err)
+		}
+		at[f.Kind] = f.Head
+		if f.Number <= have[f.Kind] {
+			continue // it is in the backup
+		}
+		if f.Kind == stream.Audit {
+			var e audit.Entry
+			if err := json.Unmarshal(plain, &e); err == nil {
+				st.Until, _ = time.Parse(time.RFC3339Nano, e.Time)
+			}
+			st.Entries++
+			if _, err := lines.Write(append(plain, '\n')); err != nil {
+				return err
+			}
+			continue
+		}
+		st.Changes++
+		waiting, held = append(waiting, plain), held+len(plain)
+		if held > 16<<20 || len(waiting) >= 10000 {
+			if err := apply(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := errors.Join(apply(), lines.Flush(), log.Sync()); err != nil {
+		return err
+	}
+	if err := s.Close(); err != nil {
+		return err
+	}
+	if err := storage.Check(newStore); err != nil {
+		return err
+	}
+	// The log has to hold, across the place where the two come together.
+	f, err := os.Open(newLog)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	rep, err := audit.Verify(f, nil)
+	if err != nil {
+		return err
+	}
+	out.AuditSeq, out.AuditHash = rep.LastSeq, rep.LastHash
+	out.Stream = st
+	return nil
 }
 
 func write(path string, in io.Reader) error {

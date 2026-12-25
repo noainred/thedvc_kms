@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Makes the release bundle that dvc-release signs and dvc-upgrade installs:
-# a tar.gz with VERSION and the programs of the three kinds of node, kmsd,
-# dvc-gate and dvc-portal, in bin. A server runs the one it is set up for.
+# a tar.gz with VERSION and the programs of the four kinds of server, kmsd,
+# dvc-gate, dvc-portal and dvc-recovery, in bin. A server runs the one it is
+# set up for.
 #
 #   scripts/bundle.sh VERSION [DIR]     (DIR defaults to ./dist)
 #   GOARCH=arm64 scripts/bundle.sh VERSION
@@ -11,7 +12,7 @@
 # byte for byte, so that someone else can check a bundle by building it.
 set -euo pipefail
 
-[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.5.0" >&2; exit 2; }
 
@@ -28,7 +29,7 @@ when=$(git -C "$top" log -1 --format=%ct)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$out"
-for program in kmsd dvc-gate dvc-portal; do
+for program in kmsd dvc-gate dvc-portal dvc-recovery; do
 	(cd "$top" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=true \
 		-ldflags "-X main.version=$version" -o "$work/bin/$program" "./cmd/$program")
 	chmod 0755 "$work/bin/$program"

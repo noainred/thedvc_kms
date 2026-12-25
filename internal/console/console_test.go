@@ -329,8 +329,8 @@ func TestFromLoginToApproval(t *testing.T) {
 	for _, a := range areas {
 		has(t, "areas", p, a.Label)
 	}
-	if n := strings.Count(p.text, `aria-disabled="true"`); n != 9 {
-		t.Errorf("%d menus are shown as not built, not 9", n)
+	if n := strings.Count(p.text, `aria-disabled="true"`); n != 8 {
+		t.Errorf("%d menus are shown as not built, not 8", n)
 	}
 	has(t, "requests", p, "그 밖의 계정 · 권한 결재", "대기 중인 요청이 없습니다", `<div class="l">메일 발송 실패</div><div class="n">0</div><div class="s">없음</div>`)
 	lacks(t, "requests", p, "메일 재발송", "인사 정보")

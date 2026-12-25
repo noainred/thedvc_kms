@@ -90,6 +90,10 @@ func (stub) NodeCerts(context.Context, keyclient.Person) (keyclient.NodeCerts, e
 		{Name: "gate-kr-02", State: "surprise", Serial: "5f2a91", Until: at},
 	}}, nil
 }
+func (stub) Recovery(context.Context, keyclient.Person) (keyclient.Recovery, error) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	return keyclient.Recovery{On: true, Name: "<script>alert(1)</script>", Trouble: "<b>", Set: at, Since: at, Size: -1}, nil
+}
 func (stub) Lock(context.Context, keyclient.Person, string, string) error   { return errRefused }
 func (stub) Unlock(context.Context, keyclient.Person, string, string) error { return errRefused }
 
@@ -135,6 +139,7 @@ func FuzzRequest(f *testing.F) {
 	f.Add("GET", "/users/unlock?account=oh.san@corp.example", "", cookieSession, stubSession)
 	f.Add("GET", "/firewall", "", cookieSession, stubSession)
 	f.Add("GET", "/certs", "", cookieSession, stubSession)
+	f.Add("GET", "/recovery", "", cookieSession, stubSession)
 	f.Add("POST", "/users/resend", "account=%0d%0aSet-Cookie:x", cookieSession, stubSession)
 	f.Add("POST", "/logout", "", cookieSession, stubSession)
 	f.Add("GET", "/static/../templates/frame.html", "", "", "")

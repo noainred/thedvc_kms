@@ -102,6 +102,20 @@ func TestCodes(t *testing.T) {
 			t.Errorf("%q was taken", in)
 		}
 	}
+	// One kind of code is not the other.
+	if _, err := ParsePairCode(s); err == nil {
+		t.Error("an enrolment code is taken for that of a recovery server")
+	}
+	p := PairCode{c.Secret, c.CAs}
+	if got, err := ParsePairCode(p.String()); err != nil || got != p {
+		t.Errorf("the code of a recovery server: %v", err)
+	}
+	if _, err := ParseCode(p.String()); err == nil {
+		t.Error("the code of a recovery server is taken for an enrolment code")
+	}
+	if s := fmt.Sprintf("%#v", p); strings.Contains(s, "Secret") || len(s) > 40 {
+		t.Errorf("printed as %s", s)
+	}
 	if s := fmt.Sprintf("%#v", c); strings.Contains(s, "Secret") || len(s) > 40 {
 		t.Errorf("printed as %s", s)
 	}

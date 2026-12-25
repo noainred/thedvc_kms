@@ -55,7 +55,7 @@ func (s *Store) Snapshot(at func() error) (*Snapshot, error) {
 }
 
 // Tx reads from the snapshot.
-func (s *Snapshot) Tx() *Tx { return &Tx{s.tx} }
+func (s *Snapshot) Tx() *Tx { return &Tx{tx: s.tx} }
 
 // Size is how many bytes WriteTo writes.
 func (s *Snapshot) Size() int64 { return s.tx.Size() }

@@ -39,7 +39,7 @@ import (
 
 // configPaths is where the packages of the three kinds of node put the
 // configuration file.
-var configPaths = []string{"/etc/dvc-kms/upgrade.json", "/etc/dvc-gate/upgrade.json", "/etc/dvc-portal/upgrade.json"}
+var configPaths = []string{"/etc/dvc-kms/upgrade.json", "/etc/dvc-gate/upgrade.json", "/etc/dvc-portal/upgrade.json", "/etc/dvc-recovery/upgrade.json"}
 
 // findConfig returns the one of the paths that is there. With several on
 // one server it does not guess which node is meant.
@@ -84,7 +84,8 @@ type config struct {
 	// socket, the status socket of a gate node or a portal); the installer
 	// asks it which version is running.
 	AdminSocket string `json:"admin_socket"`
-	// HealthTimeoutSeconds is how long the service gets to come up.
+	// HealthTimeoutSeconds is how long the service gets to restart, and
+	// then to say which version it is.
 	HealthTimeoutSeconds int `json:"health_timeout_seconds"`
 	// Keep is how many previous versions stay on disk. Default 2.
 	Keep *int `json:"keep"`

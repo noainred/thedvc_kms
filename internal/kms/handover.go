@@ -418,6 +418,9 @@ func (c *Core) storeRoot(a Actor, action string, detail map[string]string, root 
 			if err := errors.Join(c.ours(tx), tx.Scrub()); err != nil {
 				return err
 			}
+			// What the recovery server has opens with the shares of before,
+			// and could not be read on from here with them.
+			tx.BreakJournal()
 		}
 		if err := tx.Put(storage.BucketSys, storeKeySeal, scJSON); err != nil {
 			return err

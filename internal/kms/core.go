@@ -60,6 +60,7 @@ const (
 	OTPSeedKey     = "otp-seed"    // encrypts what proves who a user is: OTP seeds, password hashes
 	MailCredKey    = "mail-cred"   // encrypts the key node's own login at the mail server
 	NodeCAKey      = "node-ca"     // signs the certificates of the nodes
+	RecoveryKey    = "recovery"    // encrypts the key node's own login at the recovery server
 	vaultKeyPrefix = "vault-cred-" // + region: encrypts device account secrets
 )
 
@@ -67,7 +68,7 @@ const (
 // caller of the key API encrypts, decrypts or signs with such a key,
 // whatever its client entry says.
 func Internal(name string) bool {
-	return name == OTPSeedKey || name == MailCredKey || name == NodeCAKey
+	return name == OTPSeedKey || name == MailCredKey || name == NodeCAKey || name == RecoveryKey
 }
 
 // systemKeys are the keys the key node needs, in the order they are made.
@@ -78,6 +79,7 @@ func (c *Core) systemKeys() []struct{ name, typ string } {
 		{OTPSeedKey, TypeAES},
 		{MailCredKey, TypeAES},
 		{NodeCAKey, TypeP256},
+		{RecoveryKey, TypeAES},
 	}
 }
 
@@ -537,10 +539,18 @@ func (c *Core) mutateRing(a Actor, action, target string, detail map[string]stri
 		next.wipe()
 		return err
 	}
-	recorded, gone := false, c.ring.losesTo(next)
+	// A key that is new here is first to be safe at the recovery server, if
+	// there is one: what is encrypted with it is lost with it. Those a new
+	// version of the program makes at its first start are not in use yet.
+	recorded, gone, fresh := false, c.ring.losesTo(next), a != System && next.losesTo(c.ring)
 	err = c.store.Update(func(tx *storage.Tx) error {
 		if err := c.ours(tx); err != nil {
 			return err
+		}
+		if fresh {
+			if err := tx.Confirm(); err != nil {
+				return err
+			}
 		}
 		if err := tx.Put(storage.BucketSys, storeKeyKeyring, blob); err != nil {
 			return err

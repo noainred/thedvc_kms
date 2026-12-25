@@ -88,9 +88,35 @@ var codeText = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // String is the code as it is shown and typed: one word of capital
 // letters and digits.
-func (c Code) String() string {
-	b := append([]byte{codeVersion}, c.Secret[:]...)
-	b = append(b, c.CAs[:]...)
+func (c Code) String() string { return codeString(codeVersion, c.Secret, c.CAs) }
+
+// PairCode is the code that brings a key node together with a recovery
+// server: a secret good once, and the key the recovery server has.
+type PairCode struct {
+	Secret [16]byte
+	Key    [32]byte // SHA-256 of the public key of the recovery server
+}
+
+const pairVersion = 0x81
+
+// String is the code as it is shown and typed.
+func (c PairCode) String() string { return codeString(pairVersion, c.Secret, c.Key) }
+
+// GoString keeps the secret out of what is printed with %#v.
+func (c PairCode) GoString() string { return "identity.PairCode(hidden)" }
+
+// ParsePairCode reads one.
+func ParsePairCode(s string) (PairCode, error) {
+	secret, key, err := parseCode(s, pairVersion)
+	if err != nil {
+		return PairCode{}, errors.New("this is not a code of a recovery server, or a part of it is missing")
+	}
+	return PairCode{secret, key}, nil
+}
+
+func codeString(version byte, secret [16]byte, print [32]byte) string {
+	b := append([]byte{version}, secret[:]...)
+	b = append(b, print[:]...)
 	sum := sha256.Sum256(b)
 	text := codeText.EncodeToString(append(b, sum[:3]...))
 	// In groups, because people read it from one screen and type it at
@@ -108,19 +134,24 @@ func (c Code) GoString() string { return "identity.Code(hidden)" }
 // ParseCode reads a code. The check at its end catches one that was cut
 // off or mistyped, before anybody is asked.
 func ParseCode(s string) (Code, error) {
-	bad := errors.New("this is not an enrolment code, or a part of it is missing")
+	secret, cas, err := parseCode(s, codeVersion)
+	if err != nil {
+		return Code{}, errors.New("this is not an enrolment code, or a part of it is missing")
+	}
+	return Code{secret, cas}, nil
+}
+
+func parseCode(s string, version byte) (secret [16]byte, print [32]byte, err error) {
+	bad := errors.New("not a code")
 	b, err := codeText.DecodeString(strings.ToUpper(strings.ReplaceAll(strings.Join(strings.Fields(s), ""), "-", "")))
 	if err != nil || len(b) != 1+16+32+3 {
-		return Code{}, bad
+		return secret, print, bad
 	}
 	sum := sha256.Sum256(b[:49])
-	if b[0] != codeVersion || !bytes.Equal(sum[:3], b[49:]) {
-		return Code{}, bad
+	if b[0] != version || !bytes.Equal(sum[:3], b[49:]) {
+		return secret, print, bad
 	}
-	var c Code
-	copy(c.Secret[:], b[1:17])
-	copy(c.CAs[:], b[17:49])
-	return c, nil
+	return [16]byte(b[1:17]), [32]byte(b[17:49]), nil
 }
 
 // state is what the file holds.

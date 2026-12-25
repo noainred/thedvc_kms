@@ -33,6 +33,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/listen"
 	"github.com/noainred/thedvc_kms/internal/nodes"
+	"github.com/noainred/thedvc_kms/internal/recovery"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -137,6 +138,7 @@ type Server struct {
 	mailTested atomic.Bool
 	mailLogin  MailLogin
 	backups    Backups
+	recovery   Recovery
 	nodes      *nodes.Directory // nil when the company's CA certifies the callers
 	clients    map[string]*Client
 	firewalls  []string // the clients that are a node's firewall, in the order listed
@@ -370,6 +372,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 	s.backupRoutes(add)
 	s.shareRoutes(add)
 	s.nodeRoutes(add)
+	s.recoveryRoutes(add)
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
 		return statusOut{s.core.Status(), s.hardening, s.version}, nil
@@ -675,6 +678,11 @@ func classify(err error) (int, string) {
 		return http.StatusNotFound, trim(err)
 	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse), errors.Is(err, kms.ErrKeyState):
 		return http.StatusConflict, trim(err)
+	}
+	if errors.Is(err, recovery.ErrUnconfirmed) {
+		// Where that server is, and what is wrong with it, "kmsd recovery
+		// status" says.
+		return http.StatusServiceUnavailable, recovery.ErrUnconfirmed.Error()
 	}
 	if errors.Is(err, backup.ErrBusy) {
 		return http.StatusConflict, "a backup is being made already"

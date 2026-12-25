@@ -81,7 +81,8 @@ type Installer struct {
 	Restart func(ctx context.Context) error
 	// Healthy returns nil once the service is up and reports version.
 	Healthy func(ctx context.Context, version string) error
-	// HealthTimeout is how long the service gets to come up.
+	// HealthTimeout is how long the service gets to restart, and then to
+	// say which version it is.
 	HealthTimeout  time.Duration
 	HealthInterval time.Duration
 	// Keep is how many previous versions stay on disk.
@@ -287,15 +288,20 @@ func (i *Installer) activate(ctx context.Context, version string) error {
 	if version == "" {
 		return nil
 	}
-	if err := i.Restart(ctx); err != nil {
-		return fmt.Errorf("restarting the service: %w", err)
-	}
 	timeout, interval := i.HealthTimeout, i.HealthInterval
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
 	if interval <= 0 {
 		interval = time.Second
+	}
+	// The service manager answers once the service says that it is up. One
+	// that never says so must not keep the old version from coming back.
+	restart, done := context.WithTimeout(ctx, timeout)
+	err := i.Restart(restart)
+	done()
+	if err != nil {
+		return fmt.Errorf("restarting the service: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

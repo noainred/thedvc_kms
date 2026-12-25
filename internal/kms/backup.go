@@ -25,7 +25,10 @@ const (
 	keySetInfo    = "dvc-kms/key-set/v1"
 )
 
-var backupAAD = []byte("dvc-kms/backup-file-key/v1")
+var (
+	backupAAD = []byte("dvc-kms/backup-file-key/v1")
+	streamAAD = []byte("dvc-kms/stream-key/v1")
+)
 
 // keySet names the root key, and with it the key shares that rebuild it.
 // It tells the shares of before a change of the root key from those of
@@ -89,7 +92,18 @@ func (k *BackupKey) Threshold() int { return k.threshold }
 func (k *BackupKey) Wipe() { wipe(k.key) }
 
 // Wrap encrypts the key of one backup.
-func (k *BackupKey) Wrap(fileKey []byte) ([]byte, error) {
+func (k *BackupKey) Wrap(fileKey []byte) ([]byte, error) { return k.wrap(fileKey, backupAAD) }
+
+// Unwrap decrypts the key of one backup.
+func (k *BackupKey) Unwrap(blob []byte) ([]byte, error) { return k.unwrap(blob, backupAAD) }
+
+// WrapStream encrypts the key of what goes to the recovery server.
+func (k *BackupKey) WrapStream(key []byte) ([]byte, error) { return k.wrap(key, streamAAD) }
+
+// UnwrapStream decrypts it.
+func (k *BackupKey) UnwrapStream(blob []byte) ([]byte, error) { return k.unwrap(blob, streamAAD) }
+
+func (k *BackupKey) wrap(key, aad []byte) ([]byte, error) {
 	gcm, err := newGCM(k.key)
 	if err != nil {
 		return nil, err
@@ -98,11 +112,10 @@ func (k *BackupKey) Wrap(fileKey []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Seal(nonce, nonce, fileKey, backupAAD), nil
+	return gcm.Seal(nonce, nonce, key, aad), nil
 }
 
-// Unwrap decrypts the key of one backup.
-func (k *BackupKey) Unwrap(blob []byte) ([]byte, error) {
+func (k *BackupKey) unwrap(blob, aad []byte) ([]byte, error) {
 	gcm, err := newGCM(k.key)
 	if err != nil {
 		return nil, err
@@ -110,11 +123,11 @@ func (k *BackupKey) Unwrap(blob []byte) ([]byte, error) {
 	if len(blob) < gcm.NonceSize() {
 		return nil, ErrDecrypt
 	}
-	fileKey, err := gcm.Open(nil, blob[:gcm.NonceSize()], blob[gcm.NonceSize():], backupAAD)
+	key, err := gcm.Open(nil, blob[:gcm.NonceSize()], blob[gcm.NonceSize():], aad)
 	if err != nil {
 		return nil, ErrDecrypt
 	}
-	return fileKey, nil
+	return key, nil
 }
 
 // KeyringMark changes whenever a key is made, rotated, stopped or removed,

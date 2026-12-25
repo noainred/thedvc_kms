@@ -24,7 +24,7 @@ const (
 	BucketNodes    = "nodes"            // the certificates of the node CA and of the nodes
 )
 
-var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketChanges, BucketAcctAux, BucketMail, BucketNodes}
+var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketChanges, BucketAcctAux, BucketMail, BucketNodes, BucketRecovery, bucketOutbox}
 
 // Store is an open store file.
 type Store struct {
@@ -37,6 +37,10 @@ type Store struct {
 	once   sync.Once
 	doubt  chan struct{} // closed when it is not known what the file holds
 	commit func(*bolt.Tx) error
+
+	// About the journal; see journal.go.
+	confirm Confirmer
+	notify  func()
 }
 
 // ErrInDoubt is returned when a change was written and the disk then
@@ -87,7 +91,7 @@ func (s *Store) View(fn func(*Tx) error) error {
 	defer s.enter()()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.db.View(func(tx *bolt.Tx) error { return fn(&Tx{tx}) })
+	return s.db.View(func(tx *bolt.Tx) error { return fn(&Tx{tx: tx}) })
 }
 
 // Update runs fn in a read-write transaction. The changes are kept only if
@@ -106,7 +110,21 @@ func (s *Store) Update(fn func(*Tx) error) error {
 	}
 	defer tx.Rollback() // does nothing after a commit
 	id := tx.ID()
-	if err := fn(&Tx{tx}); err != nil {
+	t := &Tx{tx: tx, confirmer: s.confirm}
+	kept := false
+	defer func() {
+		if t.taken {
+			s.confirm.Settled(kept)
+		}
+	}()
+	if _, on := t.Journal(); on {
+		t.seen = map[string]int{}
+	}
+	if err := fn(t); err != nil {
+		return err
+	}
+	entered, err := s.journal(t)
+	if err != nil {
 		return err
 	}
 	if err := s.commit(tx); err != nil {
@@ -118,6 +136,10 @@ func (s *Store) Update(fn func(*Tx) error) error {
 		}
 		s.fail()
 		return fmt.Errorf("%w (%v)", ErrInDoubt, err)
+	}
+	kept = true
+	if entered && s.notify != nil {
+		s.notify()
 	}
 	return nil
 }
@@ -155,6 +177,15 @@ func (s *Store) SetCommit(f func(commit func() error) error) {
 // Tx is a transaction on the store.
 type Tx struct {
 	tx *bolt.Tx
+
+	// For the journal: what was written, and where in the list each key
+	// is. seen is nil when no journal is kept.
+	seen      map[string]int
+	writes    []Write
+	broken    bool // see BreakJournal
+	confirm   bool
+	taken     bool
+	confirmer Confirmer
 }
 
 var errNoBucket = errors.New("storage: unknown bucket")
@@ -178,6 +209,7 @@ func (t *Tx) Put(bucket, key string, value []byte) error {
 	if b == nil {
 		return errNoBucket
 	}
+	t.note(Write{Bucket: bucket, Key: key, Value: append([]byte(nil), value...)})
 	return b.Put([]byte(key), value)
 }
 
@@ -193,6 +225,7 @@ func (t *Tx) Delete(bucket, key string) error {
 			return err
 		}
 	}
+	t.note(Write{Bucket: bucket, Key: key, Gone: true})
 	return b.Delete([]byte(key))
 }
 

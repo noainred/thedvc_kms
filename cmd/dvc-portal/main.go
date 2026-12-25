@@ -32,6 +32,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/noainred/thedvc_kms/internal/daemon"
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/portal"
 	"github.com/noainred/thedvc_kms/internal/service"
@@ -65,14 +66,14 @@ type Config struct {
 
 func loadConfig(path string) (*Config, error) {
 	var cfg Config
-	err := service.Read(path, &cfg)
+	err := daemon.Read(path, &cfg)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.port, err = service.Port("listen", cfg.Listen); err != nil {
+	if cfg.port, err = daemon.Port("listen", cfg.Listen); err != nil {
 		return nil, err
 	}
-	if err := service.Required(map[string]string{
+	if err := daemon.Required(map[string]string{
 		"tls.cert": cfg.TLS.Cert, "tls.key": cfg.TLS.Key,
 		"key_api.address": cfg.KeyAPI.Address,
 		"login_url":       cfg.LoginURL, "contact": cfg.Contact, "mail_domain": cfg.MailDomain,
@@ -82,12 +83,12 @@ func loadConfig(path string) (*Config, error) {
 	if err := cfg.KeyAPI.Check("key_api"); err != nil {
 		return nil, err
 	}
-	return &cfg, service.Local("status_socket", cfg.StatusSocket)
+	return &cfg, daemon.Local("status_socket", cfg.StatusSocket)
 }
 
 // build makes the portal and the TLS settings from the configuration.
 func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, *keyclient.Client, error) {
-	if err := errors.Join(service.Private(map[string]string{"tls.key": cfg.TLS.Key}), cfg.KeyAPI.Private("key_api")); err != nil {
+	if err := errors.Join(daemon.Private(map[string]string{"tls.key": cfg.TLS.Key}), cfg.KeyAPI.Private("key_api")); err != nil {
 		return nil, nil, nil, err
 	}
 	keys, err := cfg.KeyAPI.Client()

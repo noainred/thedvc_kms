@@ -1,0 +1,69 @@
+# the DVC Gate KMS recovery server: keeps what the key node sends, as it
+# happens, to put another key node together from.
+#
+# The program is put under /opt/dvc-recovery by dvc-upgrade, from a signed
+# release. The service account can read it and cannot change it. It has no
+# capability at all: it writes files in one directory and listens on one
+# port.
+
+[Unit]
+Description=the DVC Gate KMS recovery server
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+ConditionPathExists=/opt/dvc-recovery/current/bin/dvc-recovery
+ConditionPathExists=/etc/dvc-recovery/dvc-recovery.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+# The start looks at all that is kept, however much that is.
+TimeoutStartSec=infinity
+User=dvc-recovery
+Group=dvc-recovery
+ExecStart=/opt/dvc-recovery/current/bin/dvc-recovery server -config /etc/dvc-recovery/dvc-recovery.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# What passes through is encrypted and cannot be opened here. The one
+# secret is the key this server is known by.
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=1G
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+StateDirectory=dvc-recovery
+StateDirectoryMode=0700
+RuntimeDirectory=dvc-recovery
+RuntimeDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+KeyringMode=private
+RemoveIPC=yes
+
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

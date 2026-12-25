@@ -226,7 +226,7 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestExampleConfigsLoad(t *testing.T) {
-	for _, name := range []string{"upgrade", "upgrade-gate", "upgrade-portal"} {
+	for _, name := range []string{"upgrade", "upgrade-gate", "upgrade-portal", "upgrade-recovery"} {
 		if _, err := loadConfig("../../configs/" + name + ".example.json"); err != nil {
 			t.Error(err)
 		}

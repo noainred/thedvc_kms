@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,7 +29,19 @@ func (t *Tx) Scrub() error { return t.Put(BucketSys, storeKeyScrub, []byte{1}) }
 // ScrubDue reports whether something waits for Scrub.
 func (s *Store) ScrubDue() bool {
 	due := false
-	err := s.View(func(tx *Tx) error { due = tx.Get(BucketSys, storeKeyScrub) != nil; return nil })
+	err := s.View(func(tx *Tx) error {
+		switch b := tx.Get(BucketSys, storeKeyScrub); len(b) {
+		case 0:
+		case 8:
+			// Written anew already, but with entries in the outbox that can
+			// hold what was taken out. Once more when those are gone.
+			k, _ := tx.tx.Bucket([]byte(bucketOutbox)).Cursor().Seek([]byte("#"))
+			due = len(k) != 9 || binary.BigEndian.Uint64(k[1:]) > binary.BigEndian.Uint64(b)
+		default:
+			due = true
+		}
+		return nil
+	})
 	return err == nil && due
 }
 
@@ -72,7 +85,13 @@ func (s *Store) Scrub() error {
 	if err := bolt.Compact(next, s.db, 0); err != nil {
 		return undo(err)
 	}
-	if err := next.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(BucketSys)).Delete([]byte(storeKeyScrub)) }); err != nil {
+	if err := next.Update(func(tx *bolt.Tx) error {
+		sys, out := tx.Bucket([]byte(BucketSys)), tx.Bucket([]byte(bucketOutbox))
+		if k, _ := out.Cursor().Seek([]byte("#")); len(k) == 9 {
+			return sys.Put([]byte(storeKeyScrub), binary.BigEndian.AppendUint64(nil, headOf(out)))
+		}
+		return sys.Delete([]byte(storeKeyScrub))
+	}); err != nil {
 		return undo(err)
 	}
 	if err := next.View(check); err != nil {

@@ -20,11 +20,13 @@ import (
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/daemon"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/listen"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/mailer"
 	"github.com/noainred/thedvc_kms/internal/nodes"
+	"github.com/noainred/thedvc_kms/internal/recovery"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -142,7 +144,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	// The certificates of the other nodes, if this key node issues them.
 	var ring *nodes.Directory
 	if len(cfg.TLS.Names) != 0 {
-		tell, stop := teller(dir)
+		tell, stop := nodeTeller(dir)
 		defer stop()
 		listed := map[string]bool{}
 		for _, c := range cfg.Clients {
@@ -155,6 +157,25 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		}
 		srv.SetNodes(ring)
 	}
+
+	// The way to a recovery server, if one is set. The backups of before
+	// have to do with it only in that a whole copy is one.
+	tellStandby, stopTelling := standbyTeller(dir)
+	defer stopTelling()
+	whole := backup.Config{Store: store, Audit: auditLog, Core: core, Conf: cfg.raw, Version: version, Now: time.Now}
+	away, err := recovery.New(recovery.Config{Store: store, Audit: auditLog, Core: core, Version: version, Mark: string(cfg.raw), Work: cfg.DataDir, Tell: tellStandby, Logf: log.Printf,
+		Whole: func(path string) (recovery.Whole, error) {
+			m, err := backup.Whole(path, whole)
+			return recovery.Whole{Made: m.Created, Set: m.Set, Seq: m.AuditSeq}, err
+		}})
+	if err != nil {
+		return err
+	}
+	srv.SetRecovery(away)
+	awayCtx, stopAway := context.WithCancel(context.Background())
+	awayDone := make(chan struct{})
+	go func() { defer close(awayDone); away.Run(awayCtx) }()
+	defer func() { stopAway(); <-awayDone }()
 
 	adminLn, err := localsock.Listen(cfg.AdminSocket)
 	if err != nil {
@@ -204,6 +225,8 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	default:
 		log.Printf("the key node is sealed: %d of %d key shares are needed (\"kmsd unseal\")", st.Threshold, st.Shares)
 	}
+	// Sealed is up: people can come with their shares.
+	daemon.Notify("READY=1")
 	if ready != nil {
 		close(ready)
 	}
@@ -263,6 +286,7 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 			return fmt.Errorf("a listener stopped: %w", err)
 		case <-ctx.Done():
 			log.Print("stopping")
+			daemon.Notify("STOPPING=1")
 			shutdown(servers)
 			return nil
 		}

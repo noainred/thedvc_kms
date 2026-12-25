@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,49 @@ import (
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
+
+// The service manager is told when people can come with their shares, not
+// before: a start that succeeded is one that serves.
+func TestTheServiceManagerIsTold(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notify")
+	manager, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	t.Setenv("NOTIFY_SOCKET", path)
+	told := func(want string) {
+		t.Helper()
+		b := make([]byte, 64)
+		manager.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if n, err := manager.Read(b); err != nil || string(b[:n]) != want {
+			t.Fatalf("told %q %v, not %q", b[:n], err, want)
+		}
+	}
+	config := writeConfig(t, map[string]any{"region": "kr", "data_dir": filepath.Join(dir, "data")})
+	cfg, err := loadConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, cfg, nil) }()
+	told("READY=1")
+	a, err := newAdmin("", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.do("GET", "/v1/sys/status", nil, nil); err != nil {
+		t.Errorf("told that it is up, it does not answer: %v", err)
+	}
+	stop()
+	told("STOPPING=1")
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
 
 // The disk does not confirm a change. The key node stops by itself, with
 // an error, so that systemd starts it again: it comes up sealed, and goes

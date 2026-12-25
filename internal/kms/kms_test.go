@@ -164,7 +164,7 @@ func TestInitUnsealSeal(t *testing.T) {
 	for _, k := range keys {
 		names = append(names, k.Name)
 	}
-	if got := strings.Join(names, ","); got != "audit-sign,mail-cred,node-ca,otp-seed,vault-cred-kr" {
+	if got := strings.Join(names, ","); got != "audit-sign,mail-cred,node-ca,otp-seed,recovery,vault-cred-kr" {
 		t.Fatalf("keys after init: %s", got)
 	}
 

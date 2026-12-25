@@ -16,6 +16,7 @@
 //	kmsd audit-verify  check an audit log file, without the key node
 //	kmsd ca ...        the certificate of the node CA
 //	kmsd node ...      enroll, list and shut out the other nodes
+//	kmsd recovery ...  the recovery server every change goes to at once
 //	kmsd backup        make a backup now
 //	kmsd restore FILE  put a key node back from a backup, without the key node
 //	kmsd version       print the version of this program
@@ -130,6 +131,8 @@ func main() {
 		err = withAdmin(args, cmdCA)
 	case "node":
 		err = withAdmin(args, cmdNode)
+	case "recovery":
+		err = withAdmin(args, cmdRecovery)
 	case "backup":
 		err = withAdmin(args, cmdBackup)
 	case "restore":
@@ -171,8 +174,10 @@ func usage() {
   rekey-stop           break off a change of the root key that is under way
   ca ...        the certificate of the node CA           (request, install, status)
   node ...      the other nodes and their certificates  (enroll, list, revoke)
+  recovery ...  the server every change goes to at once (set, off, status)
   backup        make a backup now
-  restore FILE  put a key node back from a backup       (-check only tries it)
+  restore FILE  put a key node back from a backup, or from what the recovery
+                server gives out                       (-check only tries it)
   version       print the version of this program
 
 Commands other than server, restore and audit-verify use the local admin socket:
@@ -322,7 +327,14 @@ func cmdStatus(a *admin, _ []string) error {
 	if err := printNodes(a); err != nil {
 		return err
 	}
-	return printBackups(a)
+	if err := printBackups(a); err != nil {
+		return err
+	}
+	var away api.RecoveryStatus
+	if err := a.do("GET", "/v1/recovery", nil, &away); err != nil {
+		return err
+	}
+	return printRecovery(os.Stdout, away, false)
 }
 
 func cmdUnseal(a *admin, _ []string) error {

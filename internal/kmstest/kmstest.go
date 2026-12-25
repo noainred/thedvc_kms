@@ -56,6 +56,7 @@ type Node struct {
 	Mail      *mailtest.Server
 	Nodes     *nodes.Directory // nil unless the key node certifies its callers
 
+	store  *storage.Store
 	srv    *api.Server
 	signed int // certificates for the node CA
 	mu     sync.Mutex
@@ -85,6 +86,7 @@ func start(t *testing.T, issuing bool, clients []api.Client) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.store = store
 	t.Cleanup(func() { store.Close() })
 	log, err := audit.Open(filepath.Join(n.Dir, "audit.log"))
 	if err != nil {
@@ -420,3 +422,15 @@ func (n *Node) Audit() string {
 	}
 	return string(raw)
 }
+
+// Confirm has new keys confirmed by c before they count.
+func (n *Node) Confirm(c storage.Confirmer) {
+	n.t.Helper()
+	n.store.SetConfirmer(c)
+	if err := n.store.Update(func(tx *storage.Tx) error { _, err := tx.KeepJournal(true); return err }); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// SetRecovery gives the key node a way to a recovery server.
+func (n *Node) SetRecovery(r api.Recovery) { n.srv.SetRecovery(r) }

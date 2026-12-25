@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/console"
+	"github.com/noainred/thedvc_kms/internal/daemon"
 	"github.com/noainred/thedvc_kms/internal/firewall"
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/localsock"
@@ -116,11 +117,11 @@ func (c *Config) firewallKeys() service.KeyAPI {
 // not, read those of the other.
 func loadConfig(path string) (*Config, error) {
 	var cfg Config
-	err := service.Read(path, &cfg)
+	err := daemon.Read(path, &cfg)
 	if err != nil {
 		return nil, err
 	}
-	port, err := service.Port("console.listen", cfg.Console.Listen)
+	port, err := daemon.Port("console.listen", cfg.Console.Listen)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +130,7 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("configuration: console.listen must name its port by number: %q", port)
 	}
 	cfg.port = uint16(n)
-	if err := service.Required(map[string]string{
+	if err := daemon.Required(map[string]string{
 		"console.tls.cert": cfg.Console.TLS.Cert, "console.tls.key": cfg.Console.TLS.Key,
 		"key_api.address": cfg.KeyAPI.Address, "portal_url": cfg.PortalURL, "mail_domain": cfg.MailDomain,
 	}); err != nil {
@@ -160,15 +161,15 @@ func loadConfig(path string) (*Config, error) {
 	if cfg.Firewall.Socket == "" {
 		cfg.Firewall.Socket = defaultSocket
 	}
-	if err := service.Local("firewall.socket", cfg.Firewall.Socket); err != nil {
+	if err := daemon.Local("firewall.socket", cfg.Firewall.Socket); err != nil {
 		return nil, err
 	}
-	return &cfg, service.Local("status_socket", cfg.StatusSocket)
+	return &cfg, daemon.Local("status_socket", cfg.StatusSocket)
 }
 
 // build makes the console and the TLS settings from the configuration.
 func build(cfg *Config, logf func(string, ...any)) (http.Handler, *tls.Config, *keyclient.Client, error) {
-	if err := errors.Join(service.Private(map[string]string{"console.tls.key": cfg.Console.TLS.Key}), cfg.KeyAPI.Private("key_api")); err != nil {
+	if err := errors.Join(daemon.Private(map[string]string{"console.tls.key": cfg.Console.TLS.Key}), cfg.KeyAPI.Private("key_api")); err != nil {
 		return nil, nil, nil, err
 	}
 	keys, err := cfg.KeyAPI.Client()
@@ -226,7 +227,7 @@ func guard(cfg *Config, logf func(string, ...any)) (*firewall.Agent, *keyclient.
 		Keys:    keys,
 		Console: cfg.port,
 		Watch:   firewall.Watch,
-		Alive:   func() { service.Notify("WATCHDOG=1") },
+		Alive:   func() { daemon.Notify("WATCHDOG=1") },
 		Logf:    logf,
 	}, keys, nil
 }
@@ -251,7 +252,7 @@ func keep(ctx context.Context, cfg *Config, g *firewall.Agent) error {
 			}
 		}()
 		g.Logf("gate %s: firewall: port %d is shut to every address the key node does not name", version, cfg.port)
-		service.Notify("READY=1")
+		daemon.Notify("READY=1")
 		return nil
 	}
 	if err := g.Run(ctx); err != nil {

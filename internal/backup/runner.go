@@ -275,10 +275,7 @@ func (r *Runner) make(a kms.Actor) (last Last, err error) {
 	}
 	defer os.Remove(work)
 	defer tmp.Close()
-	key, m, keyring, err := r.write(tmp, now)
-	for try := 1; errors.Is(err, kms.ErrRekeyed) && try < 3; try++ {
-		key, m, keyring, err = r.write(tmp, now)
-	}
+	key, m, keyring, err := r.cfg.whole(tmp, now)
 	if err != nil {
 		return last, err
 	}
@@ -326,8 +323,43 @@ func (r *Runner) make(a kms.Actor) (last Last, err error) {
 	return last, nil
 }
 
+// Whole makes a backup at path, for somebody who takes it elsewhere: the
+// recovery server. It is read back as any other. Of the configuration it
+// takes what Write needs.
+func Whole(path string, cfg Config) (m Manifest, err error) {
+	f, err := create(path)
+	if err != nil {
+		return m, fmt.Errorf("backup: %w", err)
+	}
+	defer f.Close()
+	defer func() {
+		if err != nil {
+			os.Remove(path)
+		}
+	}()
+	key, m, _, err := cfg.whole(f, cfg.Now().UTC().Truncate(time.Second))
+	if err != nil {
+		return m, err
+	}
+	defer key.Wipe()
+	if err := errors.Join(f.Sync(), verify(path, key, m)); err != nil {
+		return m, fmt.Errorf("backup: reading %s back: %w", path, err)
+	}
+	return m, nil
+}
+
+// whole fills tmp with a backup, and begins again if the root key is
+// changed meanwhile.
+func (cfg *Config) whole(tmp *os.File, now time.Time) (*kms.BackupKey, Manifest, kms.StoredKeyring, error) {
+	key, m, ring, err := cfg.write(tmp, now)
+	for try := 1; errors.Is(err, kms.ErrRekeyed) && try < 3; try++ {
+		key, m, ring, err = cfg.write(tmp, now)
+	}
+	return key, m, ring, err
+}
+
 // write fills tmp with a backup and returns the key it is encrypted with.
-func (r *Runner) write(tmp *os.File, now time.Time) (*kms.BackupKey, Manifest, kms.StoredKeyring, error) {
+func (cfg *Config) write(tmp *os.File, now time.Time) (*kms.BackupKey, Manifest, kms.StoredKeyring, error) {
 	fail := func(err error) (*kms.BackupKey, Manifest, kms.StoredKeyring, error) {
 		return nil, Manifest{}, nil, err
 	}
@@ -337,14 +369,14 @@ func (r *Runner) write(tmp *os.File, now time.Time) (*kms.BackupKey, Manifest, k
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return fail(fmt.Errorf("backup: %w", err))
 	}
-	key, err := r.cfg.Core.BackupKey()
+	key, err := cfg.Core.BackupKey()
 	if err != nil {
 		return fail(err)
 	}
-	m, keyring, err := Write(tmp, Source{Store: r.cfg.Store, Audit: r.cfg.Audit, Key: key,
-		Config: r.cfg.Conf, Region: r.cfg.Core.Region(), Version: r.cfg.Version, Now: now})
+	m, keyring, err := Write(tmp, Source{Store: cfg.Store, Audit: cfg.Audit, Key: key,
+		Config: cfg.Conf, Region: cfg.Core.Region(), Version: cfg.Version, Now: now})
 	if err == nil {
-		err = r.cfg.Core.Fits(key, keyring)
+		err = cfg.Core.Fits(key, keyring)
 	}
 	if err != nil {
 		key.Wipe()

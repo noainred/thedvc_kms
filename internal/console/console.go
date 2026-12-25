@@ -58,6 +58,7 @@ type Keys interface {
 	RejectChange(ctx context.Context, p keyclient.Person, id, otp, reason string) (keyclient.ChangeRequest, error)
 	Firewalls(ctx context.Context, p keyclient.Person) ([]keyclient.Firewall, error)
 	NodeCerts(ctx context.Context, p keyclient.Person) (keyclient.NodeCerts, error)
+	Recovery(ctx context.Context, p keyclient.Person) (keyclient.Recovery, error)
 	Lock(ctx context.Context, p keyclient.Person, email, reason string) error
 	Unlock(ctx context.Context, p keyclient.Person, email, otp string) error
 }
@@ -132,7 +133,7 @@ func New(cfg Config) (*Console, error) {
 			return nil, err
 		}
 	}
-	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame", "firewall": "frame", "certs": "frame"} {
+	for name, layout := range map[string]string{"decide": "card", "act": "card", "notice": "card", "requests": "frame", "users": "frame", "firewall": "frame", "certs": "frame", "recovery": "frame"} {
 		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -154,6 +155,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("GET /users", c.in.Page(c.users))
 	mux.HandleFunc("GET /firewall", c.in.Page(c.firewall))
 	mux.HandleFunc("GET /certs", c.in.Page(c.certs))
+	mux.HandleFunc("GET /recovery", c.in.Page(c.recovery))
 	mux.HandleFunc("GET /users/{act}", c.in.Page(c.actForm))
 	mux.HandleFunc("POST /users/{act}", c.in.Page(c.actPost))
 	mux.HandleFunc("GET /static/", c.web.Static)
@@ -227,9 +229,11 @@ type navItem struct {
 
 // The menus of the mockup, in its order. Those without an address are
 // not built.
-var areas = []navItem{{Label: "접속 통제", Href: "/requests"}, {Label: "키 관리", Href: "/certs"}, {Label: "시스템"}}
+var areas = []navItem{{Label: "접속 통제", Href: "/requests"}, {Label: "키 관리", Href: "/certs"}, {Label: "시스템", Href: "/recovery"}}
 
 var keyMenu = []navItem{{Label: "개요"}, {Label: "키"}, {Label: "봉인 · 백업"}, {Label: "호출자 · 정책"}, {Label: "인증서 · CA", Href: "/certs"}, {Label: "키 작업 승인"}}
+
+var systemMenu = []navItem{{Label: "상태 · 알림"}, {Label: "복구", Href: "/recovery"}, {Label: "키 감사 로그"}, {Label: "설정"}, {Label: "업그레이드"}, {Label: "릴리스 서명"}}
 
 var menu = []navItem{{Label: "모니터링"}, {Label: "접속 승인"}, {Label: "세션 기록"}, {Label: "접근 정책"}, {Label: "금고"},
 	{Label: "보안 점검"}, {Label: "로그 점검"}, {Label: "사용자 · 역할", Href: "/users"}, {Label: "계정 · 권한 결재", Href: "/requests"}, {Label: "방화벽", Href: "/firewall"}}
@@ -254,9 +258,11 @@ func (c *Console) frame(title, path string, me who) frame {
 		return out
 	}
 	area, m := areas[0], menu
-	for _, it := range keyMenu {
-		if it.Href == path {
-			area, m = areas[1], keyMenu
+	for i, of := range [][]navItem{keyMenu, systemMenu} {
+		for _, it := range of {
+			if it.Href == path {
+				area, m = areas[i+1], of
+			}
 		}
 	}
 	f.Areas, f.Menu = mark(areas, area.Href), mark(m, path)
