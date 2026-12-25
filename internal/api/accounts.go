@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -258,6 +259,19 @@ func chgOut(c account.ChangeInfo) changeOut {
 	return out
 }
 
+// emergencyIn is an account.Emergency, with the key shares it takes.
+type emergencyIn struct {
+	Kind   string   `json:"kind"`
+	Email  string   `json:"email"`
+	IP     string   `json:"ip,omitempty"`
+	Reason string   `json:"reason"`
+	Shares []string `json:"shares,omitempty"`
+}
+
+func (in emergencyIn) what() account.Emergency {
+	return account.Emergency{Kind: in.Kind, Subject: in.Email, IP: in.IP, Reason: in.Reason}
+}
+
 func (s *Server) accountRoutes(add route) {
 	// with wraps a handler that needs the directory.
 	with := func(h func(d *account.Directory, c caller, r *http.Request) (any, error)) handler {
@@ -358,6 +372,53 @@ func (s *Server) accountRoutes(add route) {
 			admins = append(admins, account.Admin{Name: a.Name, Email: a.Email, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver})
 		}
 		return done, d.Bootstrap(c.actor, admins)
+	}))
+
+	// An account mended with key shares, for when no approver can get in.
+	add("POST /v1/accounts/emergency/plan", permLocal, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in emergencyIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if len(in.Shares) != 0 {
+			return nil, fmt.Errorf("%w: a plan takes no key shares", kms.ErrInvalid)
+		}
+		p, err := d.PlanEmergency(in.what())
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Email    string   `json:"email"`
+			Name     string   `json:"name"`
+			State    string   `json:"state"`
+			Roles    []string `json:"roles"`
+			Approver bool     `json:"approver"`
+			IP       string   `json:"ip"`
+			Need     int      `json:"need"`
+			Warnings []string `json:"warnings,omitempty"`
+		}{p.Email, p.Name, p.State, p.Roles, p.Approver, p.OldIP, p.Need, p.Warnings}, nil
+	}))
+	add("POST /v1/accounts/emergency", permLocal, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in emergencyIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		shares := make([][]byte, 0, len(in.Shares))
+		defer func() {
+			for _, s := range shares {
+				for i := range s {
+					s[i] = 0
+				}
+			}
+		}()
+		for _, s := range in.Shares {
+			b, err := hex.DecodeString(strings.TrimSpace(s))
+			if err != nil {
+				return nil, fmt.Errorf("%w: a share is not hexadecimal", kms.ErrInvalid)
+			}
+			shares = append(shares, b)
+		}
+		return done, d.Emergency(c.actor, in.what(), shares)
 	}))
 
 	// Applications.

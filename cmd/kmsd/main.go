@@ -112,6 +112,8 @@ func main() {
 		err = withAdmin(args, cmdMailPassword)
 	case "accounts-setup":
 		err = withAdmin(args, cmdAccountsSetup)
+	case "emergency":
+		err = withAdmin(args, cmdEmergency)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -143,6 +145,7 @@ func usage() {
   mail-password        enter the password of a mail server that wants a login
                        ("mail-password clear" removes it, "mail-password status" shows whether one is kept)
   accounts-setup FILE  register the first administrators, once
+  emergency ...        mend an account with key shares, when no approver can get in
   version       print the version of this program
 
 Commands other than server and audit-verify use the local admin socket:
@@ -327,19 +330,38 @@ func cmdUnseal(a *admin, _ []string) error {
 
 // readSecretLine reads one line from standard input, without showing it
 // when standard input is a terminal.
-func readSecretLine(prompt string) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if term.IsTerminal(fd) {
+func readSecretLine(prompt string) (string, error) { return newLines(os.Stdin).secret(prompt) }
+
+// lines reads what is typed at a terminal, or what is piped in, line by
+// line.
+type lines struct {
+	f  *os.File
+	in *bufio.Reader
+}
+
+func newLines(f *os.File) *lines { return &lines{f, bufio.NewReader(f)} }
+
+func (l *lines) line(prompt string) (string, error) {
+	if term.IsTerminal(int(l.f.Fd())) {
 		fmt.Fprint(os.Stderr, prompt)
-		b, err := term.ReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
-		return strings.TrimSpace(string(b)), err
 	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	s, err := l.in.ReadString('\n')
 	if err != nil && err != io.EOF {
 		return "", err
 	}
-	return strings.TrimSpace(line), nil
+	return strings.TrimSpace(s), nil
+}
+
+// secret is line for something that is not to be seen on the screen.
+func (l *lines) secret(prompt string) (string, error) {
+	fd := int(l.f.Fd())
+	if !term.IsTerminal(fd) {
+		return l.line(prompt)
+	}
+	fmt.Fprint(os.Stderr, prompt)
+	b, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	return strings.TrimSpace(string(b)), err
 }
 
 func cmdKeys(a *admin, _ []string) error {

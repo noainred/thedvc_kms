@@ -155,7 +155,7 @@ func (d *Directory) Bootstrap(a kms.Actor, admins []Admin) error {
 		}
 		accts = append(accts, &account{
 			Email: email, Name: name, Phone: phone, IP: ip, Roles: append([]string{}, ad.Roles...),
-			Approver: ad.Approver, State: StateActivating, Request: "setup", Created: now,
+			Approver: ad.Approver, State: StateActivating, Request: bySetup, Created: now,
 		})
 	}
 	if nApprovers < MinApprovers {
@@ -714,8 +714,10 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 		}
 		err = each(tx, storage.BucketAccounts, "", func(key string, acct *account) error {
 			// An account whose MFA was reset waits for activation again; it
-			// was in use before and is not removed.
-			if acct.State == StateActivating && acct.Activated.IsZero() && now.Sub(acct.Created) >= ActivationWindow {
+			// was in use before and is not removed. Nor is a first
+			// administrator: they are registered once, and with too few of
+			// them left nobody could approve anybody, ever.
+			if acct.State == StateActivating && acct.Request != bySetup && acct.Activated.IsZero() && now.Sub(acct.Created) >= ActivationWindow {
 				n["not-activated"]++
 				del = append(del, [2]string{storage.BucketAccounts, key})
 				if acct.ActivationID != "" {

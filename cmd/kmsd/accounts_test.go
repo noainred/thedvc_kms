@@ -223,6 +223,42 @@ func TestAccountsEndToEnd(t *testing.T) {
 		t.Fatalf("login finish: %d %+v", c, id)
 	}
 
+	// The PC of that account changed and nobody is left to approve it.
+	mend := func(args []string, typed ...string) error {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, err := w.WriteString(strings.Join(typed, "\n") + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		return emergency(a, args, newLines(r))
+	}
+	toNew := []string{"ip", who, "10.20.1.31"}
+	if err := mend(toNew, "자리 이동", initOut.Shares[0], initOut.Shares[1]); err == nil || !strings.Contains(err.Error(), "nothing was done") {
+		t.Fatalf("with two shares: %v", err)
+	}
+	if err := mend(toNew, "자리 이동", initOut.Shares[0], initOut.Shares[1], initOut.Shares[1]); err == nil {
+		t.Fatal("with one share twice")
+	}
+	if err := mend(toNew, "", initOut.Shares[0], initOut.Shares[1], initOut.Shares[2]); err == nil {
+		t.Fatal("without a reason")
+	}
+	for _, args := range [][]string{nil, {"ip"}, {"ip", who}, {"unlock"}, {"unlock", who, "10.20.1.31"}, {"roles", who}, {"ip", who, "10.20.1.31", "x"}} {
+		if err := mend(args, "자리 이동"); err == nil || !strings.Contains(err.Error(), "usage") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if err := mend(toNew, "자리 이동", initOut.Shares[1], initOut.Shares[3], initOut.Shares[4]); err != nil {
+		t.Fatal(err)
+	}
+	if body := mailTo(who, "비상 절차로 계정이 변경됐습니다"); !strings.Contains(body, "사유: 자리 이동") || strings.Contains(body, "10.20.1.31") {
+		t.Fatalf("the mail about it:\n%s", body)
+	}
+
 	cancel()
 	select {
 	case err := <-done:
@@ -241,13 +277,14 @@ func TestAccountsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"action":"mail.send"`, `"kind":"activation-code"`, `"kind":"login-code"`, `"action":"account.setup"`, `"action":"account.login"`} {
+	for _, want := range []string{`"action":"mail.send"`, `"kind":"activation-code"`, `"kind":"login-code"`, `"action":"account.setup"`, `"action":"account.login"`, `"action":"account.emergency"`} {
 		if !strings.Contains(string(logText), want) {
 			t.Errorf("the audit log lacks %s", want)
 		}
 	}
 	secrets := map[string]string{"activation code": code[1], "login code": mailCode[1], "password": password, "recovery code": fin.RecoveryCodes[0],
-		"mail server password": mailPassword, "wrong mail server password": "not-the-password"}
+		"mail server password": mailPassword, "wrong mail server password": "not-the-password",
+		"key share": initOut.Shares[1]}
 	for what, secret := range secrets {
 		if strings.Contains(string(logText), secret) {
 			t.Errorf("the audit log holds the %s", what)

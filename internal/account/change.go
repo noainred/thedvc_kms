@@ -573,14 +573,9 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 		tellSubject := true
 		switch c.Kind {
 		case ChangeIP:
-			out.detail["ip"] = subj.IP + " -> " + c.IP
-			subj.IP = c.IP
-			// A console session belongs to the PC of the old address.
-			ended, err := endSessions(tx, func(s *session) bool { return s.Email == subj.Email && s.Door == DoorConsole })
-			if err != nil {
+			if err := moveIP(tx, subj, c.IP, out); err != nil {
 				return err
 			}
-			out.detail["sessions_ended"] = strconv.Itoa(ended)
 		case ChangeRoles:
 			out.detail["roles"] = strings.Join(subj.Roles, "+") + " -> " + strings.Join(c.Roles, "+")
 			subj.Roles = append([]string{}, c.Roles...)
@@ -591,25 +586,9 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 			if is.id == "" {
 				return fmt.Errorf("account: no activation code was made ready for %s", id)
 			}
-			// Everything the account proved itself with is gone, and whoever
-			// is logged in as it is logged in no longer. It is set up anew
-			// with the code mailed to its own address, like a new account.
-			subj.Password, subj.OTP, subj.PendingOTP, subj.Recovery, subj.RecoveryLeft = "", "", "", "", 0
-			subj.PasswordSet, subj.OTPSet, subj.RecoverySet = time.Time{}, time.Time{}, time.Time{}
-			subj.PendingBy, subj.PendingUntil = "", time.Time{}
-			subj.Failures, subj.LockedUntil = 0, time.Time{}
-			if _, err := forgetGuesses(tx, subj.Email, now); err != nil {
+			if err := startAnew(tx, subj, is, by, now, out); err != nil {
 				return err
 			}
-			subj.State, subj.ResetBy = StateActivating, by
-			if err := putActivation(tx, subj, is); err != nil {
-				return err
-			}
-			ended, err := endSessions(tx, func(s *session) bool { return s.Email == subj.Email })
-			if err != nil {
-				return err
-			}
-			out.detail["sessions_ended"] = strconv.Itoa(ended)
 			out.mails = append(out.mails, Mail{Kind: MailMFAReset, To: subj.Email, Name: subj.Name, Account: subj.Email, Request: c.ID,
 				Code: is.code, TTL: ActivationTTL, By: by, At: now})
 			tellSubject = false
@@ -617,6 +596,36 @@ func (d *Directory) ApproveChange(a kms.Actor, id, approver, otp string) (Change
 		out.mails = append(out.mails, c.results(subj, tellSubject)...)
 		return put(tx, storage.BucketAccounts, subj.Email, subj)
 	})
+}
+
+// moveIP gives an account another address to log in from.
+func moveIP(tx *storage.Tx, subj *account, ip string, out *outcome) error {
+	out.detail["ip"] = subj.IP + " -> " + ip
+	subj.IP = ip
+	// A console session belongs to the PC of the old address.
+	ended, err := endSessions(tx, func(s *session) bool { return s.Email == subj.Email && s.Door == DoorConsole })
+	out.detail["sessions_ended"] = strconv.Itoa(ended)
+	return err
+}
+
+// startAnew takes away everything an account proved itself with, and
+// whoever is logged in as it is logged in no longer. It is set up anew
+// with the code mailed to its own address, like a new account.
+func startAnew(tx *storage.Tx, subj *account, is issued, by []string, now time.Time, out *outcome) error {
+	subj.Password, subj.OTP, subj.PendingOTP, subj.Recovery, subj.RecoveryLeft = "", "", "", "", 0
+	subj.PasswordSet, subj.OTPSet, subj.RecoverySet = time.Time{}, time.Time{}, time.Time{}
+	subj.PendingBy, subj.PendingUntil = "", time.Time{}
+	subj.Failures, subj.LockedUntil = 0, time.Time{}
+	if _, err := forgetGuesses(tx, subj.Email, now); err != nil {
+		return err
+	}
+	subj.State, subj.ResetBy = StateActivating, by
+	if err := putActivation(tx, subj, is); err != nil {
+		return err
+	}
+	ended, err := endSessions(tx, func(s *session) bool { return s.Email == subj.Email })
+	out.detail["sessions_ended"] = strconv.Itoa(ended)
+	return err
 }
 
 // RejectChange ends a change. One approver is enough and a reason is

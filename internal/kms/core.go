@@ -19,11 +19,13 @@ package kms
 
 import (
 	"crypto/ed25519"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -348,6 +350,50 @@ func (c *Core) ResetUnseal(a Actor) (Status, error) {
 	}
 	c.clearPending()
 	return c.statusLocked(), c.finish(a, "sys.unseal.reset", "", nil, nil)
+}
+
+// Quorum checks that enough holders of key shares stand behind one act:
+// the shares must rebuild the root key this key node runs with. It
+// changes nothing and gives nothing back, and what the act is, purpose,
+// is in the record together with the numbers of the shares.
+//
+// It gives nobody a new power. Whoever has that many shares can open the
+// stored keyring already.
+func (c *Core) Quorum(a Actor, purpose string, shares [][]byte) error {
+	const action = "sys.quorum"
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.seal == nil {
+		return ErrNotInitialized
+	}
+	if c.root == nil {
+		return ErrSealed
+	}
+	var numbers []string
+	seen := map[byte]bool{}
+	for _, s := range shares {
+		if len(s) != keySize+1 || s[0] == 0 || int(s[0]) > c.seal.Shares {
+			return c.finish(a, action, purpose, nil, invalid("not a key share of this key node"))
+		}
+		if seen[s[0]] {
+			return c.finish(a, action, purpose, nil, invalid("the same key share was given twice"))
+		}
+		seen[s[0]] = true
+		numbers = append(numbers, strconv.Itoa(int(s[0])))
+	}
+	detail := map[string]string{"shares": strings.Join(numbers, ",")}
+	if len(shares) < c.seal.Threshold {
+		return c.finish(a, action, purpose, detail, invalid("%d key shares are needed", c.seal.Threshold))
+	}
+	root, err := shamir.Combine(shares)
+	if err != nil {
+		return c.finish(a, action, purpose, detail, ErrUnsealFailed)
+	}
+	defer wipe(root)
+	if subtle.ConstantTimeCompare(root, c.root) != 1 {
+		return c.finish(a, action, purpose, detail, ErrUnsealFailed)
+	}
+	return c.finish(a, action, purpose, detail, nil)
 }
 
 // Seal drops the root key and every purpose key from memory. The key node

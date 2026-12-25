@@ -647,6 +647,44 @@ func TestAccountRoutes(t *testing.T) {
 			t.Errorf("the audit log holds the %s", what)
 		}
 	}
+
+	// Mending an account with key shares is for the server itself.
+	fix := m{"kind": "ip", "email": "kim.storage@corp.example", "ip": "10.20.1.16", "reason": "자리 이동"}
+	with := func(shares ...string) m {
+		in := m{"shares": shares}
+		for k, v := range fix {
+			in[k] = v
+		}
+		return in
+	}
+	for _, c := range []*http.Client{portal, gate, monitor, firewall} {
+		for _, p := range []string{"/v1/accounts/emergency", "/v1/accounts/emergency/plan"} {
+			if code := call(t, c, "POST", u+p, with(f.shares[:3]...), nil); code != 403 {
+				t.Fatalf("%s over the network: %d", p, code)
+			}
+		}
+	}
+	var plan struct {
+		Email string `json:"email"`
+		IP    string `json:"ip"`
+		Need  int    `json:"need"`
+	}
+	if code := call(t, local, "POST", f.local.URL+"/v1/accounts/emergency/plan", fix, &plan); code != 200 || plan.Need != 3 || plan.IP != "10.20.1.15" {
+		t.Fatalf("plan: %d %+v", code, plan)
+	}
+	for name, shares := range map[string][]string{"none": nil, "two": f.shares[:2], "not hexadecimal": {f.shares[0], f.shares[1], "zz"}, "wrong": {f.shares[0], f.shares[1], f.shares[2][:len(f.shares[2])-2] + "00"}} {
+		if code := call(t, local, "POST", f.local.URL+"/v1/accounts/emergency", with(shares...), nil); code != 400 {
+			t.Fatalf("with %s: %d", name, code)
+		}
+	}
+	if code := call(t, local, "POST", f.local.URL+"/v1/accounts/emergency", with(f.shares[2:5]...), nil); code != 200 {
+		t.Fatalf("with three shares: %d", code)
+	}
+	box.take(t, account.MailEmergency, "kim.storage@corp.example")
+	fix["ip"] = "10.20.1.15"
+	if code := call(t, local, "POST", f.local.URL+"/v1/accounts/emergency", with(f.shares[:3]...), nil); code != 200 {
+		t.Fatalf("and back: %d", code)
+	}
 }
 
 func TestAccountClientsAreChecked(t *testing.T) {

@@ -448,30 +448,36 @@ func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
 		} else if err != nil {
 			return outcome{}, err
 		}
-		now := d.now().UTC()
-		wasShut, err := forgetGuesses(tx, email, now)
-		if err != nil {
-			return outcome{}, err
+		if out.result, err = open(tx, acct, d.now().UTC(), &out); err != nil || out.result != nil {
+			return out, err
 		}
-		switch {
-		case acct.State != StateLocked && (wasShut || acct.lockedAt(now)):
-			out.detail["locked_for"] = "wrong tries"
-			acct.Failures, acct.LockedUntil = 0, time.Time{}
-			return out, put(tx, storage.BucketAccounts, email, acct)
-		case acct.State != StateLocked:
-			out.result = fmt.Errorf("%w: %s is not locked", ErrState, email)
-			return out, nil
-		case acct.Before != StateActivated && acct.Before != StateActive:
-			// A lock always remembers a usable state. One that does not is
-			// not opened on a guess.
-			out.result = fmt.Errorf("%w: %s was not in use when it was locked", ErrState, email)
-			return out, nil
-		}
-		out.detail["locked_for"] = acct.LockReason
-		acct.State, acct.Before, acct.LockReason = acct.Before, "", ""
-		acct.Failures, acct.LockedUntil = 0, time.Time{}
 		return out, put(tx, storage.BucketAccounts, email, acct)
 	})
+}
+
+// open undoes a lock, whoever or whatever set it. The first result says
+// why there is nothing to open.
+func open(tx *storage.Tx, acct *account, now time.Time, out *outcome) (why, err error) {
+	wasShut, err := forgetGuesses(tx, acct.Email, now)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case acct.State != StateLocked && (wasShut || acct.lockedAt(now)):
+		out.detail["locked_for"] = "wrong tries"
+		acct.Failures, acct.LockedUntil = 0, time.Time{}
+		return nil, nil
+	case acct.State != StateLocked:
+		return fmt.Errorf("%w: %s is not locked", ErrState, acct.Email), nil
+	case acct.Before != StateActivated && acct.Before != StateActive:
+		// A lock always remembers a usable state. One that does not is
+		// not opened on a guess.
+		return fmt.Errorf("%w: %s was not in use when it was locked", ErrState, acct.Email), nil
+	}
+	out.detail["locked_for"] = acct.LockReason
+	acct.State, acct.Before, acct.LockReason = acct.Before, "", ""
+	acct.Failures, acct.LockedUntil = 0, time.Time{}
+	return nil, nil
 }
 
 // sourceOf takes the address a person connects from, as the node that

@@ -31,6 +31,7 @@ const (
 	MailPassword      = "password-changed" // to the account, when it chose another password
 	MailRecoveryNew   = "recovery-new"     // to the account, when it had new recovery codes made
 	MailUndelivered   = "undelivered"      // to the operators: a mail could not be delivered
+	MailEmergency     = "emergency"        // to the approvers, security administrators, auditors and the account: it was changed at the key node with key shares
 	MailFirewall      = "firewall"         // to the security administrators: a node's firewall rules were changed by hand; Account names the node, Result what was found
 )
 
@@ -60,6 +61,8 @@ type Mail struct {
 	Result string // how a request ended: ReqApproved, ReqRejected, ReqExpired
 	Failed string // kind of the mail that could not be delivered
 	Shut   string // what wrong passwords shut; empty for a whole account
+
+	Emergency bool // it was done at the key node with key shares, not by approvers
 }
 
 // String leaves the code out, so that a mail printed by mistake does not

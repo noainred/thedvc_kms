@@ -288,7 +288,7 @@ body+=sec('MFA 정책',cards([
  ('로그인','OTP + 이메일 인증번호','둘 다 맞아야 로그인 · 보안키(FIDO2)는 OTP 대신 사용 가능'),
  ('재인증','민감한 작업마다','승인 필요 장비 접속, 권한 변경, 녹화 내려받기, 결재'),
  ('코드 재사용','차단','한 번 쓴 코드는 거부'),
- ('실패 잠금','5회 실패 시 15분','보안 관리자에게 알림'),
+ ('실패 잠금','5회 실패 시 15분','비밀번호는 틀린 그 PC만, OTP는 계정 전체 · 보안 관리자와 본인에게 알림'),
  ('MFA 초기화','결재자 2명 승인','OTP 기기를 잃었을 때 · 복구 코드는 이메일 인증번호만 대신함')],340))
 P.append(page('Admins','사용자와 역할','사용자 · 역할 · 결재 권한','장비에 접속하는 사람과 시스템을 관리하는 사람을 한 목록에서 관리합니다. 무엇을 할 수 있는지는 역할로, 누가 승인하는지는 결재 권한으로 정합니다.',body,1580))
 # ---- Health
@@ -627,7 +627,7 @@ body+=sec('접속 창구 분리',table([('창구',12,L),('포트',8,L),('닿을 
  ['릴리스 받기',mono('443'),'게이트 노드 → 릴리스 저장소 한 곳','새 버전 확인과 내려받기. 나가는 방향만 열고, 키 노드는 릴리스 저장소로 나가지 않습니다.','TLS + 릴리스 서명'],
  ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검과 로그 점검으로 확인합니다.','금고의 장비 계정'],
  ['설치 화면','로컬','서버 자신에서만','최초 관리자 등록. 설치를 마치면 닫히고 다시 열 수 없습니다.','설치 토큰'],
- ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구 · 2명 입회','[비상 절차 미정]'],
+ ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구','키 조각 3개 · 보관자들이 함께'],
 ],1080),'포털, 게이트 노드(장비 접속과 관리 콘솔), 키 노드는 서로 다른 서버에서 돌립니다. 사내망 전체에 열린 포털이나 사용자가 드나드는 게이트 노드가 뚫려도 키 노드에는 닿지 않게 하기 위해서입니다. 포트 번호는 기본값이며, 포털 · 장비 접속 · 관리 콘솔의 포트는 <a href="Settings.dc.html">설정</a> 화면에서 바꿀 수 있습니다. 기본 포트 번호와 서버 구성은 가정한 값입니다.')
 body+=sec('접속 허용 목록 · 포트 9443과 9444',table([('계정',13,L),('허용 IP',13,L),('열리는 창구',20,L),('상태',17,L),('적용 노드',10,L),('바뀐 시각',13,L),('동작',14,Rr)],[
  [mono('jung.ciso'),mono('10.20.1.11'),'관리 콘솔',chip('적용됨'),'3 / 3',mono('03-01 10:00'),btn('제거','r')],
@@ -648,7 +648,7 @@ body+=sec('방화벽 규칙',cards([
 body+=sec('주의할 점',cards([
  ('IP는 본인 확인이 아님','로그인 인증은 그대로','같은 주소를 다른 사람이 쓸 수 있으므로 방화벽은 문을 하나 더하는 것일 뿐입니다'),
  ('유동 IP · 공용 주소','신청 불가','주소가 바뀌는 PC나 여러 사람이 함께 나가는 주소는 허용하지 않습니다'),
- ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 서버실에서 2명 입회로 되돌립니다')]))
+ ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 키 조각 보관자 3명이 키 노드 서버에서 되돌립니다')]))
 P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,2247))
 # ---- Recovery
 body=stats([('복구 저장 서버','연결됨','kms-rec-01 · [다른 전산실 위치]'),('전송 지연','0.4초','변경이 생기는 즉시 전송'),('마지막 전체 스냅샷','12-24 02:00','하루 1회 · 이후는 변경 기록'),('마지막 복구 훈련','[훈련 일자]','분기 1회 권장')])
@@ -1026,7 +1026,7 @@ adm=table([('이름',10,L),('회사 이메일',27,L),('전화번호',13,L),('역
  ['박○○',mono('park.sec@[회사 도메인]'),'[전화번호]','보안 관리자 · 키 관리자',chip('있음'),mono('10.20.1.30')],
  ['김○○',mono('kim.storage@[회사 도메인]'),'[전화번호]','장비 사용자 · 운영자',chip('있음'),mono('10.20.1.15')],
 ],760)
-ck=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; align-items: center; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('설치 토큰',chip('확인됨 · 30분 뒤 만료')),('결재 권한 보유자 3명 이상',chip('3명')),('감사자 1명 이상',chip('1명')),('메일 발송 시험',chip('성공'))])
+ck=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; align-items: center; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('설치 토큰',chip('확인됨 · 30분 뒤 만료')),('결재 권한 보유자 3명 이상',chip('3명')),('감사자 1명 이상',chip('1명')),('보안 관리자 1명 이상',chip('1명')),('메일 발송 시험',chip('성공'))])
 bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">최초 관리자 등록</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">설치 직후에는 결재할 사람이 없으므로, 처음 한 번만 관리자를 손으로 등록합니다. 설치를 마치면 그 뒤의 계정은 포털 신청과 결재로만 만들어집니다.</p></div>
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px">
 {fld('sn','이름')}
@@ -1040,7 +1040,7 @@ bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; 
 <section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">등록한 관리자</h2>{adm}</section>
 <section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><h2 style="margin: 0; font-size: 16px; font-weight: 700">설치를 마치기 전 확인</h2>{ck}</section>
 <button type="button" style="{pbtn}">등록을 마치고 설치 화면 닫기</button>
-<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">이 화면은 서버 자신에서만 열리고, 서버 콘솔에 한 번 출력되는 설치 토큰이 있어야 합니다. 설치를 마치면 다시 열 수 없습니다. 최초 관리자도 메일로 받은 활성화 코드로 비밀번호와 OTP를 직접 등록해야 로그인할 수 있고, 누가 등록됐는지는 감사 로그의 첫 기록으로 남습니다. 결재자 본인이 요청할 때도 다른 2명이 결재할 수 있도록 결재 권한 보유자는 3명 이상이어야 하고, 부재를 생각하면 4명 이상을 권장합니다. 루트 키를 만들고 키 조각을 나누는 일은 이 화면 다음 단계이며, 설치 절차에 넣을지는 아직 정하지 않았습니다. 30분과 최소 인원은 가정한 값입니다.</p>""",1270,maxw=920,zone='설치 · 서버 로컬 전용')
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">이 화면은 서버 자신에서만 열리고, 서버 콘솔에 한 번 출력되는 설치 토큰이 있어야 합니다. 설치를 마치면 다시 열 수 없습니다. 최초 관리자도 메일로 받은 활성화 코드로 비밀번호와 OTP를 직접 등록해야 로그인할 수 있고, 누가 등록됐는지는 감사 로그의 첫 기록으로 남습니다. 결재자 본인이 요청할 때도 다른 2명이 결재할 수 있도록 결재 권한 보유자는 3명 이상이어야 하고, 부재를 생각하면 4명 이상을 권장합니다. 루트 키를 만들고 키 조각을 나누는 일은 이 화면 다음 단계이며, 설치 절차에 넣을지는 아직 정하지 않았습니다. 30분과 최소 인원은 가정한 값입니다.</p>""",1300,maxw=920,zone='설치 · 서버 로컬 전용')
 # ---- Waiting for the user's word: screens the code needed and no board had
 # They are drawn as they were built. Once the user agrees they move into
 # their own rows; until then the row's title says that nobody has.
@@ -1124,6 +1124,39 @@ body+=sec('사용자 상세 · oh.san · 비밀번호를 여러 번 틀린 계�
  +pnl('조치',[],swrap(btn('잠금 해제'))+nt('결재 권한이 있는 사람에게 보이는 모습입니다. OTP로 승인합니다.'))),
  '비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다. 비밀번호를 맞힌 뒤의 OTP나 인증번호를 5번 틀리면 계정 전체가 15분 잠깁니다. 횟수와 시간은 가정한 값입니다.')
 P.append(page('UserDetail','사용자 상세','사용자 상세','사용자 · 역할 화면에서 계정을 눌렀을 때 표 아래에 열리는 부분만 그렸습니다. 화면의 나머지는 "사용자와 역할" 보드와 같습니다.',body,866))
+body=stats([('허용된 접속 IP','4','계정마다 1개 · 그 밖은 모두 차단'),('적용 대기','3','승인 대기 2 · 활성화 대기 1'),('방화벽 동기화','2 / 3 노드','마지막 적용 12-24 09:13')])
+body='<div role="alert" style="background: #FEF2F2; border: 1px solid #FCA5A5; border-radius: 10px; padding: 12px 16px; font-size: 14px; line-height: 1.6; color: #991B1B">허용 목록이 적용되지 않은 노드가 있습니다. 아래 노드 표를 확인해 주세요.</div>'+body
+body+=sec('접속 허용 목록',table([('계정',15,L),('허용 IP',15,L),('열리는 창구',24,L),('상태',18,L),('적용 노드',12,L),('동작',16,Rr)],[
+ [mono('jung.ciso'),mono('10.20.1.11'),'관리 콘솔',chip('적용됨'),'2 / 3',btn('계정 잠금','r')],
+ [mono('kim.storage'),mono('10.20.1.15'),'장비 접속 · 관리 콘솔',chip('적용됨'),'2 / 3',btn('계정 잠금','r')],
+ [mono('choi.new'),mono('10.20.1.18'),'관리 콘솔',chip('활성화 대기','n'),'0 / 3','<br>'],
+ [mono('han.dr'),mono('10.20.2.31'),'관리 콘솔',chip('승인 대기','a'),'0 / 3','<br>'],
+],1000),'IP만 따로 빼지는 않습니다. 접속을 막으려면 계정을 잠그고, IP를 바꾸려면 본인이 포털에서 신청합니다. 계정을 잠그면 몇 초 안에 빠지면서 열려 있던 연결도 끊깁니다.')
+body+=sec('노드마다 적용된 상태',table([('노드의 방화벽',18,L),('상태',14,L),('허용 중인 주소',24,L),('마지막 적용',15,L),('마지막 확인',15,L),('규칙을 되돌린 때',14,L)],[
+ [mono('gate-kr-01-fw'),chip('적용됨'),'관리 콘솔 4 · 장비 접속 2',mono('12-24 09:13'),mono('12-24 09:46'),mono('12-22 18:02')],
+ [mono('gate-kr-02-fw'),chip('적용됨'),'관리 콘솔 4 · 장비 접속 2',mono('12-24 09:13'),mono('12-24 09:46'),'없음'],
+ [mono('gate-kr-03-fw'),chip('연결 끊김','r'),'관리 콘솔 4 · 장비 접속 2',mono('12-24 08:51'),mono('12-24 09:31'),'없음'],
+],1000),'방화벽만 맡은 서비스가 5초마다 키 노드에서 목록을 받아 적용하고, 적용한 목록을 알려 옵니다. 30초 넘게 소식이 없으면 연결 끊김으로 봅니다. 키 노드와 10분 넘게 끊긴 노드는 목록을 비워 아무도 들이지 않습니다. 5초, 30초, 10분은 가정한 값입니다.')
+P.append(page('NetworkBuilt','방화벽 · 만든 화면','접속 분리 · 방화벽','"접속 분리와 방화벽" 보드와 달라진 부분만 그렸습니다. 노드 표와 위쪽 경고를 더했고, "제거" 단추, "바뀐 시각", "차단된 접속 시도", "접근 정책과의 관계"는 뺐습니다. 표에는 일부 계정만 넣었습니다.',body,1160))
+bare('Emergency','비상 복구 · 서버에서 쓰는 명령',f"""{hd('접속 IP를 되돌리기','결재자 모두가 관리 콘솔에 들어올 수 없을 때, 키 조각 보관자들이 키 노드 서버에 모여 고칩니다.')}
+{term('''# kmsd emergency ip park.sec@corp.example 10.20.9.30
+Why is this needed? It is mailed and recorded: 사무실 이전
+account  park.sec@corp.example (박○○)
+state    active
+roles    security, key-admin, holds the approval right
+to do    change the IP it logs in from
+IP       10.20.1.30 -&gt; 10.20.9.30
+
+Whoever enters a share agrees to exactly this.
+3 shares are needed, from 3 people.
+Key share 1 of 3:
+Key share 2 of 3:
+Key share 3 of 3:
+Done. The approvers, security administrators
+and auditors were mailed.'''.split(chr(10)))}
+{nt('조각은 화면에 보이지 않고 이 변경 한 건에만 쓰입니다. 결재자 · 보안 관리자 · 감사자와 본인에게 메일이 가고, 쓰인 조각의 번호와 틀린 시도가 감사 로그에 남습니다.')}""",895,zone='키 노드 서버 · 로컬 터미널',second=f"""{hd('할 수 있는 일은 네 가지','이미 있는 계정을 고치기만 합니다. 계정을 만들거나 역할을 주지 못합니다.')}
+{drows([(mono('ip'),'접속 IP 변경'),(mono('unlock'),'계정 잠금 해제'),(mono('reset'),'비밀번호 · OTP · 복구 코드를 없애고 새 활성화 코드 발송'),(mono('approver'),'결재 권한 부여')])}
+{nt('시안에는 "2명 입회"라고 적었습니다. 두 사람이 지켜보고 있는지는 프로그램이 확인할 수 없어, 확인할 수 있는 키 조각으로 바꿨습니다. 조각 3개와 이 서버가 있으면 저장된 것을 이미 모두 열 수 있으므로 새 권한이 생기지는 않습니다.')}""",note='설명: 시안에 [비상 절차 미정]으로 남아 있던 부분입니다. 화면이 아니라 서버의 명령이고, 네트워크로는 할 수 없습니다.')
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
@@ -1133,7 +1166,7 @@ ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
  ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
- ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct'])]
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

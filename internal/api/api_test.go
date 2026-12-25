@@ -32,6 +32,8 @@ type fixture struct {
 	log   *audit.Log
 	srv   *Server
 	local *httptest.Server
+
+	shares []string // the key shares, once setUp has run
 }
 
 func newFixture(t *testing.T, clients []Client) *fixture {
@@ -110,6 +112,7 @@ func (f *fixture) setUp() {
 	if len(initOut.Shares) != 5 || len(initOut.Shares[0]) != 66 {
 		f.t.Fatalf("shares: %v", initOut.Shares)
 	}
+	f.shares = initOut.Shares
 	var st statusOut
 	for _, i := range []int{4, 0, 2} {
 		if code := call(f.t, f.local.Client(), "POST", f.local.URL+"/v1/sys/unseal", m{"share": initOut.Shares[i]}, &st); code != 200 {

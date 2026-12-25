@@ -199,7 +199,11 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
 	case account.MailMFAReset:
 		subject, needCode = "MFA가 초기화됐습니다"+ref, true
-		add("%s 계정의 MFA가 초기화됐습니다. 승인: %s · %s", short(m.Account), shorts(m.By), at)
+		if m.Emergency {
+			add("%s 계정의 MFA가 키 노드 서버에서 비상 절차로 초기화됐습니다. %s", short(m.Account), at)
+		} else {
+			add("%s 계정의 MFA가 초기화됐습니다. 승인: %s · %s", short(m.Account), shorts(m.By), at)
+		}
 		add("지금까지 쓰던 비밀번호, OTP, 복구 코드는 더 쓸 수 없고, 로그인돼 있던 화면은 모두 로그아웃됐습니다.")
 		add("포털의 \"계정 활성화\" 화면에서 아래 코드를 입력하고, 비밀번호를 새로 정한 뒤 OTP를 다시 등록하세요.")
 		add("활성화 코드 · %s", m.Code)
@@ -217,6 +221,16 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		subject = "복구 코드가 다시 발급됐습니다"
 		add("%s 계정의 복구 코드가 %s에 다시 발급됐습니다. 앞서 받은 복구 코드는 모두 쓸 수 없습니다.", short(m.Account), at)
 		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
+	case account.MailEmergency:
+		subject = "비상 절차로 계정이 변경됐습니다"
+		what := changeText(m)
+		if m.Change == account.EmergencyUnlock {
+			what = "잠금 해제"
+		}
+		add("키 조각을 가진 사람들이 키 노드 서버에서 %s 계정을 변경했습니다. 이 절차는 결재를 거치지 않습니다.", short(m.Account))
+		add("변경: %s · 적용: %s", what, at)
+		add("사유: %s", m.Reason)
+		add("모르는 일이라면 %s로 바로 알려 주세요. 어느 조각이 쓰였는지는 감사 로그에 있습니다.", contact)
 	case account.MailFirewall:
 		subject = "게이트 노드의 방화벽 규칙이 바뀌어 있었습니다"
 		what := "이 제품이 넣은 규칙이 다른 방법으로 바뀌어 있어"

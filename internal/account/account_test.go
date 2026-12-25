@@ -43,6 +43,7 @@ type rig struct {
 	mails    []Mail
 	seeds    map[string][]byte
 	recovery map[string][]string
+	shares   [][]byte // the key node's
 }
 
 func (r *rig) Send(m Mail) { r.mails = append(r.mails, m) }
@@ -74,6 +75,7 @@ func newRig(t *testing.T) *rig {
 			t.Fatal(err)
 		}
 	}
+	r.shares = shares
 	r.d, err = New(Config{Store: r.store, Audit: r.log, Keys: r.core, Mail: r, Domains: []string{"corp.example"},
 		ManagementNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}, Now: now})
 	if err != nil {

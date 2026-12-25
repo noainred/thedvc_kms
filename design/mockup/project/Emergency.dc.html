@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>비상 복구 · 서버에서 쓰는 명령</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 895px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">키 노드 서버 · 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">접속 IP를 되돌리기</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">결재자 모두가 관리 콘솔에 들어올 수 없을 때, 키 조각 보관자들이 키 노드 서버에 모여 고칩니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto"># kmsd emergency ip park.sec@corp.example 10.20.9.30
+Why is this needed? It is mailed and recorded: 사무실 이전
+account  park.sec@corp.example (박○○)
+state    active
+roles    security, key-admin, holds the approval right
+to do    change the IP it logs in from
+IP       10.20.1.30 -&gt; 10.20.9.30
+
+Whoever enters a share agrees to exactly this.
+3 shares are needed, from 3 people.
+Key share 1 of 3:
+Key share 2 of 3:
+Key share 3 of 3:
+Done. The approvers, security administrators
+and auditors were mailed.</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">조각은 화면에 보이지 않고 이 변경 한 건에만 쓰입니다. 결재자 · 보안 관리자 · 감사자와 본인에게 메일이 가고, 쓰인 조각의 번호와 틀린 시도가 감사 로그에 남습니다.</p>
+</main>
+<section aria-label="거부할 때" style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">키 노드 서버 · 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">할 수 있는 일은 네 가지</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">이미 있는 계정을 고치기만 합니다. 계정을 만들거나 역할을 주지 못합니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">ip</span></span><span style="text-align: right">접속 IP 변경</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">unlock</span></span><span style="text-align: right">계정 잠금 해제</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">reset</span></span><span style="text-align: right">비밀번호 · OTP · 복구 코드를 없애고 새 활성화 코드 발송</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">approver</span></span><span style="text-align: right">결재 권한 부여</span></div></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">시안에는 "2명 입회"라고 적었습니다. 두 사람이 지켜보고 있는지는 프로그램이 확인할 수 없어, 확인할 수 있는 키 조각으로 바꿨습니다. 조각 3개와 이 서버가 있으면 저장된 것을 이미 모두 열 수 있으므로 새 권한이 생기지는 않습니다.</p>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 992px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안에 [비상 절차 미정]으로 남아 있던 부분입니다. 화면이 아니라 서버의 명령이고, 네트워크로는 할 수 없습니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":895}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

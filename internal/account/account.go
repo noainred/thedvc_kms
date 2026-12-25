@@ -142,6 +142,10 @@ func Reason(err error) string {
 type Keys interface {
 	Encrypt(a kms.Actor, name string, plaintext []byte, ctx map[string]string) (string, error)
 	Decrypt(a kms.Actor, name, ciphertext string, ctx map[string]string) ([]byte, error)
+	// Quorum fails unless the shares are enough of the key node's key
+	// shares. What for is part of the record.
+	Quorum(a kms.Actor, purpose string, shares [][]byte) error
+	Status() kms.Status
 }
 
 // Mailer takes the mails the directory wants sent. Send must not block
@@ -258,9 +262,9 @@ type account struct {
 	State      string    `json:"state"`
 	Before     string    `json:"before,omitempty"` // state to return to when unlocked
 	LockReason string    `json:"lock_reason,omitempty"`
-	Request    string    `json:"request"` // R-number, or "setup"
+	Request    string    `json:"request"` // R-number, or bySetup
 	ApprovedBy []string  `json:"approved_by,omitempty"`
-	ResetBy    []string  `json:"reset_by,omitempty"` // who approved an MFA reset that is not finished
+	ResetBy    []string  `json:"reset_by,omitempty"` // who is told when an MFA reset is finished: those who approved it
 	Created    time.Time `json:"created"`
 	Activated  time.Time `json:"activated,omitempty"`
 	LastLogin  time.Time `json:"last_login,omitempty"`
@@ -456,6 +460,10 @@ const (
 	auxActivation = "activation/"
 	auxTicket     = "ticket/"
 )
+
+// bySetup stands where the number of an application would, in the account
+// of a first administrator.
+const bySetup = "setup"
 
 var (
 	domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
