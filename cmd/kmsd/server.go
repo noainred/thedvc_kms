@@ -18,6 +18,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
+	"github.com/noainred/thedvc_kms/internal/backup"
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/localsock"
 	"github.com/noainred/thedvc_kms/internal/mailer"
@@ -108,6 +109,28 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 		log.Printf("accounts: on, for %s; mail goes through %s", strings.Join(cfg.Accounts.Domains, ", "), cfg.Mail.Server)
 	} else {
 		log.Print("accounts: off (no \"accounts\" in the configuration)")
+	}
+
+	if cfg.Backup != nil {
+		bcfg := backup.Config{Store: store, Audit: auditLog, Core: core, Conf: cfg.raw, Version: version,
+			Dir: cfg.Backup.Dir, At: cfg.Backup.At, Keep: *cfg.Backup.Keep, Work: cfg.DataDir, Logf: log.Printf}
+		if dir != nil {
+			bcfg.Failed = dir.BackupFailed
+		}
+		backups, err := backup.NewRunner(bcfg)
+		if err != nil {
+			return err
+		}
+		srv.SetBackups(backups)
+		backupCtx, stopBackups := context.WithCancel(context.Background())
+		defer stopBackups()
+		go backups.Run(backupCtx)
+		log.Printf("backups: every day at %s and after a change of the keys, to %s", cfg.Backup.At, cfg.Backup.Dir)
+		if backups.SameDisk() {
+			log.Print("warning: the backups are on the same disk as the store; one broken disk takes both")
+		}
+	} else {
+		log.Print("warning: backups are off (no \"backup\" in the configuration); a broken disk would take the keys and everything encrypted with them")
 	}
 
 	adminLn, err := localsock.Listen(cfg.AdminSocket)

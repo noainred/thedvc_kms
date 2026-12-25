@@ -32,6 +32,11 @@
       "allow": ["sys.status"]
     }
   ],
+  "backup": {
+    "dir": "/var/lib/dvc-kms-backup",
+    "at": "02:00",
+    "keep": 30
+  },
   "accounts": {
     "domains": ["corp.example"],
     "management_nets": ["10.20.0.0/16"]

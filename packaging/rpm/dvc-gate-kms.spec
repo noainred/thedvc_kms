@@ -131,6 +131,7 @@ install -d -m 0750 %{buildroot}%{_sysconfdir}/dvc-kms/tls
 install -d -m 0755 %{buildroot}/opt/dvc-kms
 install -d -m 0700 %{buildroot}%{_localstatedir}/log/dvc-upgrade
 install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-kms
+install -d -m 0700 %{buildroot}%{_sharedstatedir}/dvc-kms-backup
 install -d -m 0700 %{buildroot}%{_localstatedir}/log/dvc-kms
 for node in gate portal; do
 	install -D -m 0644 configs/upgrade-$node.example.json %{buildroot}%{_sysconfdir}/dvc-$node/upgrade.json
@@ -207,6 +208,7 @@ fi
 # Keys and the audit log. Removing the package leaves both where they are.
 %dir %attr(0700,dvc-kms,dvc-kms) %{_sharedstatedir}/dvc-kms
 %dir %attr(0700,dvc-kms,dvc-kms) %{_localstatedir}/log/dvc-kms
+%dir %attr(0700,dvc-kms,dvc-kms) %{_sharedstatedir}/dvc-kms-backup
 
 %files gate
 %doc configs/dvc-gate.example.json

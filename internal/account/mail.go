@@ -33,6 +33,7 @@ const (
 	MailUndelivered   = "undelivered"      // to the operators: a mail could not be delivered
 	MailEmergency     = "emergency"        // to the approvers, security administrators, auditors and the account: it was changed at the key node with key shares
 	MailFirewall      = "firewall"         // to the security administrators: a node's firewall rules were changed by hand; Account names the node, Result what was found
+	MailBackup        = "backup"           // to the operators and security administrators: the key node could not make a backup
 )
 
 // Mail is one mail to send. What it says is put into words by the mailer;

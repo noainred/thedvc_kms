@@ -262,6 +262,65 @@ func (l *Log) Append(ev Event) (Entry, error) {
 	return e, nil
 }
 
+// Snapshot is the log as it was at one moment. It can be read while the
+// log goes on.
+type Snapshot struct {
+	Seq  uint64 // the last entry
+	Hash string // and its hash
+	Size int64
+	f    *os.File
+}
+
+// Snapshot takes one. Entries are only ever added, so it is the first Size
+// bytes of the file.
+func (l *Log) Snapshot() (*Snapshot, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f, err := os.Open(l.f.Name())
+	if err != nil {
+		return nil, fmt.Errorf("audit: %w", err)
+	}
+	return &Snapshot{Seq: l.chain.seq, Hash: l.chain.head, Size: l.size, f: f}, nil
+}
+
+// Reader reads the entries.
+func (s *Snapshot) Reader() io.Reader { return io.NewSectionReader(s.f, 0, s.Size) }
+
+// Close lets go of the snapshot.
+func (s *Snapshot) Close() error { return s.f.Close() }
+
+// ErrNotAfter reports a log that does not go on from a certain entry.
+var ErrNotAfter = errors.New("audit: the log does not go on from that entry")
+
+// After checks the chain of a log read from r and calls fn for every entry
+// after the one with the number and hash. It is how a log that outlived a
+// key node is told from another log. An incomplete last line, which a
+// crash leaves behind, is passed over.
+func After(r io.Reader, seq uint64, hash string, fn func(*Entry) error) error {
+	var c chain
+	found := seq == 0
+	_, _, err := scan(r, func(e *Entry) error {
+		if _, err := c.check(e); err != nil {
+			return err
+		}
+		if e.Seq == seq {
+			if e.Hash != hash {
+				return ErrNotAfter
+			}
+			found = true
+			return nil
+		}
+		if e.Seq > seq {
+			return fn(e)
+		}
+		return nil
+	})
+	if err == nil && !found {
+		return ErrNotAfter
+	}
+	return err
+}
+
 // Report is the result of Verify.
 type Report struct {
 	Entries       uint64 // entries read

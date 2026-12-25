@@ -12,9 +12,11 @@
 //	kmsd enable NAME   make a disabled purpose key usable again
 //	kmsd audit-keys    print the audit log's public keys
 //	kmsd audit-verify  check an audit log file, without the key node
+//	kmsd backup        make a backup now
+//	kmsd restore FILE  put a key node back from a backup, without the key node
 //	kmsd version       print the version of this program
 //
-// Every command but "server" and "audit-verify" talks to a running key node
+// Every command but "server", "restore" and "audit-verify" talks to a running key node
 // through its local admin socket, so it has to run on the key node itself,
 // as a user who may open that socket.
 package main
@@ -114,6 +116,10 @@ func main() {
 		err = withAdmin(args, cmdAccountsSetup)
 	case "emergency":
 		err = withAdmin(args, cmdEmergency)
+	case "backup":
+		err = withAdmin(args, cmdBackup)
+	case "restore":
+		err = cmdRestore(args)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -146,9 +152,11 @@ func usage() {
                        ("mail-password clear" removes it, "mail-password status" shows whether one is kept)
   accounts-setup FILE  register the first administrators, once
   emergency ...        mend an account with key shares, when no approver can get in
+  backup        make a backup now
+  restore FILE  put a key node back from a backup       (-check only tries it)
   version       print the version of this program
 
-Commands other than server and audit-verify use the local admin socket:
+Commands other than server, restore and audit-verify use the local admin socket:
   -socket PATH  the socket, or
   -config FILE  the configuration file that names it (default `+defaultConfigPath+`)
 `)
@@ -269,7 +277,7 @@ func cmdStatus(a *admin, _ []string) error {
 		return err
 	}
 	printStatus(st)
-	return nil
+	return printBackups(a)
 }
 
 func cmdInit(args []string) error {

@@ -49,6 +49,10 @@ LogsDirectory=dvc-kms
 LogsDirectoryMode=0700
 RuntimeDirectory=dvc-kms
 RuntimeDirectoryMode=0700
+# The backups. This is meant to be where another disk, or another machine's,
+# is mounted: it is left alone here so that whatever is mounted keeps its
+# own owner, and may be missing.
+ReadWritePaths=-/var/lib/dvc-kms-backup
 UMask=0077
 
 # No other privilege, and none to be gained.

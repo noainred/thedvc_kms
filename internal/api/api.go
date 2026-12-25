@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/account"
+	"github.com/noainred/thedvc_kms/internal/backup"
 	"github.com/noainred/thedvc_kms/internal/kms"
 )
 
@@ -130,6 +131,7 @@ type Server struct {
 	mailTest   func(ctx context.Context, to string) error
 	mailTested atomic.Bool
 	mailLogin  MailLogin
+	backups    Backups
 	clients    map[string]*Client
 	firewalls  []string // the clients that are a node's firewall, in the order listed
 	hardening  Hardening
@@ -333,6 +335,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 	}
 
 	s.accountRoutes(add)
+	s.backupRoutes(add)
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
 		return statusOut{s.core.Status(), s.hardening, s.version}, nil
@@ -623,6 +626,9 @@ func classify(err error) (int, string) {
 		return http.StatusNotFound, trim(err)
 	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse), errors.Is(err, kms.ErrKeyState):
 		return http.StatusConflict, trim(err)
+	}
+	if errors.Is(err, backup.ErrBusy) {
+		return http.StatusConflict, "a backup is being made already"
 	}
 	if status, msg := classifyAccount(err); status != 0 {
 		return status, msg

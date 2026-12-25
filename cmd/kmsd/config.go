@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/noainred/thedvc_kms/internal/api"
+	"github.com/noainred/thedvc_kms/internal/backup"
 )
 
 const defaultConfigPath = "/etc/dvc-kms/kmsd.json"
@@ -46,6 +47,21 @@ type Config struct {
 	// Mail is the company mail server the key node sends the account
 	// mails through.
 	Mail *MailConfig `json:"mail,omitempty"`
+	// Backup makes a backup every day and after every change of the keys.
+	Backup *BackupConfig `json:"backup,omitempty"`
+
+	raw []byte // the file, which goes into the backups
+}
+
+// BackupConfig is the "backup" part of the configuration.
+type BackupConfig struct {
+	// Dir is where the backups go: another disk or another machine's,
+	// mounted there. On the store's own disk they are lost with it.
+	Dir string `json:"dir"`
+	// At is when, by this server's clock. Defaults to "02:00".
+	At string `json:"at,omitempty"`
+	// Keep is how many are kept. Defaults to 30; 0 keeps all.
+	Keep *int `json:"keep,omitempty"`
 }
 
 // AccountsConfig is the "accounts" part of the configuration.
@@ -109,6 +125,25 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.AdminSocket == "" {
 		cfg.AdminSocket = filepath.Join(cfg.DataDir, "admin.sock")
+	}
+	cfg.raw = raw
+	if b := cfg.Backup; b != nil {
+		if !filepath.IsAbs(b.Dir) {
+			return nil, errors.New("configuration: backup.dir is required, as an absolute path")
+		}
+		if b.At == "" {
+			b.At = backup.DefaultAt
+		}
+		if _, err := backup.ParseAt(b.At); err != nil {
+			return nil, fmt.Errorf("configuration: backup.at: %w", err)
+		}
+		if b.Keep == nil {
+			n := backup.DefaultKeep
+			b.Keep = &n
+		}
+		if *b.Keep < 0 {
+			return nil, errors.New("configuration: backup.keep cannot be negative")
+		}
 	}
 	if cfg.Listen != "" && (cfg.TLS.Cert == "" || cfg.TLS.Key == "" || cfg.TLS.ClientCA == "") {
 		return nil, errors.New("configuration: listen needs tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
