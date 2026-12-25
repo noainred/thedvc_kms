@@ -17,11 +17,12 @@ const (
 	BucketVault    = "vault"            // encrypted device account secrets
 	BucketAccounts = "accounts"         // user accounts, by email
 	BucketRequests = "account-requests" // account applications
-	BucketAcctAux  = "account-aux"      // counters, activation codes, login tickets
+	BucketChanges  = "account-changes"  // requests to change an account: its IP, its roles, its approval right, its MFA
+	BucketAcctAux  = "account-aux"      // counters, activation codes, login tickets, sessions, mail delivery states
 	BucketMail     = "mail"             // the key node's encrypted login at the mail server
 )
 
-var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketAcctAux, BucketMail}
+var buckets = []string{BucketSys, BucketVault, BucketAccounts, BucketRequests, BucketChanges, BucketAcctAux, BucketMail}
 
 // Store is an open store file.
 type Store struct {

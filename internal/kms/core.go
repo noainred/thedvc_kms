@@ -86,6 +86,9 @@ var regionRE = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 type Actor struct {
 	Name   string // client certificate name, or "local-admin", or "system"
 	Source string // network address, when there is one
+	// From is the address of the person the request is made for, as the
+	// node that passes it on saw it. Empty when there is no such person.
+	From string
 }
 
 // System is the actor for what the key node does on its own.

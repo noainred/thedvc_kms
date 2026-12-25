@@ -101,43 +101,62 @@ type Request struct {
 	RejectedBy   string     `json:"rejected_by"`
 	RejectReason string     `json:"reject_reason"`
 	Warnings     []string   `json:"warnings"`
+	Mails        []Delivery `json:"mails"`
+}
+
+// Delivery is how one mail about a request fared.
+type Delivery struct {
+	Kind  string    `json:"kind"`
+	To    string    `json:"to"`
+	State string    `json:"state"` // queued, retrying, sent, failed
+	Tries int       `json:"tries"`
+	At    time.Time `json:"at"`
 }
 
 // Requests lists the applications, newest first, and counts those whose
-// mail address has not been confirmed.
-func (c *Client) Requests(ctx context.Context) (list []Request, unverified int, err error) {
+// mail address has not been confirmed. Like the other lists it is read
+// for somebody: the key node checks that their role lets them.
+func (c *Client) Requests(ctx context.Context, p Person) (list []Request, unverified int, err error) {
 	var out struct {
 		Requests   []Request `json:"requests"`
 		Unverified int       `json:"unverified"`
 	}
-	err = c.get(ctx, "/v1/accounts/requests", &out)
+	err = c.post(ctx, "/v1/accounts/requests/list", p, &out)
 	return out.Requests, out.Unverified, err
 }
 
 // Account is an account as the users screen shows it.
 type Account struct {
-	Email    string   `json:"email"`
-	Name     string   `json:"name"`
-	Roles    []string `json:"roles"`
-	Approver bool     `json:"approver"`
-	State    string   `json:"state"` // activating, activated, active, locked
+	Email         string     `json:"email"`
+	Name          string     `json:"name"`
+	Dept          string     `json:"dept"`
+	Phone         string     `json:"phone"`
+	IP            string     `json:"ip"`
+	Roles         []string   `json:"roles"`
+	Approver      bool       `json:"approver"`
+	State         string     `json:"state"` // activating, activated, active, locked
+	LockReason    string     `json:"lock_reason"`
+	LockedUntil   *time.Time `json:"locked_until"`
+	LastLogin     *time.Time `json:"last_login"`
+	RecoveryCodes int        `json:"recovery_codes"` // how many are left
+	MFA           bool       `json:"mfa"`            // whether an OTP is registered
 }
 
 // Accounts lists every account.
-func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
+func (c *Client) Accounts(ctx context.Context, p Person) ([]Account, error) {
 	var out struct {
 		Accounts []Account `json:"accounts"`
 	}
-	err := c.get(ctx, "/v1/accounts", &out)
+	err := c.post(ctx, "/v1/accounts/list", p, &out)
 	return out.Accounts, err
 }
 
 // Approvers lists who holds the approval right and can use it.
-func (c *Client) Approvers(ctx context.Context) ([]Contact, error) {
+func (c *Client) Approvers(ctx context.Context, p Person) ([]Contact, error) {
 	var out struct {
 		Approvers []Contact `json:"approvers"`
 	}
-	err := c.get(ctx, "/v1/accounts/approvers", &out)
+	err := c.post(ctx, "/v1/accounts/approvers/list", p, &out)
 	return out.Approvers, err
 }
 
@@ -170,4 +189,36 @@ func (c *Client) ResendActivation(ctx context.Context, p Person, email string) e
 		Person
 		Email string `json:"email"`
 	}{p, email}, nil)
+}
+
+// Lock closes an account. It takes effect at once.
+func (c *Client) Lock(ctx context.Context, p Person, email, reason string) error {
+	return c.post(ctx, "/v1/accounts/lock", struct {
+		Person
+		Email  string `json:"email"`
+		Reason string `json:"reason"`
+	}{p, email, reason}, nil)
+}
+
+// Unlock opens a locked account, with the OTP of the approver the
+// session belongs to.
+func (c *Client) Unlock(ctx context.Context, p Person, email, otp string) error {
+	return c.post(ctx, "/v1/accounts/unlock", struct {
+		Person
+		Email string `json:"email"`
+		OTP   string `json:"otp"`
+	}{p, email, otp}, nil)
+}
+
+// ResendMail has the mails of a request that failed sent again. It
+// reports how many there were.
+func (c *Client) ResendMail(ctx context.Context, p Person, request string) (int, error) {
+	var out struct {
+		Sent int `json:"sent"`
+	}
+	err := c.post(ctx, "/v1/accounts/mail/resend", struct {
+		Person
+		Request string `json:"request"`
+	}{p, request}, &out)
+	return out.Sent, err
 }

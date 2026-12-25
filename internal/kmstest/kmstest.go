@@ -98,18 +98,19 @@ func Start(t *testing.T, clients ...api.Client) *Node {
 	n.Mail = &mailtest.Server{StartTLS: true}
 	mailAddr, mailCA := mailtest.Start(t, n.Mail)
 	mails, err := mailer.New(mailer.Config{Server: mailAddr, CAFile: mailCA, From: "dvc-gate@" + Domain,
-		Contact: "보안팀(내선 1234)", Audit: log, Logf: t.Logf})
+		Contact: "보안팀(내선 1234)", Audit: log, Logf: t.Logf,
+		Report: func(m account.Mail, state string, tries int) { n.Directory.MailReport(m, state, tries) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Directory, err = account.New(account.Config{Store: store, Audit: log, Keys: n.Core, Mail: mails,
+		Domains: []string{Domain}, Now: n.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	go mails.Run(ctx)
-	n.Directory, err = account.New(account.Config{Store: store, Audit: log, Keys: n.Core, Mail: mails,
-		Domains: []string{Domain}, Now: n.Now})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	n.newCA()
 	srv, err := api.New(n.Core, clients, api.Hardening{})
@@ -384,6 +385,13 @@ func (n *Node) Activate(email, password string) {
 	n.mu.Lock()
 	n.uris[email], n.pass[email] = act.URI, password
 	n.mu.Unlock()
+}
+
+// UseOTP tells the fixture that an account registered another OTP app.
+func (n *Node) UseOTP(email, uri string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.uris[email] = uri
 }
 
 // Audit returns the audit log as it is on disk.

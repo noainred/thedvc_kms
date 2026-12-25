@@ -49,9 +49,11 @@ const (
 
 	PermAccountsApply  = "accounts.apply"  // pass on applications, their mail codes and activations
 	PermAccountsLogin  = "accounts.login"  // pass on logins and get back who logged in
-	PermAccountsRead   = "accounts.read"   // list accounts, approvers and applications
+	PermAccountsRead   = "accounts.read"   // read the lists of accounts, applications and changes, for somebody logged in who may
+	PermAccountsSelf   = "accounts.self"   // pass on what a person asks about their own account, and requests to change an account
 	PermAccountsDecide = "accounts.decide" // pass on approvals and rejections, each with the approver's OTP
-	PermAccountsManage = "accounts.manage" // pass on account locks and new activation codes
+	PermAccountsManage = "accounts.manage" // pass on account locks, new activation codes and mails sent again
+	PermAccountsIPs    = "accounts.ips"    // read the addresses the firewalls let in
 
 	// permLocal is held by the local admin socket only. It cannot be
 	// listed for a client.
@@ -62,7 +64,8 @@ var knownPerms = map[string]bool{
 	PermStatus: true, PermInit: true, PermUnseal: true, PermSeal: true,
 	PermKeysRead: true, PermKeysManage: true, PermEncrypt: true, PermDecrypt: true, PermSign: true,
 	PermVaultRead: true, PermVaultWrite: true, PermVaultList: true,
-	PermAccountsApply: true, PermAccountsLogin: true, PermAccountsRead: true, PermAccountsDecide: true, PermAccountsManage: true,
+	PermAccountsApply: true, PermAccountsLogin: true, PermAccountsRead: true, PermAccountsSelf: true,
+	PermAccountsDecide: true, PermAccountsManage: true, PermAccountsIPs: true,
 }
 
 // Client is one caller of the key API: the common name of its certificate
@@ -195,6 +198,11 @@ func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
 		case !login && c.Door != "":
 			return nil, fmt.Errorf("api: client %q has a door and not %s", c.Name, PermAccountsLogin)
 		}
+		for _, p := range []string{PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage} {
+			if !login && c.allows(p, "") {
+				return nil, fmt.Errorf("api: client %q has %s and not %s; those requests are made for somebody it logged in", c.Name, p, PermAccountsLogin)
+			}
+		}
 		s.clients[c.Name] = &c
 	}
 	return s, nil
@@ -236,7 +244,7 @@ func (c caller) allows(perm, key string) bool {
 		// people, and it does not use the key of the account secrets
 		// either.
 		switch perm {
-		case PermAccountsApply, PermAccountsLogin, PermAccountsDecide, PermAccountsManage:
+		case PermAccountsApply, PermAccountsLogin, PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage:
 			return false
 		case PermEncrypt, PermDecrypt:
 			return !kms.Internal(key)

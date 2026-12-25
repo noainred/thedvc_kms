@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/account"
+	"github.com/noainred/thedvc_kms/internal/kms"
 )
 
 // The account routes. The portal and the gate nodes pass on what a
@@ -47,6 +49,7 @@ type accountOut struct {
 	State         string     `json:"state"`
 	LockReason    string     `json:"lock_reason,omitempty"`
 	RecoveryCodes int        `json:"recovery_codes"`
+	MFA           bool       `json:"mfa"`
 	LastLogin     *time.Time `json:"last_login,omitempty"`
 	LockedUntil   *time.Time `json:"locked_until,omitempty"`
 }
@@ -74,6 +77,7 @@ type requestOut struct {
 	RejectedBy   string        `json:"rejected_by,omitempty"`
 	RejectReason string        `json:"reject_reason,omitempty"`
 	Warnings     []string      `json:"warnings,omitempty"`
+	Mails        []deliveryOut `json:"mails,omitempty"`
 }
 
 func contactsOut(cs []account.Contact) []contactOut {
@@ -91,10 +95,16 @@ func when(t time.Time) *time.Time {
 	return &t
 }
 
+func acctOut(a account.AccountInfo) accountOut {
+	return accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles, Approver: a.Approver, State: a.State,
+		LockReason: a.LockReason, RecoveryCodes: a.Recovery, MFA: a.MFA, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil)}
+}
+
 func reqOut(r account.RequestInfo) requestOut {
 	out := requestOut{ID: r.ID, Email: r.Email, Name: r.Name, Dept: r.Dept, Phone: r.Phone, IP: r.IP, Role: r.Role,
 		Reason: r.Reason, State: r.State, Received: r.Received, Expires: r.Expires, Closed: when(r.Closed),
-		Approvals: []approvalOut{}, Need: account.NeedApprovals, RejectedBy: r.RejectedBy, RejectReason: r.RejectReason, Warnings: r.Warnings}
+		Approvals: []approvalOut{}, Need: account.NeedApprovals, RejectedBy: r.RejectedBy, RejectReason: r.RejectReason, Warnings: r.Warnings,
+		Mails: mailsOut(r.Mails)}
 	for _, a := range r.Approvals {
 		out.Approvals = append(out.Approvals, approvalOut{By: a.By, At: a.At})
 	}
@@ -127,6 +137,82 @@ type identityOut struct {
 func idOut(id account.Identity) identityOut {
 	return identityOut{Email: id.Email, Name: id.Name, Roles: id.Roles, Approver: id.Approver, IP: id.IP, Door: id.Door,
 		FirstLogin: id.FirstLogin, Session: id.Session, Until: when(id.Until)}
+}
+
+// door is the way in whose logins the caller passes on. The local admin
+// socket has none: nobody is logged in there.
+func (c caller) door() string {
+	if c.client == nil {
+		return ""
+	}
+	return c.client.Door
+}
+
+// as marks the caller's requests with the address of the person they are
+// made for. The session was good, so the address is the one of the
+// login.
+func (c caller) as(source string) kms.Actor {
+	a := c.actor
+	if ip, err := netip.ParseAddr(strings.TrimSpace(source)); err == nil {
+		a.From = ip.Unmap().WithZone("").String()
+	}
+	return a
+}
+
+type deliveryOut struct {
+	Kind  string    `json:"kind"`
+	To    string    `json:"to"`
+	State string    `json:"state"`
+	Tries int       `json:"tries,omitempty"`
+	At    time.Time `json:"at"`
+}
+
+func mailsOut(list []account.Delivery) []deliveryOut {
+	out := make([]deliveryOut, 0, len(list))
+	for _, dl := range list {
+		out = append(out, deliveryOut{dl.Kind, dl.To, dl.State, dl.Tries, dl.At})
+	}
+	return out
+}
+
+type changeOut struct {
+	ID           string        `json:"id"`
+	Kind         string        `json:"kind"`
+	Subject      string        `json:"subject"`
+	SubjectName  string        `json:"subject_name,omitempty"`
+	By           string        `json:"by"`
+	Reason       string        `json:"reason"`
+	State        string        `json:"state"`
+	IP           string        `json:"ip,omitempty"`
+	OldIP        string        `json:"old_ip,omitempty"`
+	Roles        []string      `json:"roles,omitempty"`
+	OldRoles     []string      `json:"old_roles,omitempty"`
+	Grant        bool          `json:"grant,omitempty"`
+	Created      time.Time     `json:"created"`
+	Expires      time.Time     `json:"expires"`
+	Closed       *time.Time    `json:"closed,omitempty"`
+	Approvals    []approvalOut `json:"approvals"`
+	Need         int           `json:"need"`
+	RejectedBy   string        `json:"rejected_by,omitempty"`
+	RejectReason string        `json:"reject_reason,omitempty"`
+	Warnings     []string      `json:"warnings,omitempty"`
+	Mails        []deliveryOut `json:"mails,omitempty"`
+}
+
+func chgOut(c account.ChangeInfo) changeOut {
+	out := changeOut{ID: c.ID, Kind: c.Kind, Subject: c.Subject, SubjectName: c.SubjectName, By: c.By, Reason: c.Reason, State: c.State,
+		IP: c.IP, Roles: c.Roles, OldRoles: c.OldRoles, Grant: c.Grant, Created: c.Created, Expires: c.Expires, Closed: when(c.Closed),
+		Approvals: []approvalOut{}, Need: c.Need, RejectedBy: c.RejectedBy, RejectReason: c.RejectReason, Warnings: c.Warnings, Mails: mailsOut(c.Mails)}
+	if c.Kind == account.ChangeIP {
+		out.OldIP = c.OldIP
+	}
+	if c.Kind != account.ChangeRoles {
+		out.OldRoles = nil
+	}
+	for _, a := range c.Approvals {
+		out.Approvals = append(out.Approvals, approvalOut{By: a.By, At: a.At})
+	}
+	return out
 }
 
 func (s *Server) accountRoutes(add route) {
@@ -325,7 +411,7 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		tk, err := d.LoginStart(c.actor, c.client.Door, in.Email, in.Password, in.Source)
+		tk, err := d.LoginStart(c.actor, c.door(), in.Email, in.Password, in.Source)
 		return struct {
 			Ticket string `json:"ticket"`
 		}{tk}, err
@@ -351,7 +437,7 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		id, err := d.LoginFinish(c.actor, c.client.Door, in.Ticket, in.OTP, in.MailCode, in.RecoveryCode, in.Source)
+		id, err := d.LoginFinish(c.actor, c.door(), in.Ticket, in.OTP, in.MailCode, in.RecoveryCode, in.Source)
 		if err != nil {
 			return nil, err
 		}
@@ -364,7 +450,7 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		id, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		id, err := d.Session(c.actor, c.door(), in.Session, in.Source)
 		if err != nil {
 			return nil, err
 		}
@@ -377,11 +463,25 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return done, d.Logout(c.actor, c.client.Door, in.Session)
+		return done, d.Logout(c.actor, c.door(), in.Session)
 	}))
 
-	// What the screens list.
-	add("GET /v1/accounts", PermAccountsRead, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+	// What the screens list. The lists hold names, phone numbers and
+	// addresses. A node cannot read them on its own: each is read for
+	// somebody who is logged in at the console and whose role lets them.
+	list := func(pattern, what string, h func(d *account.Directory) (any, error)) {
+		add(pattern, PermAccountsRead, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+			var in sessionIn
+			if err := decode(r, &in); err != nil {
+				return nil, err
+			}
+			if _, err := d.Reader(c.actor, c.door(), in.Session, in.Source, what); err != nil {
+				return nil, err
+			}
+			return h(d)
+		}))
+	}
+	list("POST /v1/accounts/list", "accounts", func(d *account.Directory) (any, error) {
 		as, err := d.Accounts()
 		if err != nil {
 			return nil, err
@@ -390,24 +490,17 @@ func (s *Server) accountRoutes(add route) {
 			Accounts []accountOut `json:"accounts"`
 		}{[]accountOut{}}
 		for _, a := range as {
-			out.Accounts = append(out.Accounts, accountOut{Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP, Roles: a.Roles,
-				Approver: a.Approver, State: a.State, LockReason: a.LockReason, RecoveryCodes: a.Recovery, LastLogin: when(a.LastLogin), LockedUntil: when(a.LockedUntil)})
+			out.Accounts = append(out.Accounts, acctOut(a))
 		}
 		return out, nil
-	}))
-	add("GET /v1/accounts/approvers", PermAccountsRead, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+	})
+	list("POST /v1/accounts/approvers/list", "approvers", func(d *account.Directory) (any, error) {
 		cs, err := d.Approvers()
 		return struct {
 			Approvers []contactOut `json:"approvers"`
 		}{contactsOut(cs)}, err
-	}))
-	add("GET /v1/accounts/allowed-ips", PermAccountsRead, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
-		ips, err := d.AllowedIPs()
-		return struct {
-			IPs []string `json:"ips"`
-		}{ips}, err
-	}))
-	add("GET /v1/accounts/requests", PermAccountsRead, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+	})
+	list("POST /v1/accounts/requests/list", "applications", func(d *account.Directory) (any, error) {
 		list, unverified, err := d.Requests()
 		if err != nil {
 			return nil, err
@@ -420,6 +513,181 @@ func (s *Server) accountRoutes(add route) {
 			out.Requests = append(out.Requests, reqOut(q))
 		}
 		return out, nil
+	})
+	list("POST /v1/accounts/changes/list", "changes", func(d *account.Directory) (any, error) {
+		list, err := d.Changes()
+		if err != nil {
+			return nil, err
+		}
+		out := struct {
+			Changes []changeOut `json:"changes"`
+		}{[]changeOut{}}
+		for _, q := range list {
+			out.Changes = append(out.Changes, chgOut(q))
+		}
+		return out, nil
+	})
+	// What the firewalls let in: addresses and nothing about whose they
+	// are. A node asks for it on its own, with nobody logged in.
+	add("GET /v1/accounts/allowed-ips", PermAccountsIPs, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		ips, err := d.AllowedIPs()
+		return struct {
+			IPs []string `json:"ips"`
+		}{ips}, err
+	}))
+
+	// What a person sees and does about their own account.
+	add("POST /v1/accounts/self", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in sessionIn
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		me, err := d.Self(c.actor, c.door(), in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		out := struct {
+			accountOut
+			OTPSet      *time.Time          `json:"otp_set,omitempty"`
+			RecoverySet *time.Time          `json:"recovery_set,omitempty"`
+			Recent      []account.AuthEvent `json:"recent"`
+			Changes     []changeOut         `json:"changes"`
+		}{accountOut: acctOut(me.AccountInfo), OTPSet: when(me.OTPSet), RecoverySet: when(me.RecoverySet), Recent: me.Recent, Changes: []changeOut{}}
+		for _, q := range me.Changes {
+			out.Changes = append(out.Changes, chgOut(q))
+		}
+		return out, nil
+	}))
+	add("POST /v1/accounts/self/otp/start", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			OTP string `json:"otp"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		act, err := d.OTPStart(c.actor, c.door(), in.Session, in.Source, in.OTP)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			Email  string `json:"email"`
+			OTPURI string `json:"otp_uri"`
+		}{act.Email, act.URI}, nil
+	}))
+	add("POST /v1/accounts/self/otp/finish", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			OTP string `json:"otp"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return done, d.OTPFinish(c.actor, c.door(), in.Session, in.Source, in.OTP)
+	}))
+	add("POST /v1/accounts/self/recovery", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			OTP string `json:"otp"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		codes, err := d.NewRecoveryCodes(c.actor, c.door(), in.Session, in.Source, in.OTP)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			RecoveryCodes []string `json:"recovery_codes"`
+		}{codes}, nil
+	}))
+
+	// Changes to an account that exists. Whoever asks gives an OTP, and
+	// so does whoever decides.
+	add("POST /v1/accounts/changes", PermAccountsSelf, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			OTP     string   `json:"otp"`
+			Kind    string   `json:"kind"`
+			Subject string   `json:"subject"`
+			IP      string   `json:"ip"`
+			Roles   []string `json:"roles"`
+			Grant   bool     `json:"grant"`
+			Reason  string   `json:"reason"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		rc, err := d.RequestChange(c.as(in.Source), c.door(), who.Email, in.OTP,
+			account.Change{Kind: in.Kind, Subject: in.Subject, IP: in.IP, Roles: in.Roles, Grant: in.Grant, Reason: in.Reason})
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			ID        string       `json:"id"`
+			Need      int          `json:"need"`
+			Expires   time.Time    `json:"expires"`
+			Approvers []contactOut `json:"approvers"`
+		}{rc.ID, rc.Need, rc.Expires, contactsOut(rc.Approvers)}, nil
+	}))
+	add("POST /v1/accounts/changes/{id}/approve", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			OTP string `json:"otp"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		info, err := d.ApproveChange(c.as(in.Source), r.PathValue("id"), who.Email, in.OTP)
+		if err != nil {
+			return nil, err
+		}
+		return chgOut(info), nil
+	}))
+	add("POST /v1/accounts/changes/{id}/reject", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			OTP    string `json:"otp"`
+			Reason string `json:"reason"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		info, err := d.RejectChange(c.as(in.Source), r.PathValue("id"), who.Email, in.OTP, in.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return chgOut(info), nil
+	}))
+	// Mails of a request that could not be delivered, once more.
+	add("POST /v1/accounts/mail/resend", PermAccountsManage, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
+		var in struct {
+			sessionIn
+			Request string `json:"request"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
+		if err != nil {
+			return nil, err
+		}
+		n, err := d.ResendMail(c.as(in.Source), who.Email, in.Request)
+		return struct {
+			Sent int `json:"sent"`
+		}{n}, err
 	}))
 
 	// Decisions. Each carries the approver's OTP, which the directory
@@ -432,11 +700,11 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
 		if err != nil {
 			return nil, err
 		}
-		info, err := d.Approve(c.actor, r.PathValue("id"), who.Email, in.OTP)
+		info, err := d.Approve(c.as(in.Source), r.PathValue("id"), who.Email, in.OTP)
 		if err != nil {
 			return nil, err
 		}
@@ -451,18 +719,17 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
 		if err != nil {
 			return nil, err
 		}
-		info, err := d.Reject(c.actor, r.PathValue("id"), who.Email, in.OTP, in.Reason)
+		info, err := d.Reject(c.as(in.Source), r.PathValue("id"), who.Email, in.OTP, in.Reason)
 		if err != nil {
 			return nil, err
 		}
 		return reqOut(info), nil
 	}))
 
-	// Steps that close something. The caller vouches for who is logged in.
 	// Unlocking opens an account, so it is an approver's decision.
 	add("POST /v1/accounts/unlock", PermAccountsDecide, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
@@ -473,11 +740,11 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
 		if err != nil {
 			return nil, err
 		}
-		return struct{}{}, d.Unlock(c.actor, who.Email, in.OTP, in.Email)
+		return struct{}{}, d.Unlock(c.as(in.Source), who.Email, in.OTP, in.Email)
 	}))
 	add("POST /v1/accounts/lock", PermAccountsManage, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
@@ -488,11 +755,11 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
 		if err != nil {
 			return nil, err
 		}
-		return done, d.Lock(c.actor, who.Email, in.Email, in.Reason)
+		return done, d.Lock(c.as(in.Source), who.Email, in.Email, in.Reason)
 	}))
 	add("POST /v1/accounts/activation/resend", PermAccountsManage, false, with(func(d *account.Directory, c caller, r *http.Request) (any, error) {
 		var in struct {
@@ -502,11 +769,11 @@ func (s *Server) accountRoutes(add route) {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		who, err := d.Session(c.actor, c.client.Door, in.Session, in.Source)
+		who, err := d.Session(c.actor, c.door(), in.Session, in.Source)
 		if err != nil {
 			return nil, err
 		}
-		return done, d.ResendActivation(c.actor, who.Email, in.Email)
+		return done, d.ResendActivation(c.as(in.Source), who.Email, in.Email)
 	}))
 }
 

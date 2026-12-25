@@ -136,6 +136,70 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		subject = "로그인 실패로 계정이 잠겼습니다"
 		add("%s 계정이 로그인에 %d번 실패해 %s까지 잠겼습니다.", short(m.Account), account.LoginFailures, m.Expires.In(loc).Format("01-02 15:04"))
 		add("관리 콘솔의 감사 로그에서 어디서 시도했는지 확인해 주세요.")
+	case account.MailChangeReceipt:
+		subject = "요청이 접수됐습니다" + ref
+		add("%s 요청을 접수했습니다.", changeText(m))
+		add("대상 계정: %s · 접수: %s", short(m.Account), at)
+		add("아래 결재자 중 %d명이 승인하면 결과를 이 주소로 알려 드립니다. %s 안에 처리되지 않으면 요청은 만료됩니다.", m.Need, span(account.RequestTTL))
+		add("본인이 요청하지 않았다면 %s로 바로 알려 주세요.", contact)
+		list := []string{"결재자"}
+		for _, a := range m.Approvers {
+			list = append(list, fmt.Sprintf("- %s · %s · %s · %s", a.Name, roles(a.Roles...), a.Email, a.Phone))
+		}
+		lines = append(lines, strings.Join(list, "\n"))
+	case account.MailChangeRequest:
+		subject = "새 요청이 결재를 기다립니다" + ref
+		add("요청자: %s", shorts(m.By))
+		add("대상 계정: %s · 요청: %s", short(m.Account), changeText(m))
+		add("사유: %s", m.Reason)
+		add("관리 콘솔에 로그인해 \"계정 · 권한 결재\" 화면에서 처리해 주세요. 이 메일에서는 승인할 수 없습니다.")
+	case account.MailChangeNotice:
+		subject = "내 계정에 대한 변경 요청이 접수됐습니다" + ref
+		add("%s 계정에 대해 %s 요청이 접수됐습니다. 요청자: %s · 접수: %s", short(m.Account), changeText(m), shorts(m.By), at)
+		add("결재자 %d명이 승인하면 적용되고, 결과를 이 주소로 알려 드립니다.", m.Need)
+		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
+	case account.MailChangeResult:
+		switch m.Result {
+		case account.ReqApproved:
+			subject = "요청이 승인돼 적용됐습니다" + ref
+			add("%s 계정의 %s 요청이 승인돼 적용됐습니다.", short(m.Account), changeText(m))
+			add("승인: %s · %s", shorts(m.By), at)
+			if m.Change == account.ChangeIP {
+				add("이제부터 새로 신청한 PC에서 로그인할 수 있습니다. 이전 PC에서는 로그인할 수 없습니다.")
+			}
+		case account.ReqRejected:
+			subject = "요청이 승인되지 않았습니다" + ref
+			add("%s 계정의 %s 요청이 승인되지 않았습니다.", short(m.Account), changeText(m))
+			add("사유: %s", m.Reason)
+			add("처리: %s · %s", shorts(m.By), at)
+		case account.ReqExpired:
+			subject = "요청이 만료됐습니다" + ref
+			add("%s 계정의 %s 요청이 %s 안에 처리되지 않아 만료됐습니다.", short(m.Account), changeText(m), span(account.RequestTTL))
+			add("필요하면 다시 요청할 수 있습니다.")
+		default:
+			return "", "", fmt.Errorf("mail: a change-result mail with the result %q", m.Result)
+		}
+		add("모르는 일이라면 %s로 바로 알려 주세요.", contact)
+	case account.MailMFAReset:
+		subject, needCode = "MFA가 초기화됐습니다"+ref, true
+		add("%s 계정의 MFA가 초기화됐습니다. 승인: %s · %s", short(m.Account), shorts(m.By), at)
+		add("지금까지 쓰던 비밀번호, OTP, 복구 코드는 더 쓸 수 없고, 로그인돼 있던 화면은 모두 로그아웃됐습니다.")
+		add("포털의 \"계정 활성화\" 화면에서 아래 코드를 입력하고, 비밀번호를 새로 정한 뒤 OTP를 다시 등록하세요.")
+		add("활성화 코드 · %s", m.Code)
+		add("코드는 한 번만, %s 안에 쓸 수 있습니다. 메일에는 링크와 비밀번호를 넣지 않습니다.", span(m.TTL))
+		add("초기화를 요청한 적이 없다면 %s로 바로 알려 주세요.", contact)
+	case account.MailOTPChanged:
+		subject = "OTP가 다시 등록됐습니다"
+		add("%s 계정의 OTP가 %s에 다시 등록됐습니다. 앞서 쓰던 인증 앱의 번호는 더 쓸 수 없습니다.", short(m.Account), at)
+		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
+	case account.MailRecoveryNew:
+		subject = "복구 코드가 다시 발급됐습니다"
+		add("%s 계정의 복구 코드가 %s에 다시 발급됐습니다. 앞서 받은 복구 코드는 모두 쓸 수 없습니다.", short(m.Account), at)
+		add("본인이 한 일이 아니라면 %s로 바로 알려 주세요.", contact)
+	case account.MailUndelivered:
+		subject = "메일을 보내지 못했습니다" + ref
+		add("%s의 %s 메일을 %d번 시도했지만 보내지 못했습니다.", m.Request, mailNames[m.Failed], Tries)
+		add("메일 서버와 받는 주소를 확인해 주세요. 보안 관리자가 관리 콘솔의 \"계정 · 권한 결재\" 화면에서 다시 보낼 수 있습니다.")
 	case mailTest:
 		subject = "메일 발송 시험"
 		add("키 노드가 이 주소로 메일을 보낼 수 있는지 확인하는 시험 메일입니다. 따로 할 일은 없습니다.")
@@ -149,6 +213,41 @@ func compose(m account.Mail, contact string, loc *time.Location) (subject, body 
 		return "", "", fmt.Errorf("mail: a %s mail must not carry a code", m.Kind)
 	}
 	return product + " " + subject, strings.Join(lines, "\n\n") + "\n", nil
+}
+
+// changeText says what a change asks for. It names no IP: a mail does
+// not carry one.
+func changeText(m account.Mail) string {
+	switch m.Change {
+	case account.ChangeIP:
+		return "접속 IP 변경"
+	case account.ChangeRoles:
+		return "역할 변경(" + roles(m.Role) + ")"
+	case account.ChangeApprover:
+		if m.Grant {
+			return "결재 권한 부여"
+		}
+		return "결재 권한 회수"
+	case account.ChangeMFAReset:
+		return "MFA 초기화"
+	}
+	return "계정 변경"
+}
+
+// mailNames are the kinds of mail as the notice to the operators names
+// them.
+var mailNames = map[string]string{
+	account.MailReceipt:         "접수 완료",
+	account.MailApprovalRequest: "결재 요청",
+	account.MailApproved:        "승인 통보",
+	account.MailRejected:        "거부 통보",
+	account.MailExpired:         "만료 알림",
+	account.MailActivationCode:  "활성화 코드",
+	account.MailChangeReceipt:   "요청 접수",
+	account.MailChangeRequest:   "결재 요청",
+	account.MailChangeNotice:    "변경 요청 알림",
+	account.MailChangeResult:    "변경 결과",
+	account.MailMFAReset:        "MFA 초기화",
 }
 
 const mailTest = "test"

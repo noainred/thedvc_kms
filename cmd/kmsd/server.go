@@ -80,7 +80,10 @@ func serve(ctx context.Context, cfg *Config, ready chan<- struct{}) error {
 	var dir *account.Directory
 	if cfg.Accounts != nil {
 		mcfg := mailer.Config{Server: cfg.Mail.Server, TLS: cfg.Mail.TLS, CAFile: cfg.Mail.CAFile,
-			From: cfg.Mail.From, Contact: cfg.Mail.Contact, Audit: auditLog, Logf: log.Printf}
+			From: cfg.Mail.From, Contact: cfg.Mail.Contact, Audit: auditLog, Logf: log.Printf,
+			// Nothing is sent, and so nothing reported, before Run is
+			// started below.
+			Report: func(m account.Mail, state string, tries int) { dir.MailReport(m, state, tries) }}
 		if cfg.Mail.Username != "" {
 			login := &mailer.Password{Store: store, Keys: core, Audit: auditLog, Server: cfg.Mail.Server, Username: cfg.Mail.Username}
 			mcfg.Username, mcfg.Password = cfg.Mail.Username, login.Get

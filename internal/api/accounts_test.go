@@ -73,9 +73,9 @@ const pw = "Correct-horse-42!"
 
 func TestAccountRoutes(t *testing.T) {
 	clients := []Client{
-		{Name: "portal-kr-01", Allow: []string{PermAccountsApply, PermAccountsLogin}, Door: account.DoorPortal},
-		{Name: "gate-kr-01", Allow: []string{PermStatus, PermAccountsLogin, PermAccountsRead, PermAccountsDecide, PermAccountsManage}, Door: account.DoorConsole},
-		{Name: "monitor", Allow: []string{PermStatus}},
+		{Name: "portal-kr-01", Allow: []string{PermAccountsApply, PermAccountsLogin, PermAccountsSelf}, Door: account.DoorPortal},
+		{Name: "gate-kr-01", Allow: []string{PermStatus, PermAccountsLogin, PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage}, Door: account.DoorConsole},
+		{Name: "monitor", Allow: []string{PermStatus, PermAccountsIPs}},
 	}
 	f := newFixture(t, clients)
 	ca := newPKI(t, "node-ca")
@@ -91,7 +91,7 @@ func TestAccountRoutes(t *testing.T) {
 	portal, gate, monitor, local := client("portal-kr-01"), client("gate-kr-01"), client("monitor"), f.local.Client()
 
 	// Without a directory the routes say so.
-	if code := call(t, gate, "GET", u+"/v1/accounts", nil, nil); code != 503 {
+	if code := call(t, gate, "POST", u+"/v1/accounts/list", m{}, nil); code != 503 {
 		t.Fatalf("no directory: %d", code)
 	}
 	clock := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
@@ -267,10 +267,19 @@ func TestAccountRoutes(t *testing.T) {
 		Requests   []requestOut `json:"requests"`
 		Unverified int          `json:"unverified"`
 	}
-	if code := call(t, portal, "GET", u+"/v1/accounts/requests", nil, nil); code != 403 {
+	if code := call(t, portal, "POST", u+"/v1/accounts/requests/list", who(admins[0]["email"].(string), nil), nil); code != 403 {
 		t.Fatalf("the portal listing applications: %d", code)
 	}
-	if code := call(t, gate, "GET", u+"/v1/accounts/requests", nil, &reqs); code != 200 || len(reqs.Requests) != 1 || reqs.Requests[0].State != account.ReqPending {
+	// The lists are read for somebody logged in, not for the node.
+	for _, l := range []string{"list", "requests/list", "changes/list", "approvers/list"} {
+		if code := call(t, gate, "POST", u+"/v1/accounts/"+l, m{"session": "", "source": "10.20.1.11"}, nil); code != 401 {
+			t.Fatalf("%s without a session: %d", l, code)
+		}
+	}
+	if code := call(t, gate, "GET", u+"/v1/accounts", nil, nil); code != 404 && code != 405 {
+		t.Fatalf("the old list of accounts: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/requests/list", who("jung.ciso@corp.example", nil), &reqs); code != 200 || len(reqs.Requests) != 1 || reqs.Requests[0].State != account.ReqPending {
 		t.Fatalf("requests: %d %+v", code, reqs)
 	}
 	approve := "/v1/accounts/requests/R-0001/approve"
@@ -415,7 +424,7 @@ func TestAccountRoutes(t *testing.T) {
 	var ips struct {
 		IPs []string `json:"ips"`
 	}
-	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
+	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
 		t.Fatalf("allowed IPs: %d %v", code, ips.IPs)
 	}
 	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("kim.storage@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 403 {
@@ -424,7 +433,7 @@ func TestAccountRoutes(t *testing.T) {
 	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("park.sec@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 200 {
 		t.Fatalf("lock: %d", code)
 	}
-	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 3 {
+	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 3 {
 		t.Fatalf("allowed IPs after the lock: %d %v", code, ips.IPs)
 	}
 	// Unlocking is an approver's decision, with the approver's OTP.
@@ -443,7 +452,7 @@ func TestAccountRoutes(t *testing.T) {
 	if code := unlock(gate, "kim.storage@corp.example", otp("kim.storage@corp.example")); code != 409 {
 		t.Fatalf("unlocking what is not locked: %d", code)
 	}
-	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
+	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || len(ips.IPs) != 4 {
 		t.Fatalf("allowed IPs after the unlock: %d %v", code, ips.IPs)
 	}
 	if code := call(t, gate, "POST", u+"/v1/accounts/lock", who("park.sec@corp.example", m{"email": han, "reason": "부서 이동"}), nil); code != 200 {
@@ -452,7 +461,10 @@ func TestAccountRoutes(t *testing.T) {
 	var list struct {
 		Accounts []accountOut `json:"accounts"`
 	}
-	if code := call(t, gate, "GET", u+"/v1/accounts", nil, &list); code != 200 || len(list.Accounts) != 4 {
+	if code := call(t, gate, "GET", u+"/v1/accounts/allowed-ips", nil, nil); code != 403 {
+		t.Fatalf("the allowed IPs for a node without that right: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/list", who("park.sec@corp.example", nil), &list); code != 200 || len(list.Accounts) != 4 {
 		t.Fatalf("accounts: %d", code)
 	}
 	for _, a := range list.Accounts {
@@ -461,13 +473,120 @@ func TestAccountRoutes(t *testing.T) {
 		}
 	}
 
+	// The locked account is opened again, and asks for another IP from
+	// the portal; its new address, OTP app and recovery codes follow.
+	if code := unlock(gate, "jung.ciso@corp.example", otp("jung.ciso@corp.example")); code != 200 {
+		t.Fatalf("unlock: %d", code)
+	}
+	const home = "203.0.113.9"
+	tk = login(portal, home)
+	var hs struct {
+		Session string `json:"session"`
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/login/finish", m{"ticket": tk, "otp": otp(han), "mail_code": box.take(t, account.MailLoginCode, han).Code, "source": home}, &hs); code != 200 {
+		t.Fatalf("portal login: %d", code)
+	}
+	mine := func(more m) m {
+		out := m{"session": hs.Session, "source": home}
+		for k, v := range more {
+			out[k] = v
+		}
+		return out
+	}
+	var filed struct {
+		ID        string       `json:"id"`
+		Need      int          `json:"need"`
+		Approvers []contactOut `json:"approvers"`
+	}
+	ask := m{"kind": "ip", "ip": "10.20.2.44", "reason": "자리 이동"}
+	if code := call(t, portal, "POST", u+"/v1/accounts/changes", mine(ask), nil); code != 403 {
+		t.Fatalf("a change without the OTP: %d", code)
+	}
+	ask["otp"] = otp(han)
+	if code := call(t, portal, "POST", u+"/v1/accounts/changes", ask, nil); code != 401 {
+		t.Fatalf("a change without a session: %d", code)
+	}
+	if code := call(t, monitor, "POST", u+"/v1/accounts/changes", mine(ask), nil); code != 403 {
+		t.Fatalf("a change through a node without that right: %d", code)
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/changes", mine(ask), &filed); code != 200 || filed.ID != "C-0001" || filed.Need != 1 || len(filed.Approvers) != 3 {
+		t.Fatalf("change: %d %+v", code, filed)
+	}
+	var self struct {
+		Email   string              `json:"email"`
+		IP      string              `json:"ip"`
+		Recent  []account.AuthEvent `json:"recent"`
+		Changes []changeOut         `json:"changes"`
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/self", mine(nil), &self); code != 200 || self.Email != han || self.IP != "10.20.2.31" ||
+		len(self.Changes) != 1 || len(self.Recent) == 0 || self.Recent[0].What != "account.change.request" || self.Recent[0].From != home {
+		t.Fatalf("self: %d %+v", code, self)
+	}
+	var changes struct {
+		Changes []changeOut `json:"changes"`
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/changes/list", who("park.sec@corp.example", nil), &changes); code != 200 || len(changes.Changes) != 1 ||
+		changes.Changes[0].OldIP != "10.20.2.31" || len(changes.Changes[0].Mails) != 4 {
+		t.Fatalf("changes: %d %+v", code, changes)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/mail/resend", who("park.sec@corp.example", m{"request": "C-0001"}), nil); code != 409 {
+		t.Fatalf("mails sent again with none failed: %d", code)
+	}
+	dir.MailReport(account.Mail{Kind: account.MailChangeRequest, Request: "C-0001", To: "jung.ciso@corp.example"}, account.MailFailed, 3)
+	var sent struct {
+		Sent int `json:"sent"`
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/mail/resend", who("park.sec@corp.example", m{"request": "C-0001"}), &sent); code != 200 || sent.Sent != 1 {
+		t.Fatalf("mails sent again: %d %+v", code, sent)
+	}
+	var chg changeOut
+	if code := call(t, portal, "POST", u+"/v1/accounts/changes/C-0001/approve", mine(m{"otp": otp(han)}), nil); code != 403 {
+		t.Fatalf("a decision through the portal: %d", code)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/changes/C-0001/approve", who("kim.storage@corp.example", m{"otp": otp("kim.storage@corp.example")}), &chg); code != 200 || chg.State != account.ReqApproved {
+		t.Fatalf("approval of the change: %d %+v", code, chg)
+	}
+	if code := call(t, gate, "POST", u+"/v1/accounts/changes/C-0001/reject", who("park.sec@corp.example", m{"otp": otp("park.sec@corp.example"), "reason": "x"}), nil); code != 409 {
+		t.Fatalf("rejecting what was approved: %d", code)
+	}
+	if code := call(t, monitor, "GET", u+"/v1/accounts/allowed-ips", nil, &ips); code != 200 || !strings.Contains(strings.Join(ips.IPs, " "), "10.20.2.44") {
+		t.Fatalf("allowed IPs after the change: %d %v", code, ips.IPs)
+	}
+	// A role change is asked for at the console only.
+	role := m{"kind": "roles", "subject": han, "roles": []string{"user"}, "reason": "업무 변경"}
+	role["otp"] = otp("park.sec@corp.example")
+	if code := call(t, gate, "POST", u+"/v1/accounts/changes", who("park.sec@corp.example", role), &filed); code != 200 || filed.Need != 2 {
+		t.Fatalf("role change: %d %+v", code, filed)
+	}
+	role["subject"], role["otp"] = "kim.storage@corp.example", otp("park.sec@corp.example")
+	if code := call(t, gate, "POST", u+"/v1/accounts/changes", who("park.sec@corp.example", role), &errOut); code != 400 || errOut.Reason != "approvers" {
+		t.Fatalf("a change with too few approvers: %d %+v", code, errOut)
+	}
+	// Another OTP app, and new recovery codes.
+	var again struct {
+		OTPURI string `json:"otp_uri"`
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/self/otp/start", mine(m{"otp": otp(han)}), &again); code != 200 || again.OTPURI == uris[han] {
+		t.Fatalf("another OTP app: %d", code)
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/self/otp/finish", mine(m{"otp": totp(t, again.OTPURI, clock)}), nil); code != 200 {
+		t.Fatalf("another OTP app: %d", code)
+	}
+	uris[han] = again.OTPURI
+	var fresh struct {
+		RecoveryCodes []string `json:"recovery_codes"`
+	}
+	if code := call(t, portal, "POST", u+"/v1/accounts/self/recovery", mine(m{"otp": otp(han)}), &fresh); code != 200 || len(fresh.RecoveryCodes) != account.RecoveryCodes {
+		t.Fatalf("new recovery codes: %d", code)
+	}
+
 	// Nothing a person typed or was mailed is in the answers' log or in
 	// the audit log.
 	raw, err := os.ReadFile(filepath.Join(f.dir, "audit.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, secret := range map[string]string{"password": pw, "recovery code": recovery[0], "OTP seed": strings.SplitN(strings.SplitN(uris[han], "secret=", 2)[1], "&", 2)[0]} {
+	for what, secret := range map[string]string{"password": pw, "recovery code": recovery[0], "new recovery code": fresh.RecoveryCodes[0], "session": hs.Session, "OTP seed": strings.SplitN(strings.SplitN(uris[han], "secret=", 2)[1], "&", 2)[0]} {
 		if strings.Contains(string(raw), secret) {
 			t.Errorf("the audit log holds the %s", what)
 		}
@@ -482,6 +601,8 @@ func TestAccountClientsAreChecked(t *testing.T) {
 		"the account secrets' key":  {Name: "gate", Allow: []string{PermDecrypt}, Keys: []string{"otp-seed"}},
 		"the mail login's key":      {Name: "gate", Allow: []string{PermDecrypt}, Keys: []string{"mail-cred"}},
 		"the setup permission":      {Name: "gate", Allow: []string{permLocal}},
+		"lists without a login":     {Name: "gate", Allow: []string{PermAccountsRead}},
+		"decisions without a login": {Name: "gate", Allow: []string{PermAccountsDecide}},
 		"a misspelt account permit": {Name: "gate", Allow: []string{"accounts.logins"}, Door: account.DoorConsole},
 	} {
 		if _, err := New(nil, []Client{c}, Hardening{}); err == nil {

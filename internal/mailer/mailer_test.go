@@ -258,9 +258,12 @@ func TestTexts(t *testing.T) {
 	base := account.Mail{To: "han.dr@corp.example", Name: "한○○", Dept: "스토리지운영팀", Account: "han.dr@corp.example", Request: "R-0031",
 		Role: account.RoleOperator, Reason: "DR 센터 노드 운영 담당 배정", By: []string{"jung.ciso@corp.example", "kim.storage@corp.example"},
 		At: at, Expires: at.Add(15 * time.Minute), Approvers: approvers}
-	withCode := map[string]bool{account.MailSignupCode: true, account.MailApproved: true, account.MailLoginCode: true, account.MailActivationCode: true}
+	base.Change, base.Need, base.Result, base.Failed = account.ChangeIP, 1, account.ReqApproved, account.MailReceipt
+	withCode := map[string]bool{account.MailSignupCode: true, account.MailApproved: true, account.MailLoginCode: true, account.MailActivationCode: true, account.MailMFAReset: true}
 	kinds := []string{account.MailSignupCode, account.MailReceipt, account.MailApprovalRequest, account.MailApproved, account.MailRejected, account.MailLoginCode,
-		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest}
+		account.MailExists, account.MailExpired, account.MailActivationCode, account.MailActivated, account.MailLocked, mailTest,
+		account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult, account.MailMFAReset,
+		account.MailOTPChanged, account.MailRecoveryNew, account.MailUndelivered}
 	for _, kind := range kinds {
 		m := base
 		m.Kind = kind
@@ -307,5 +310,110 @@ func TestTexts(t *testing.T) {
 	m.Kind, m.Code, m.TTL = account.MailApproved, "ABCDE-FGHJK", 24*time.Hour
 	if _, body, _ = compose(m, "보안팀", time.UTC); !strings.Contains(body, "승인: jung.ciso, kim.storage · 12-24 09:20") || !strings.Contains(body, "24시간 안에") {
 		t.Errorf("the approval mail:\n%s", body)
+	}
+}
+
+func TestTextsOfChanges(t *testing.T) {
+	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
+	base := account.Mail{Kind: account.MailChangeResult, To: "han.dr@corp.example", Name: "한○○", Account: "han.dr@corp.example", Request: "C-0004",
+		Role: "user,operator", Reason: "담당 변경", By: []string{"jung.ciso@corp.example"}, At: at, Need: 2, Result: account.ReqApproved}
+	for _, c := range []struct {
+		change string
+		grant  bool
+		want   string
+	}{
+		{account.ChangeIP, false, "접속 IP 변경"},
+		{account.ChangeRoles, false, "역할 변경(장비 사용자 · 운영자)"},
+		{account.ChangeApprover, true, "결재 권한 부여"},
+		{account.ChangeApprover, false, "결재 권한 회수"},
+		{account.ChangeMFAReset, false, "MFA 초기화"},
+	} {
+		for _, kind := range []string{account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult} {
+			m := base
+			m.Kind, m.Change, m.Grant = kind, c.change, c.grant
+			if _, body, err := compose(m, "보안팀", time.UTC); err != nil || !strings.Contains(body, c.want) {
+				t.Errorf("%s of %s: %v\n%s", kind, c.change, err, body)
+			}
+		}
+	}
+	for result, want := range map[string]string{account.ReqApproved: "승인돼 적용됐습니다", account.ReqRejected: "사유: 담당 변경", account.ReqExpired: "7일 안에 처리되지 않아"} {
+		m := base
+		m.Change, m.Result = account.ChangeIP, result
+		if _, body, err := compose(m, "보안팀", time.UTC); err != nil || !strings.Contains(body, want) {
+			t.Errorf("%s: %v\n%s", result, err, body)
+		}
+	}
+	m := base
+	m.Result = "maybe"
+	if _, _, err := compose(m, "보안팀", time.UTC); err == nil {
+		t.Error("a result nobody knows was put into words")
+	}
+	// The notice about a mail that failed names every kind that is
+	// followed, and not by its internal name.
+	for _, kind := range []string{account.MailReceipt, account.MailApprovalRequest, account.MailApproved, account.MailRejected, account.MailExpired,
+		account.MailActivationCode, account.MailChangeReceipt, account.MailChangeRequest, account.MailChangeNotice, account.MailChangeResult, account.MailMFAReset} {
+		if mailNames[kind] == "" {
+			t.Errorf("no name for %s", kind)
+		}
+	}
+}
+
+func TestReport(t *testing.T) {
+	r := newRig(t)
+	s := &mailtest.Server{Implicit: true}
+	type told struct {
+		state string
+		tries int
+	}
+	got := make(chan told, 16)
+	report := func(m account.Mail, state string, tries int) {
+		if m.To != loginMail.To || m.Kind != loginMail.Kind {
+			t.Errorf("told about another mail: %s to %s", m.Kind, m.To)
+		}
+		got <- told{state, tries}
+	}
+	m := r.mailer(r.start(s), TLSImplicit, func(c *Config) { c.Report = report })
+	expect := func(want ...told) {
+		t.Helper()
+		for _, w := range want {
+			select {
+			case g := <-got:
+				if g != w {
+					t.Fatalf("told %+v, want %+v", g, w)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("not told %+v", w)
+			}
+		}
+	}
+	// A mail that never gets into the queue is reported, too. Nothing
+	// takes mails out yet.
+	for i := 0; i < queueSize; i++ {
+		m.queue <- loginMail
+	}
+	m.Send(loginMail)
+	expect(told{account.MailFailed, 0})
+	for i := 0; i < queueSize; i++ {
+		<-m.queue
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+	m.Send(loginMail)
+	expect(told{account.MailSent, 1})
+	s.FailNext(1)
+	m.Send(loginMail)
+	expect(told{account.MailRetrying, 1}, told{account.MailSent, 2})
+	s.FailNext(3)
+	m.Send(loginMail)
+	expect(told{account.MailRetrying, 1}, told{account.MailRetrying, 2}, told{account.MailFailed, 3})
+	// Without the audit record it is not sent, and that is said.
+	before := len(s.Mails())
+	r.log.Close()
+	m.Send(loginMail)
+	expect(told{account.MailFailed, 0})
+	if len(s.Mails()) != before {
+		t.Fatal("a mail went out without a record")
 	}
 }

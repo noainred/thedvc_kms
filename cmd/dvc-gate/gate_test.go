@@ -19,7 +19,7 @@ import (
 )
 
 var gate = api.Client{Name: "gate-kr-01", Door: "console",
-	Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsDecide, api.PermAccountsManage}}
+	Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsSelf, api.PermAccountsDecide, api.PermAccountsManage}}
 
 func writeConfig(t *testing.T, v map[string]any) string {
 	t.Helper()

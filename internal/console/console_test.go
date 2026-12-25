@@ -79,7 +79,7 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: time.Now(), pc: jungPC}
 	r.node = kmstest.Start(t, api.Client{Name: "gate-kr-01", Door: account.DoorConsole,
-		Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsDecide, api.PermAccountsManage}})
+		Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsSelf, api.PermAccountsDecide, api.PermAccountsManage}})
 	r.node.Approvers()
 	cert, key := r.node.ClientCert("gate-kr-01")
 	kc, err := keyclient.New(keyclient.Config{Address: r.node.Addr, CAFile: r.node.CAFile, CertFile: cert, KeyFile: key})

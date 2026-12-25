@@ -48,9 +48,9 @@ type Keys interface {
 	LoginFinish(ctx context.Context, ticket, otp, mailCode, recoveryCode, source string) (keyclient.Identity, error)
 	Session(ctx context.Context, p keyclient.Person) (keyclient.Identity, error)
 	Logout(ctx context.Context, session string) error
-	Requests(ctx context.Context) ([]keyclient.Request, int, error)
-	Accounts(ctx context.Context) ([]keyclient.Account, error)
-	Approvers(ctx context.Context) ([]keyclient.Contact, error)
+	Requests(ctx context.Context, p keyclient.Person) ([]keyclient.Request, int, error)
+	Accounts(ctx context.Context, p keyclient.Person) ([]keyclient.Account, error)
+	Approvers(ctx context.Context, p keyclient.Person) ([]keyclient.Contact, error)
 	Approve(ctx context.Context, p keyclient.Person, id, otp string) (keyclient.Request, error)
 	Reject(ctx context.Context, p keyclient.Person, id, otp, reason string) (keyclient.Request, error)
 	ResendActivation(ctx context.Context, p keyclient.Person, email string) error
@@ -545,14 +545,14 @@ func (c *Console) requests(w http.ResponseWriter, r *http.Request, me who) {
 		return
 	}
 	v.CanDecide, v.CanResend = me.Approver, me.Has("security")
-	list, unverified, err := c.cfg.Keys.Requests(r.Context())
+	list, unverified, err := c.cfg.Keys.Requests(r.Context(), me.p)
 	var accts []keyclient.Account
 	var approvers []keyclient.Contact
 	if err == nil {
-		accts, err = c.cfg.Keys.Accounts(r.Context())
+		accts, err = c.cfg.Keys.Accounts(r.Context(), me.p)
 	}
 	if err == nil {
-		approvers, err = c.cfg.Keys.Approvers(r.Context())
+		approvers, err = c.cfg.Keys.Approvers(r.Context(), me.p)
 	}
 	if err != nil {
 		if keyclient.Unavailable(err) {
@@ -641,7 +641,7 @@ type decideView struct {
 // find gets one waiting application. An application somebody decided a
 // moment ago is no longer one.
 func (c *Console) find(w http.ResponseWriter, r *http.Request, me who) (keyclient.Request, bool) {
-	list, _, err := c.cfg.Keys.Requests(r.Context())
+	list, _, err := c.cfg.Keys.Requests(r.Context(), me.p)
 	if err != nil {
 		if keyclient.Unavailable(err) {
 			c.down(w, err)

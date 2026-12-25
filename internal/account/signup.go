@@ -3,7 +3,6 @@ package account
 import (
 	"encoding/hex"
 	"fmt"
-	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,7 +47,7 @@ func as(a kms.Actor, person string) kms.Actor {
 	if a.Source != "" {
 		via += " " + a.Source
 	}
-	return kms.Actor{Name: person, Source: "via " + via}
+	return kms.Actor{Name: person, Source: "via " + via, From: a.From}
 }
 
 func (d *Directory) person(email, name, phone, ip string) (string, string, string, string, error) {
@@ -391,11 +390,9 @@ func (d *Directory) VerifyEmail(a kms.Actor, handle, code string) (Receipt, erro
 		rcpt = Receipt{ID: req.ID, IP: req.IP, Expires: req.Expires, Need: NeedApprovals, Approvers: contacts(as)}
 		out.target = req.ID
 		out.detail = map[string]string{"account": req.Email, "role": req.Role, "ip": req.IP}
-		out.mails = append(out.mails, Mail{Kind: MailReceipt, To: req.Email, Name: req.Name, Account: req.Email, Request: req.ID,
-			Role: req.Role, At: now, Expires: req.Expires, Approvers: rcpt.Approvers})
+		out.mails = append(out.mails, req.receipt(rcpt.Approvers))
 		for _, ap := range as {
-			out.mails = append(out.mails, Mail{Kind: MailApprovalRequest, To: ap.Email, Name: req.Name, Dept: req.Dept,
-				Request: req.ID, Role: req.Role, Reason: req.Reason, At: now})
+			out.mails = append(out.mails, req.ask(ap.Email))
 		}
 		if err := tx.Delete(storage.BucketRequests, key); err != nil {
 			return outcome{}, err
@@ -408,35 +405,36 @@ func (d *Directory) VerifyEmail(a kms.Actor, handle, code string) (Receipt, erro
 	return rcpt, nil
 }
 
-func (d *Directory) reqInfo(tx *storage.Tx, r *request) (RequestInfo, error) {
+// The mails of an application, built from what the store holds of it, so
+// that one that failed can be sent again as it was.
+func (r *request) receipt(as []Contact) Mail {
+	return Mail{Kind: MailReceipt, To: r.Email, Name: r.Name, Account: r.Email, Request: r.ID,
+		Role: r.Role, At: r.Received, Expires: r.Expires, Approvers: as}
+}
+
+func (r *request) ask(to string) Mail {
+	return Mail{Kind: MailApprovalRequest, To: to, Name: r.Name, Dept: r.Dept, Request: r.ID, Role: r.Role, Reason: r.Reason, At: r.Received}
+}
+
+func (r *request) rejected() Mail {
+	return Mail{Kind: MailRejected, To: r.Email, Name: r.Name, Account: r.Email, Request: r.ID,
+		Role: r.Role, Reason: r.RejectReason, By: []string{r.RejectedBy}, At: r.Closed}
+}
+
+func (r *request) expired(to string) Mail {
+	return Mail{Kind: MailExpired, To: to, Name: r.Name, Account: r.Email, Request: r.ID, At: r.Closed}
+}
+
+func (d *Directory) reqInfo(tx *storage.Tx, r *request, mails map[string][]Delivery) (RequestInfo, error) {
 	info := RequestInfo{ID: r.ID, Email: r.Email, Name: r.Name, Dept: r.Dept, Phone: r.Phone, IP: r.IP, Role: r.Role,
 		Reason: r.Reason, State: r.State, Received: r.Received, Expires: r.Expires, Closed: r.Closed,
-		Approvals: append([]Approval{}, r.Approvals...), RejectedBy: r.RejectedBy, RejectReason: r.RejectReason}
+		Approvals: append([]Approval{}, r.Approvals...), RejectedBy: r.RejectedBy, RejectReason: r.RejectReason, Mails: mails[r.ID]}
 	if r.State != ReqPending {
 		return info, nil
 	}
-	shared := false
-	if err := each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
-		shared = shared || a.IP == r.IP
-		return nil
-	}); err != nil {
-		return info, err
-	}
-	if shared {
-		info.Warnings = append(info.Warnings, WarnIPShared)
-	}
-	if ip, err := netip.ParseAddr(r.IP); err == nil && len(d.nets) > 0 {
-		inside := false
-		for _, n := range d.nets {
-			inside = inside || n.Contains(ip)
-		}
-		if !inside {
-			info.Warnings = append(info.Warnings, WarnIPOutside)
-		}
-	} else if len(d.nets) == 0 {
-		info.Warnings = append(info.Warnings, WarnNetsUnset)
-	}
-	return info, nil
+	var err error
+	info.Warnings, err = d.ipWarnings(tx, r.IP, "")
+	return info, err
 }
 
 // Requests lists the applications that were received, newest first, and
@@ -444,6 +442,10 @@ func (d *Directory) reqInfo(tx *storage.Tx, r *request) (RequestInfo, error) {
 // that count: an application nobody has confirmed is not shown to them.
 func (d *Directory) Requests() (list []RequestInfo, unverified int, err error) {
 	err = d.store.View(func(tx *storage.Tx) error {
+		mails, err := deliveries(tx)
+		if err != nil {
+			return err
+		}
 		return each(tx, storage.BucketRequests, "", func(key string, r *request) error {
 			if strings.HasPrefix(key, "h/") {
 				if r.State == reqUnverified {
@@ -451,7 +453,7 @@ func (d *Directory) Requests() (list []RequestInfo, unverified int, err error) {
 				}
 				return nil
 			}
-			info, err := d.reqInfo(tx, r)
+			info, err := d.reqInfo(tx, r, mails)
 			list = append(list, info)
 			return err
 		})
@@ -492,7 +494,7 @@ func (d *Directory) decide(a kms.Actor, id, approver, otp, action string, prepar
 	var info RequestInfo
 	err = d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: id, detail: map[string]string{"by": who.Email}}
-		if err := accepted(tx, who.Email, step); err != nil {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: now, What: action, How: "otp", From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		if !strings.HasPrefix(id, "R-") {
@@ -528,7 +530,16 @@ func (d *Directory) decide(a kms.Actor, id, approver, otp, action string, prepar
 		if err := put(tx, storage.BucketRequests, id, req); err != nil {
 			return outcome{}, err
 		}
-		info, err = d.reqInfo(tx, req)
+		// Noted here as well as by change, so that the answer shows the
+		// mails of this decision as on their way.
+		if err := queue(tx, out.mails, now); err != nil {
+			return outcome{}, err
+		}
+		mails, err := deliveries(tx)
+		if err != nil {
+			return outcome{}, err
+		}
+		info, err = d.reqInfo(tx, req, mails)
 		return out, err
 	})
 	return info, err
@@ -584,15 +595,15 @@ func (d *Directory) Reject(a kms.Actor, id, approver, otp, reason string) (Reque
 	}
 	return d.decide(a, id, approver, otp, "account.request.reject", nil, func(tx *storage.Tx, req *request, now time.Time, out *outcome) error {
 		req.State, req.Closed, req.RejectedBy, req.RejectReason = ReqRejected, now, out.detail["by"], reason
-		out.mails = append(out.mails, Mail{Kind: MailRejected, To: req.Email, Name: req.Name, Account: req.Email, Request: req.ID,
-			Role: req.Role, Reason: reason, By: []string{req.RejectedBy}, At: now})
+		out.mails = append(out.mails, req.rejected())
 		return nil
 	})
 }
 
 // Sweep does what time does: applications nobody confirmed are dropped
-// after a day, applications nobody decided expire after seven, accounts
-// nobody activated are removed after thirty, and used-up codes go.
+// after a day, applications and changes nobody decided expire after
+// seven, accounts nobody activated are removed after thirty, mails that
+// never left are marked as failed, and used-up codes go.
 // It reports how many things it changed.
 func (d *Directory) Sweep(a kms.Actor) (int, error) {
 	d.mu.Lock()
@@ -618,9 +629,9 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 				n["expired"]++
 				if apply {
 					r.State, r.Closed = ReqExpired, now
-					out.mails = append(out.mails, Mail{Kind: MailExpired, To: r.Email, Name: r.Name, Account: r.Email, Request: r.ID, At: now})
+					out.mails = append(out.mails, r.expired(r.Email))
 					for _, ap := range as {
-						out.mails = append(out.mails, Mail{Kind: MailExpired, To: ap.Email, Name: r.Name, Account: r.Email, Request: r.ID, At: now})
+						out.mails = append(out.mails, r.expired(ap.Email))
 					}
 					return put(tx, storage.BucketRequests, key, r)
 				}
@@ -630,8 +641,57 @@ func (d *Directory) Sweep(a kms.Actor) (int, error) {
 		if err != nil {
 			return err
 		}
+		err = each(tx, storage.BucketChanges, "C-", func(key string, c *change) error {
+			if c.State != ReqPending || now.Before(c.Expires) {
+				return nil
+			}
+			n["changes-expired"]++
+			if !apply {
+				return nil
+			}
+			c.State, c.Closed = ReqExpired, now
+			subj, err := get[account](tx, storage.BucketAccounts, c.Subject)
+			if err == ErrNotFound {
+				subj = &account{Email: c.Subject}
+			} else if err != nil {
+				return err
+			}
+			out.mails = append(out.mails, c.results(subj, true)...)
+			return put(tx, storage.BucketChanges, key, c)
+		})
+		if err != nil {
+			return err
+		}
+		// A mail that has been on its way this long was in the memory of a
+		// key node that has stopped since, or was dropped. It is marked as
+		// failed, so that the screen shows it and it can be sent again.
+		var lost []Delivery
+		err = each(tx, storage.BucketAcctAux, auxMail, func(key string, dl *Delivery) error {
+			if (dl.State != MailQueued && dl.State != MailRetrying) || now.Sub(dl.At) < MailLostAfter {
+				return nil
+			}
+			n["mails-lost"]++
+			if !apply {
+				return nil
+			}
+			lost = append(lost, *dl)
+			dl.State, dl.At = MailFailed, now
+			return put(tx, storage.BucketAcctAux, key, dl)
+		})
+		if err != nil {
+			return err
+		}
+		for _, dl := range lost {
+			notices, err := undelivered(tx, dl.Request, dl.Kind, now)
+			if err != nil {
+				return err
+			}
+			out.mails = append(out.mails, notices...)
+		}
 		err = each(tx, storage.BucketAccounts, "", func(key string, acct *account) error {
-			if acct.State == StateActivating && now.Sub(acct.Created) >= ActivationWindow {
+			// An account whose MFA was reset waits for activation again; it
+			// was in use before and is not removed.
+			if acct.State == StateActivating && acct.Activated.IsZero() && now.Sub(acct.Created) >= ActivationWindow {
 				n["not-activated"]++
 				del = append(del, [2]string{storage.BucketAccounts, key})
 				if acct.ActivationID != "" {

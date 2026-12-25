@@ -66,6 +66,10 @@ type Config struct {
 	Wait func(try int) time.Duration
 	Now  func() time.Time
 	Logf func(format string, args ...any)
+	// Report is told what became of each mail: account.MailRetrying after
+	// a try that failed with another to follow, account.MailSent, or
+	// account.MailFailed. Nil means nobody is told.
+	Report func(msg account.Mail, state string, tries int)
 }
 
 // Mailer sends mails one at a time.
@@ -125,6 +129,9 @@ func New(cfg Config) (*Mailer, error) {
 	if m.cfg.Logf == nil {
 		m.cfg.Logf = func(string, ...any) {}
 	}
+	if m.cfg.Report == nil {
+		m.cfg.Report = func(account.Mail, string, int) {}
+	}
 	return m, nil
 }
 
@@ -137,6 +144,9 @@ func (m *Mailer) Send(msg account.Mail) {
 	default:
 		m.record("mail.dropped", msg, audit.OutcomeError, "too many mails are waiting")
 		m.cfg.Logf("mail: dropped a %s mail: too many are waiting", msg.Kind)
+		// Told from another goroutine: whoever calls Send may hold what
+		// the report needs.
+		go m.cfg.Report(msg, account.MailFailed, 0)
 	}
 }
 
@@ -158,11 +168,13 @@ func (m *Mailer) Run(ctx context.Context) {
 func (m *Mailer) deliver(ctx context.Context, msg account.Mail) {
 	if err := m.record("mail.send", msg, audit.OutcomeOK, ""); err != nil {
 		m.cfg.Logf("mail: a %s mail was not sent: the audit log cannot be written: %v", msg.Kind, err)
+		m.cfg.Report(msg, account.MailFailed, 0)
 		return
 	}
 	var err error
 	for try := 1; try <= Tries; try++ {
 		if try > 1 {
+			m.cfg.Report(msg, account.MailRetrying, try-1)
 			select {
 			case <-ctx.Done():
 				return
@@ -170,11 +182,13 @@ func (m *Mailer) deliver(ctx context.Context, msg account.Mail) {
 			}
 		}
 		if err = m.sendOnce(ctx, msg); err == nil {
+			m.cfg.Report(msg, account.MailSent, try)
 			return
 		}
 		m.cfg.Logf("mail: %s mail, try %d of %d: %v", msg.Kind, try, Tries, err)
 	}
 	m.record("mail.failed", msg, audit.OutcomeError, err.Error())
+	m.cfg.Report(msg, account.MailFailed, Tries)
 }
 
 func (m *Mailer) record(action string, msg account.Mail, outcome, reason string) error {

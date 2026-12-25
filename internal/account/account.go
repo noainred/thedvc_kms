@@ -259,6 +259,7 @@ type account struct {
 	LockReason string    `json:"lock_reason,omitempty"`
 	Request    string    `json:"request"` // R-number, or "setup"
 	ApprovedBy []string  `json:"approved_by,omitempty"`
+	ResetBy    []string  `json:"reset_by,omitempty"` // who approved an MFA reset that is not finished
 	Created    time.Time `json:"created"`
 	Activated  time.Time `json:"activated,omitempty"`
 	LastLogin  time.Time `json:"last_login,omitempty"`
@@ -272,6 +273,34 @@ type account struct {
 	ActivationID string    `json:"activation_id,omitempty"`
 	Failures     int       `json:"failures,omitempty"`
 	LockedUntil  time.Time `json:"locked_until,omitempty"`
+
+	OTPSet       time.Time   `json:"otp_set,omitempty"`       // when the OTP in use was registered
+	RecoverySet  time.Time   `json:"recovery_set,omitempty"`  // when the recovery codes were issued
+	PendingUntil time.Time   `json:"pending_until,omitempty"` // a new OTP being registered from the settings page
+	PendingBy    string      `json:"pending_by,omitempty"`    // the session that is registering it
+	PendingTries int         `json:"pending_tries,omitempty"`
+	Recent       []AuthEvent `json:"recent,omitempty"`
+}
+
+// AuthEvent is one time an account proved, or failed to prove, who it
+// is. Its owner is shown the last ones, so that a try that was not
+// theirs is noticed by the one person who can tell.
+type AuthEvent struct {
+	At   time.Time `json:"at"`
+	What string    `json:"what"`           // the action of the audit record: account.login, account.request.approve, …
+	How  string    `json:"how"`            // password, otp, otp+mail, otp+recovery
+	From string    `json:"from,omitempty"` // the address it came from
+	OK   bool      `json:"ok"`
+}
+
+// How many an account keeps. The audit log keeps them all.
+const recentEvents = 10
+
+func (a *account) note(e AuthEvent) {
+	a.Recent = append(a.Recent, e)
+	if n := len(a.Recent); n > recentEvents {
+		a.Recent = append([]AuthEvent{}, a.Recent[n-recentEvents:]...)
+	}
 }
 
 // AccountInfo is what the screens see of an account.
@@ -285,7 +314,9 @@ type AccountInfo struct {
 	Approver    bool
 	State       string
 	LockReason  string
-	Recovery    int // recovery codes left
+	Recovery    int  // recovery codes left
+	MFA         bool // an OTP is set up
+	Created     time.Time
 	LastLogin   time.Time
 	LockedUntil time.Time
 }
@@ -294,7 +325,8 @@ func (a *account) info() AccountInfo {
 	return AccountInfo{
 		Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP,
 		Roles: append([]string{}, a.Roles...), Approver: a.Approver, State: a.State,
-		LockReason: a.LockReason, Recovery: a.RecoveryLeft, LastLogin: a.LastLogin, LockedUntil: a.LockedUntil,
+		LockReason: a.LockReason, Recovery: a.RecoveryLeft, MFA: a.OTP != "", Created: a.Created,
+		LastLogin: a.LastLogin, LockedUntil: a.LockedUntil,
 	}
 }
 
@@ -361,6 +393,7 @@ type RequestInfo struct {
 	// Warnings are for the approvers to weigh: the IP is used by another
 	// account, or lies outside the management networks.
 	Warnings []string
+	Mails    []Delivery // how its mails fared
 }
 
 // Receipt is what an applicant sees once the application is received.
@@ -567,6 +600,18 @@ func (d *Directory) change(a kms.Actor, fn func(tx *storage.Tx) (outcome, error)
 		var err error
 		if out, err = fn(tx); err != nil {
 			return err
+		}
+		// A mail of a request is noted as on its way in the transaction
+		// that decides it is sent: if the key node stops before the mail
+		// is out, the note is what remains of it.
+		if err := queue(tx, out.mails, d.now().UTC()); err != nil {
+			return err
+		}
+		if a.From != "" && out.detail["from"] == "" {
+			if out.detail == nil {
+				out.detail = map[string]string{}
+			}
+			out.detail["from"] = a.From
 		}
 		ev := audit.Event{Actor: a.Name, Source: a.Source, Action: out.action, Target: out.target, Outcome: audit.OutcomeOK, Detail: out.detail}
 		if out.result != nil || out.denied {

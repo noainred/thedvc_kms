@@ -20,11 +20,13 @@ func (a *account) lockedAt(now time.Time) bool { return now.Before(a.LockedUntil
 // countFailure counts one wrong password, OTP or code against an
 // account. The fifth shuts the account for fifteen minutes and tells the
 // security administrators.
-func countFailure(tx *storage.Tx, email string, now time.Time, out *outcome) error {
+func countFailure(tx *storage.Tx, email string, try AuthEvent, out *outcome) error {
 	acct, err := get[account](tx, storage.BucketAccounts, email)
 	if err != nil {
 		return err
 	}
+	now := try.At
+	acct.note(try)
 	acct.Failures++
 	out.detail["failures"] = strconv.Itoa(acct.Failures)
 	if acct.Failures >= LoginFailures {
@@ -46,11 +48,11 @@ func countFailure(tx *storage.Tx, email string, now time.Time, out *outcome) err
 // failed records a wrong try against an account and counts it. The actor
 // of the record is the node that passed the request on: nothing has
 // shown yet that the person is who the request says.
-func (d *Directory) failed(a kms.Actor, email, action, target, why string) error {
-	now := d.now().UTC()
+func (d *Directory) failed(a kms.Actor, email, action, target, how, why string) error {
+	try := AuthEvent{At: d.now().UTC(), What: action, How: how, From: a.From}
 	return d.change(a, func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: target, result: ErrCode, detail: map[string]string{"account": email, "reason": why}}
-		return out, countFailure(tx, email, now, &out)
+		return out, countFailure(tx, email, try, &out)
 	})
 }
 
@@ -94,14 +96,15 @@ func (d *Directory) reauth(a kms.Actor, email, otp, action, target string, allow
 	defer wipe(seed)
 	step, ok := matchOTP(seed, strings.TrimSpace(otp), now, acct.OTPStep)
 	if !ok {
-		return nil, 0, d.failed(a, email, action, target, "wrong OTP")
+		return nil, 0, d.failed(a, email, action, target, "otp", "wrong OTP")
 	}
 	return acct, step, nil
 }
 
 // accepted stores an OTP step as used, so that the same code is refused
-// from then on, and clears the count of wrong tries.
-func accepted(tx *storage.Tx, email string, step int64) error {
+// from then on, clears the count of wrong tries, and notes what the OTP
+// was used for.
+func accepted(tx *storage.Tx, email string, step int64, use AuthEvent) error {
 	acct, err := get[account](tx, storage.BucketAccounts, email)
 	if err != nil {
 		return err
@@ -110,6 +113,8 @@ func accepted(tx *storage.Tx, email string, step int64) error {
 		return fmt.Errorf("%w: that OTP was used already", ErrCode)
 	}
 	acct.OTPStep, acct.Failures = step, 0
+	use.OK = true
+	acct.note(use)
 	return put(tx, storage.BucketAccounts, email, acct)
 }
 
@@ -236,15 +241,7 @@ func (d *Directory) ActivationFinish(a kms.Actor, code, password, otp string) ([
 	if err != nil {
 		return nil, err
 	}
-	var shown, plain []string
-	for i := 0; i < RecoveryCodes; i++ {
-		rc, err := d.letters(10)
-		if err != nil {
-			return nil, err
-		}
-		shown, plain = append(shown, group(rc)), append(plain, rc)
-	}
-	rcCipher, err := d.sealRecovery(a, act.Email, plain)
+	shown, rcCipher, err := d.recoveryCodes(a, act.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -254,10 +251,18 @@ func (d *Directory) ActivationFinish(a kms.Actor, code, password, otp string) ([
 			return outcome{}, err
 		}
 		acct.Password, acct.OTP, acct.OTPStep, acct.PendingOTP = pwCipher, otpCipher, step, ""
-		acct.Recovery, acct.RecoveryLeft, acct.ActivationID = rcCipher, len(plain), ""
+		acct.Recovery, acct.RecoveryLeft, acct.ActivationID = rcCipher, len(shown), ""
+		acct.OTPSet, acct.RecoverySet = now, now
 		acct.State, acct.Activated = StateActivated, now
 		out := outcome{action: action, target: act.Email, detail: map[string]string{"ip": acct.IP}}
-		for _, to := range append([]string{acct.Email}, acct.ApprovedBy...) {
+		// After an MFA reset, those who approved the reset are told, not
+		// those who approved the account long ago.
+		tell := acct.ApprovedBy
+		if len(acct.ResetBy) > 0 {
+			tell, acct.ResetBy = acct.ResetBy, nil
+			out.detail["note"] = "after an MFA reset"
+		}
+		for _, to := range append([]string{acct.Email}, tell...) {
 			out.mails = append(out.mails, Mail{Kind: MailActivated, To: to, Name: acct.Name, Account: acct.Email, At: now})
 		}
 		if err := tx.Delete(storage.BucketAcctAux, auxActivation+id); err != nil {
@@ -353,7 +358,13 @@ func (d *Directory) ResendActivation(a kms.Actor, by, email string) error {
 		if err := putActivation(tx, acct, is); err != nil {
 			return outcome{}, err
 		}
-		out.mails = []Mail{{Kind: MailActivationCode, To: email, Name: acct.Name, Account: email, Code: is.code, TTL: ActivationTTL, At: now}}
+		m := Mail{Kind: MailActivationCode, To: email, Name: acct.Name, Account: email, Code: is.code, TTL: ActivationTTL, At: now}
+		if strings.HasPrefix(acct.Request, "R-") {
+			// Followed with the application it belongs to, so that the
+			// screen shows whether this code went out.
+			m.Request = acct.Request
+		}
+		out.mails = []Mail{m}
 		return out, put(tx, storage.BucketAccounts, email, acct)
 	})
 }
@@ -414,7 +425,7 @@ func (d *Directory) Unlock(a kms.Actor, approver, otp, email string) error {
 	}
 	return d.change(as(a, who.Email), func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: action, target: email, detail: map[string]string{"by": who.Email}}
-		if err := accepted(tx, who.Email, step); err != nil {
+		if err := accepted(tx, who.Email, step, AuthEvent{At: d.now().UTC(), What: action, How: "otp", From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		acct, err := get[account](tx, storage.BucketAccounts, email)
@@ -467,6 +478,7 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		return "", invalid("%q is not a way in", door)
 	}
 	src := sourceOf(source)
+	a.From = src
 	// What was typed as the address goes into the record only if it is
 	// one. People type passwords into the wrong box.
 	target := "(not a mail address)"
@@ -537,7 +549,7 @@ func (d *Directory) LoginStart(a kms.Actor, door, email, password, source string
 		case !right:
 			out.denied = true
 			out.detail["reason"] = "wrong password"
-			if err := countFailure(tx, email, now, &out); err != nil {
+			if err := countFailure(tx, email, AuthEvent{At: now, What: "account.login", How: "password", From: src}, &out); err != nil {
 				return outcome{}, err
 			}
 		default:
@@ -565,6 +577,7 @@ func (d *Directory) LoginResend(a kms.Actor, tk, source string) error {
 		return err
 	}
 	now := d.now().UTC()
+	a.From = sourceOf(source)
 	key := auxTicket + keyOf(tk)
 	return d.change(a, func(tx *storage.Tx) (outcome, error) {
 		out := outcome{action: "account.login.resend"}
@@ -600,6 +613,11 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 	const action = "account.login"
 	if (mailCode == "") == (recovery == "") {
 		return Identity{}, invalid("give the mail code or a recovery code, one of the two")
+	}
+	a.From = sourceOf(source)
+	how := "otp+mail"
+	if mailCode == "" {
+		how = "otp+recovery"
 	}
 	key := auxTicket + keyOf(tk)
 	var t *ticket
@@ -683,7 +701,7 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 		}
 	}
 	if !otpOK || !second {
-		return Identity{}, d.failed(a, acct.Email, action, acct.Email, "wrong OTP or code")
+		return Identity{}, d.failed(a, acct.Email, action, acct.Email, how, "wrong OTP or code")
 	}
 	usedRecovery := mailCode == ""
 	rcCipher := acct.Recovery
@@ -694,7 +712,7 @@ func (d *Directory) LoginFinish(a kms.Actor, door, tk, otp, mailCode, recovery, 
 	}
 	var id Identity
 	err = d.change(as(a, acct.Email), func(tx *storage.Tx) (outcome, error) {
-		if err := accepted(tx, acct.Email, step); err != nil {
+		if err := accepted(tx, acct.Email, step, AuthEvent{At: now, What: action, How: how, From: a.From}); err != nil {
 			return outcome{}, err
 		}
 		acct, err := get[account](tx, storage.BucketAccounts, acct.Email)

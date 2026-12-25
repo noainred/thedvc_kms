@@ -32,7 +32,7 @@ func (stub) Session(_ context.Context, p keyclient.Person) (keyclient.Identity, 
 	return keyclient.Identity{Email: "park.sec@corp.example", Roles: []string{"security"}, Approver: true}, nil
 }
 func (stub) Logout(context.Context, string) error { return nil }
-func (stub) Requests(context.Context) ([]keyclient.Request, int, error) {
+func (stub) Requests(context.Context, keyclient.Person) ([]keyclient.Request, int, error) {
 	at := time.Date(2026, 12, 24, 9, 20, 0, 0, time.UTC)
 	return []keyclient.Request{
 		{ID: "R-0031", Email: "han.dr@corp.example", Name: `한<b>사용`, Dept: `"><script>alert(1)</script>`, Phone: "02-555-0131", IP: "10.20.2.31",
@@ -42,8 +42,10 @@ func (stub) Requests(context.Context) ([]keyclient.Request, int, error) {
 		{ID: "R-0029", Email: "kang.dev@corp.example", Role: "nobody", State: "expired", Received: at, Expires: at},
 	}, 1, nil
 }
-func (stub) Accounts(context.Context) ([]keyclient.Account, error)  { return nil, nil }
-func (stub) Approvers(context.Context) ([]keyclient.Contact, error) { return nil, nil }
+func (stub) Accounts(context.Context, keyclient.Person) ([]keyclient.Account, error) { return nil, nil }
+func (stub) Approvers(context.Context, keyclient.Person) ([]keyclient.Contact, error) {
+	return nil, nil
+}
 func (stub) Approve(context.Context, keyclient.Person, string, string) (keyclient.Request, error) {
 	return keyclient.Request{}, errRefused
 }

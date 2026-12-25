@@ -16,7 +16,9 @@ import (
 func start(t *testing.T) *kmstest.Node {
 	return kmstest.Start(t,
 		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}},
-		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"})
+		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"},
+		api.Client{Name: "gate-kr-02", Door: "console",
+			Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsSelf, api.PermAccountsDecide, api.PermAccountsManage}})
 }
 
 func client(t *testing.T, n *kmstest.Node, name string) *keyclient.Client {
