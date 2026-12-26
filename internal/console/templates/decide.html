@@ -1,0 +1,13 @@
+{{define "body"}}{{if .Reject}}<div><h1>거부 확인</h1><p class="lead">아래 {{.Thing}}을 거부합니다. 사유는 {{.Told}}에게 메일로 갑니다. 한 명이 거부하면 {{.Thing}}은 끝납니다.</p></div>
+{{else}}<div><h1>승인 확인</h1><p class="lead">아래 {{.Thing}}을 승인합니다. 결재할 때마다 OTP로 본인을 다시 확인합니다.</p></div>
+{{end}}{{template "alert" .}}
+<div class="sum">
+{{range .Rows}}<div class="line"><span class="k">{{.K}}</span><span class="v{{if .Mono}} mono{{end}}">{{.V}}</span></div>
+{{end}}</div>
+<form class="form" method="post" action="/requests/{{.ID}}/{{if .Reject}}reject{{else}}approve{{end}}">
+<input type="hidden" name="confirm" value="1">
+{{if .Reject}}<div class="fld"><label for="why">거부 사유 ({{.Told}}에게 전달됨)</label><textarea class="in" id="why" name="reason" rows="3" maxlength="200" required{{if eq .Bad "reason"}} aria-invalid="true"{{end}}>{{.Reason}}</textarea></div>
+{{end}}<div class="fld"><label for="otp">OTP 6자리</label><input class="in" id="otp" name="otp" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus{{if eq .Bad "otp"}} aria-invalid="true"{{end}}><span class="hint">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<button class="btn{{if .Reject}} danger{{end}}" type="submit">{{if .Reject}}거부{{else}}승인{{end}}</button>
+</form>
+<a class="linkbtn" href="/requests?id={{.ID}}">결재 목록으로 돌아가기</a>{{end}}

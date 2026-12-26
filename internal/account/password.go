@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"time"
 	"unicode"
 
 	"golang.org/x/crypto/argon2"
@@ -52,6 +53,32 @@ func CheckPassword(pw string) error {
 }
 
 type kdf func(password, salt []byte) []byte
+
+// At most this many logins are worked through at once at one door, and one
+// that has waited this long for its turn is turned away. Each takes 64 MiB
+// and four cores for a moment. The doors are kept apart because everybody
+// on the network reaches the portal's: a crowd there does not keep an
+// approver from logging in to the console.
+const (
+	loginsAtOnce = 4
+	loginWait    = 4 * time.Second
+)
+
+// gate lets so many in at once as it is long.
+type gate chan struct{}
+
+func (g gate) enter() bool {
+	t := time.NewTimer(loginWait)
+	defer t.Stop()
+	select {
+	case g <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+func (g gate) leave() { <-g }
 
 func argon(password, salt []byte) []byte {
 	return argon2.IDKey(password, salt, kdfTime, kdfMemory, kdfThreads, kdfOut)

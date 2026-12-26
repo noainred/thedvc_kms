@@ -1,0 +1,24 @@
+/* What only the management console has: its menus and the pages of its
+   own boards. The rest is in the common sheet. */
+.areas{display:flex;flex-wrap:wrap;gap:8px}
+.area{display:inline-flex;align-items:center;height:44px;padding:0 16px;border-radius:8px;font-size:14px;font-weight:500;background:#F3F4F6;color:#374151}
+.area.on{background:#1D4ED8;color:#FFFFFF}
+.menuline{border-top:1px solid #EEF0F4}
+.menu{max-width:1280px;margin:0 auto;padding:0 32px;box-sizing:border-box;display:flex;flex-wrap:wrap;gap:0 24px}
+.menu a,.menu span{display:inline-flex;align-items:center;height:44px;padding:0 4px;font-size:14px;color:#4B5563;font-weight:500;border-bottom:2px solid transparent}
+.menu .on{color:#161A22;font-weight:700;border-bottom-color:#1D4ED8}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
+.stat{background:#FFFFFF;border:1px solid #DFE3EA;border-radius:12px;padding:20px}
+.stat .l,.stat .s{font-size:13px;color:#4B5563}
+.stat .n{font-size:28px;font-weight:700;margin-top:4px}
+.stat .s{margin-top:4px}
+.w1120{min-width:1120px}
+.w1060{min-width:1060px}
+.btn.danger{border-color:#B91C1C;background:#B91C1C}
+.w1140{min-width:1140px}
+.steps{display:flex;flex-wrap:wrap;gap:8px}
+.steps form{margin:0}
+.howto{margin:0;padding-left:20px;font-size:14px;line-height:1.7;color:#374151}
+.opts{display:flex;flex-direction:column;border:1px solid #9CA3AF;border-radius:8px;margin:0;padding:8px 12px 12px;min-width:0}
+.opts legend{font-size:13px;font-weight:500;padding:0 4px}
+.opts[aria-invalid=true]{border-color:#B91C1C}

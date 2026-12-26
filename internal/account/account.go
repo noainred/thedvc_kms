@@ -27,10 +27,13 @@ import (
 	"io"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
@@ -77,7 +80,8 @@ const (
 	RequestTTL       = 7 * 24 * time.Hour
 	ActivationTTL    = 24 * time.Hour
 	ActivationWindow = 30 * 24 * time.Hour
-	SignupsPerDay    = 3
+	SignupsPerDay    = 3  // for one mail address, from one PC
+	SignupsToOne     = 12 // for one mail address, from all of them
 	LoginFailures    = 5
 	LockFor          = 15 * time.Minute
 	RecoveryCodes    = 6
@@ -118,7 +122,8 @@ func invalidAs(reason, format string, args ...any) error {
 
 // Reason names what was wrong with what a person typed: "email",
 // "email.domain", "phone", "ip", "role", "password", "mismatch" for a
-// code, password or OTP that did not match, or a field with
+// code, password or OTP that did not match, "session" for a login that
+// is no longer good, or a field with
 // what was wrong with it, as "name.required", "reason.long",
 // "department.characters". It is empty when the error has no such name.
 // The names are part of the key API: a screen turns them into its text.
@@ -131,6 +136,8 @@ func Reason(err error) string {
 		return "password"
 	case errors.Is(err, ErrCode):
 		return "mismatch"
+	case errors.Is(err, ErrNoSession):
+		return "session"
 	}
 	return ""
 }
@@ -139,6 +146,16 @@ func Reason(err error) string {
 type Keys interface {
 	Encrypt(a kms.Actor, name string, plaintext []byte, ctx map[string]string) (string, error)
 	Decrypt(a kms.Actor, name, ciphertext string, ctx map[string]string) ([]byte, error)
+	// Quorum fails unless the shares are enough of the key node's key
+	// shares. What for is part of the record.
+	Quorum(a kms.Actor, purpose string, shares [][]byte) error
+	RootKey() (kms.RootKey, error)
+	BeginRekey(a kms.Actor, r kms.Rekey) (kms.Handover, error)
+	HandedOver(id string) (holders, by []string, err error)
+	FinishHandover(a kms.Actor, id, what string) error
+	DropHandover(a kms.Actor, id string) error
+	StopHandover(a kms.Actor, reason string) (bool, error)
+	Status() kms.Status
 }
 
 // Mailer takes the mails the directory wants sent. Send must not block
@@ -180,6 +197,10 @@ type Directory struct {
 	now     func() time.Time
 	rand    io.Reader
 	kdf     kdf
+	nodes   map[string]*fwNode // the gate nodes' firewalls, as they were last heard from
+	begun   map[string]int     // logins taken in and not judged yet, by sourceKey
+	strays  map[string]*stray  // sessions that came to the wrong door, by key
+	hashing map[string]gate    // passwords being worked through, by door
 }
 
 // New opens the directory on the key node's store.
@@ -190,7 +211,8 @@ func New(cfg Config) (*Directory, error) {
 	d := &Directory{
 		store: cfg.Store, log: cfg.Audit, keys: cfg.Keys, mail: cfg.Mail,
 		domains: map[string]bool{}, nets: cfg.ManagementNets, issuer: cfg.Issuer,
-		now: cfg.Now, rand: cfg.Rand, kdf: argon,
+		now: cfg.Now, rand: cfg.Rand, kdf: argon, nodes: map[string]*fwNode{}, begun: map[string]int{}, strays: map[string]*stray{},
+		hashing: map[string]gate{DoorPortal: make(gate, loginsAtOnce), DoorConsole: make(gate, loginsAtOnce)},
 	}
 	for _, dom := range cfg.Domains {
 		dom = strings.ToLower(strings.TrimSpace(dom))
@@ -254,8 +276,9 @@ type account struct {
 	State      string    `json:"state"`
 	Before     string    `json:"before,omitempty"` // state to return to when unlocked
 	LockReason string    `json:"lock_reason,omitempty"`
-	Request    string    `json:"request"` // R-number, or "setup"
+	Request    string    `json:"request"` // R-number, or bySetup
 	ApprovedBy []string  `json:"approved_by,omitempty"`
+	ResetBy    []string  `json:"reset_by,omitempty"` // who is told when an MFA reset is finished: those who approved it
 	Created    time.Time `json:"created"`
 	Activated  time.Time `json:"activated,omitempty"`
 	LastLogin  time.Time `json:"last_login,omitempty"`
@@ -269,6 +292,37 @@ type account struct {
 	ActivationID string    `json:"activation_id,omitempty"`
 	Failures     int       `json:"failures,omitempty"`
 	LockedUntil  time.Time `json:"locked_until,omitempty"`
+	Seats        []seat    `json:"seats,omitempty"` // addresses it logged in from lately
+
+	PasswordSet  time.Time   `json:"password_set,omitempty"`  // when the password in use was chosen
+	OTPSet       time.Time   `json:"otp_set,omitempty"`       // when the OTP in use was registered
+	RecoverySet  time.Time   `json:"recovery_set,omitempty"`  // when the recovery codes were issued
+	PendingUntil time.Time   `json:"pending_until,omitempty"` // a new OTP being registered from the settings page
+	PendingBy    string      `json:"pending_by,omitempty"`    // the session that is registering it
+	PendingTries int         `json:"pending_tries,omitempty"`
+	Recent       []AuthEvent `json:"recent,omitempty"`
+}
+
+// AuthEvent is one time an account proved, or failed to prove, who it
+// is. Its owner is shown the last ones, so that a try that was not
+// theirs is noticed by the one person who can tell.
+type AuthEvent struct {
+	At    time.Time `json:"at"`
+	What  string    `json:"what"`            // the action of the audit record: account.login, account.request.approve, …
+	About string    `json:"about,omitempty"` // what an OTP was asked for again for: the number of a request, or an account
+	How   string    `json:"how"`             // password, otp, otp+mail, otp+recovery, password+otp
+	From  string    `json:"from,omitempty"`  // the address it came from
+	OK    bool      `json:"ok"`
+}
+
+// How many an account keeps. The audit log keeps them all.
+const recentEvents = 10
+
+func (a *account) note(e AuthEvent) {
+	a.Recent = append(a.Recent, e)
+	if n := len(a.Recent); n > recentEvents {
+		a.Recent = append([]AuthEvent{}, a.Recent[n-recentEvents:]...)
+	}
 }
 
 // AccountInfo is what the screens see of an account.
@@ -282,16 +336,26 @@ type AccountInfo struct {
 	Approver    bool
 	State       string
 	LockReason  string
-	Recovery    int // recovery codes left
+	Recovery    int  // recovery codes left
+	MFA         bool // an OTP is set up
+	Created     time.Time
 	LastLogin   time.Time
 	LockedUntil time.Time
+	Shut        []Shut   // addresses it takes no password from for a while
+	Opens       []string // the closed doors it has business at: DoorDevices, DoorConsole
+	Share       int      // number of the key share its owner keeps, 0 for none, ShareUnknown
 }
+
+// ShareUnknown is the Share of every account while nobody has said who
+// keeps the key shares.
+const ShareUnknown = -1
 
 func (a *account) info() AccountInfo {
 	return AccountInfo{
 		Email: a.Email, Name: a.Name, Dept: a.Dept, Phone: a.Phone, IP: a.IP,
 		Roles: append([]string{}, a.Roles...), Approver: a.Approver, State: a.State,
-		LockReason: a.LockReason, Recovery: a.RecoveryLeft, LastLogin: a.LastLogin, LockedUntil: a.LockedUntil,
+		LockReason: a.LockReason, Recovery: a.RecoveryLeft, MFA: a.OTP != "", Created: a.Created,
+		LastLogin: a.LastLogin, LockedUntil: a.LockedUntil, Opens: a.opens(),
 	}
 }
 
@@ -358,6 +422,7 @@ type RequestInfo struct {
 	// Warnings are for the approvers to weigh: the IP is used by another
 	// account, or lies outside the management networks.
 	Warnings []string
+	Mails    []Delivery // how its mails fared
 }
 
 // Receipt is what an applicant sees once the application is received.
@@ -371,8 +436,11 @@ type Receipt struct {
 
 // Doors a login comes in by.
 const (
-	DoorPortal  = "portal"  // the account pages: from any address
-	DoorConsole = "console" // device access: only from the account's own IP
+	DoorPortal = "portal" // the account pages: from any address
+	// The management console: only from the account's own IP, and only
+	// for an account with a role there or the approval right. The door
+	// to the devices comes with device access; it is not built.
+	DoorConsole = "console"
 )
 
 // Identity is who logged in.
@@ -384,6 +452,8 @@ type Identity struct {
 	Approver   bool
 	IP         string
 	FirstLogin bool
+	Session    string    // the token of the session, at a login only
+	Until      time.Time // when the session ends if it is not used again
 }
 
 type activation struct {
@@ -411,9 +481,14 @@ const (
 	auxTicket     = "ticket/"
 )
 
+// bySetup stands where the number of an application would, in the account
+// of a first administrator.
+const bySetup = "setup"
+
 var (
 	domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-	localRE  = regexp.MustCompile(`^[a-z0-9]([a-z0-9._+-]{0,62}[a-z0-9])?$`)
+	localRE  = regexp.MustCompile(`^[a-z0-9_+-]+(\.[a-z0-9_+-]+)*$`)
+	linkRE   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:`)
 	phoneRE  = regexp.MustCompile(`^\+?[0-9][0-9 -]{5,30}$`)
 )
 
@@ -422,7 +497,7 @@ var (
 func normEmail(s string) (email, domain string, err error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	local, dom, ok := strings.Cut(s, "@")
-	if !ok || len(s) > 254 || !localRE.MatchString(local) || !domainRE.MatchString(dom) {
+	if !ok || len(s) > 254 || len(local) > 64 || !localRE.MatchString(local) || !domainRE.MatchString(dom) {
 		return "", "", invalidAs("email", "that is not a mail address")
 	}
 	return s, dom, nil
@@ -441,21 +516,32 @@ func (d *Directory) CompanyAddress(s string) (string, error) {
 	return email, nil
 }
 
-// text checks a line a person typed: not empty unless allowed, not long,
-// no control characters.
+// text checks a line a person typed: not empty unless allowed, no more
+// than max letters, nothing that does not show, and no web address.
+//
+// Most of these lines are read by somebody else, in a mail of this
+// product or on the page where they decide. A character that turns the
+// writing direction or breaks the line makes such a text say something it
+// does not, and a link in one would come with this product's name on it.
 func text(field, s string, max int, required bool) (string, error) {
 	s = strings.TrimSpace(s)
 	name := strings.TrimPrefix(field, "the ")
 	if s == "" && required {
 		return "", invalidAs(name+".required", "%s is required", field)
 	}
-	if len(s) > max {
+	if utf8.RuneCountInString(s) > max {
 		return "", invalidAs(name+".long", "%s is too long", field)
 	}
+	if !utf8.ValidString(s) {
+		return "", invalidAs(name+".characters", "%s has characters that cannot be used", field)
+	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) {
 			return "", invalidAs(name+".characters", "%s has characters that cannot be used", field)
 		}
+	}
+	if linkRE.MatchString(s) {
+		return "", invalidAs(name+".link", "%s has a web address in it", field)
 	}
 	return s, nil
 }
@@ -560,6 +646,18 @@ func (d *Directory) change(a kms.Actor, fn func(tx *storage.Tx) (outcome, error)
 		if out, err = fn(tx); err != nil {
 			return err
 		}
+		// A mail of a request is noted as on its way in the transaction
+		// that decides it is sent: if the key node stops before the mail
+		// is out, the note is what remains of it.
+		if err := queue(tx, out.mails, d.now().UTC()); err != nil {
+			return err
+		}
+		if a.From != "" && out.detail["from"] == "" {
+			if out.detail == nil {
+				out.detail = map[string]string{}
+			}
+			out.detail["from"] = a.From
+		}
 		ev := audit.Event{Actor: a.Name, Source: a.Source, Action: out.action, Target: out.target, Outcome: audit.OutcomeOK, Detail: out.detail}
 		if out.result != nil || out.denied {
 			ev.Outcome = audit.OutcomeDenied
@@ -573,7 +671,7 @@ func (d *Directory) change(a kms.Actor, fn func(tx *storage.Tx) (outcome, error)
 	if err != nil {
 		if recorded {
 			// The record says it happened and the store says it did not.
-			d.log.Append(audit.Event{Actor: a.Name, Source: a.Source, Action: out.action + ".reverted", Target: out.target,
+			d.log.Append(audit.Event{Actor: a.Name, Source: a.Source, Action: storage.Undone(out.action, err), Target: out.target,
 				Outcome: audit.OutcomeError, Detail: map[string]string{"error": err.Error()}})
 		}
 		return err
@@ -676,31 +774,25 @@ func (d *Directory) Approvers() ([]Contact, error) {
 // Accounts lists every account, by mail address.
 func (d *Directory) Accounts() ([]AccountInfo, error) {
 	var out []AccountInfo
-	err := d.store.View(func(tx *storage.Tx) error {
-		return each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
-			out = append(out, a.info())
-			return nil
-		})
-	})
-	return out, err
-}
-
-// AllowedIPs returns the addresses the firewalls are to let in: those of
-// the accounts that have been activated and are not locked.
-func (d *Directory) AllowedIPs() ([]string, error) {
-	seen := map[string]bool{}
-	err := d.store.View(func(tx *storage.Tx) error {
-		return each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
-			if a.usable() {
-				seen[a.IP] = true
-			}
-			return nil
-		})
-	})
-	out := make([]string, 0, len(seen))
-	for ip := range seen {
-		out = append(out, ip)
+	root, err := d.keys.RootKey()
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(out)
+	err = d.store.View(func(tx *storage.Tx) error {
+		shut, err := shuts(tx, d.now().UTC())
+		if err != nil {
+			return err
+		}
+		return each(tx, storage.BucketAccounts, "", func(_ string, a *account) error {
+			info := a.info()
+			info.Shut = shut[a.Email]
+			info.Share = ShareUnknown
+			if len(root.Holders) > 0 {
+				info.Share = 1 + slices.Index(root.Holders, a.Email)
+			}
+			out = append(out, info)
+			return nil
+		})
+	})
 	return out, err
 }

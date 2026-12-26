@@ -1,0 +1,13 @@
+{{define "body"}}{{if .Recovery}}<div><h1>2단계 인증</h1><p class="lead">메일을 받을 수 없을 때는 복구 코드가 이메일 인증번호를 대신합니다. OTP는 그대로 필요합니다.</p></div>
+{{else}}<div><h1>2단계 인증</h1><p class="lead">OTP와 이메일 인증번호를 모두 입력해야 로그인됩니다.</p></div>
+{{end}}{{template "alert" .}}
+<form class="form" method="post" action="/login/code">
+{{if .Recovery}}<input type="hidden" name="with" value="recovery">
+<div class="fld"><label for="otp">OTP 6자리</label><input class="in" id="otp" name="otp" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus><span class="hint">인증 앱에 표시된 번호</span></div>
+<div class="fld"><label for="rc">복구 코드</label><input class="in mono" id="rc" name="recovery" type="text" placeholder="XXXXX-XXXXX" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" required><span class="hint">계정을 활성화할 때 받은 코드 가운데 하나 · 한 번 쓴 코드는 다시 쓸 수 없습니다</span></div>
+{{else}}<div class="fld"><label for="otp">OTP 6자리</label><input class="in" id="otp" name="otp" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus><span class="hint">인증 앱에 표시된 번호</span></div>
+<div class="fld"><label for="ec">이메일 인증번호 6자리</label><input class="in" id="ec" name="code" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required><span class="hint">계정 주소로 보냈습니다 · 5분 동안 유효</span></div>
+{{end}}<button class="btn" type="submit" name="action" value="finish">로그인</button>
+</form>
+<div class="btnrow">{{if .Recovery}}<a class="btn2 grey" href="/login/code">이메일 인증번호로 로그인</a>{{else}}<form method="post" action="/login/code"><button class="btn2" type="submit" name="action" value="resend">인증번호 다시 받기</button></form><a class="btn2 grey" href="/login/code?with=recovery">복구 코드로 로그인</a>{{end}}</div>
+<p class="note">{{if .Recovery}}둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드를 쓰면 남은 개수가 하나 줄어듭니다.{{else}}둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드는 메일을 받을 수 없을 때 이메일 인증번호를 대신합니다.{{end}}</p>{{end}}

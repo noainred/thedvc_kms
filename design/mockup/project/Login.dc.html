@@ -28,8 +28,13 @@ a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
 <div style="display: flex; flex-direction: column; gap: 6px"><label for="otp" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="otp" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호 · 보안 키(FIDO2)를 등록했다면 OTP 대신 쓸 수 있습니다</span></div>
 <div style="display: flex; flex-direction: column; gap: 6px"><label for="ec" style="font-size: 13px; font-weight: 500">이메일 인증번호 6자리</label><input id="ec" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">계정 주소로 보냈습니다 · 5분 동안 유효</span></div>
 <a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
-<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
-<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드는 메일을 받을 수 없을 때 이메일 인증번호를 대신합니다. 5분, 5번, 15분은 가정한 값입니다.</p></sc-if>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" onClick="{{ recover }}" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드는 메일을 받을 수 없을 때 이메일 인증번호를 대신합니다. 5분, 5번, 15분은 가정한 값입니다.</p></sc-if><sc-if value="{{ c }}" hint-placeholder-val="{{ false }}"><div><h1 style="margin: 0; font-size: 24px; font-weight: 700">2단계 인증</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">메일을 받을 수 없을 때는 복구 코드가 이메일 인증번호를 대신합니다. OTP는 그대로 필요합니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="otp2" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="otp2" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="rc" style="font-size: 13px; font-weight: 500">복구 코드</label><input id="rc" type="text" placeholder="XXXXX-XXXXX" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">계정을 활성화할 때 받은 코드 가운데 하나 · 한 번 쓴 코드는 다시 쓸 수 없습니다</span></div>
+<a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" onClick="{{ next }}" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">이메일 인증번호로 로그인</button></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드를 쓰면 남은 개수가 하나 줄어듭니다.</p></sc-if>
 </main>
 </div>
 </x-dc>
@@ -38,7 +43,7 @@ class Component extends DCLogic {
 state = { step: 0 };
 renderVals() {
 const s = this.state.step;
-return { a: s === 0, b: s === 1, next: () => this.setState({ step: 1 }) };
+return { a: s === 0, b: s === 1, c: s === 2, next: () => this.setState({ step: 1 }), recover: () => this.setState({ step: 2 }) };
 }
 }
 </script>

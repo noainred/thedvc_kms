@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>포털 로그인</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 700px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 16px">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">포털 · 8443</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">로그인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="pl-id" style="font-size: 13px; font-weight: 500">계정 (회사 이메일)</label><input id="pl-id" type="email" placeholder="name@[회사 도메인]" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="pl-pw" style="font-size: 13px; font-weight: 500">비밀번호</label><input id="pl-pw" type="password" placeholder="" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></div>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">다음 · 인증번호 받기</button>
+<div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #EEF0F4; padding-top: 12px"><span style="font-size: 14px; color: #4B5563">처음인가요?</span><span style="display: inline-flex; gap: 16px"><a href="Activate.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">계정 활성화</a><a href="Signup.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">계정 신청</a></span></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">포털 로그인은 내 보안 설정을 보고 바꾸는 데만 씁니다. 장비 접속(9443)과 관리 콘솔(9444)은 그 화면에서 따로 로그인합니다. 로그인은 모두 기록됩니다.</p>
+</main>
+<p style="margin: 0; width: 100%; max-width: 480px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안에는 장비 접속 화면의 로그인만 있었습니다. 장비 접속 화면은 승인된 IP에서만 열리므로, IP를 바꾸려는 사람도 들어올 수 있게 포털에 로그인을 따로 두었습니다. 모양과 2단계 인증은 같습니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":700}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

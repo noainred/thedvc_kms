@@ -145,6 +145,9 @@ func (c *Core) PutSecret(a Actor, device, account, kind string, value []byte) (S
 		rec.Versions = append(rec.Versions, secretVersion{Version: next, Created: now, By: a.Name, Cipher: cipher})
 		if n := len(rec.Versions); n > KeepSecretVersions {
 			rec.Versions = rec.Versions[n-KeepSecretVersions:]
+			if err := tx.Scrub(); err != nil {
+				return err
+			}
 		}
 		raw, err := json.Marshal(rec)
 		if err != nil {
@@ -162,7 +165,7 @@ func (c *Core) PutSecret(a Actor, device, account, kind string, value []byte) (S
 	})
 	if err != nil {
 		if recorded {
-			c.finish(a, "vault.put.reverted", target, nil, err)
+			c.finish(a, storage.Undone("vault.put", err), target, nil, err)
 			return SecretInfo{}, err
 		}
 		return fail(err)
@@ -277,7 +280,7 @@ func (c *Core) DeleteSecret(a Actor, device, account string) error {
 	})
 	if err != nil {
 		if recorded {
-			c.finish(a, "vault.delete.reverted", target, nil, err)
+			c.finish(a, storage.Undone("vault.delete", err), target, nil, err)
 			return err
 		}
 		return c.finish(a, "vault.delete", target, nil, err)
@@ -364,7 +367,7 @@ func (c *Core) RewrapSecrets(a Actor) (RewrapResult, error) {
 	})
 	if err != nil {
 		if recorded {
-			c.finish(a, "vault.rewrap.reverted", "", nil, err)
+			c.finish(a, storage.Undone("vault.rewrap", err), "", nil, err)
 		}
 		return RewrapResult{}, err
 	}

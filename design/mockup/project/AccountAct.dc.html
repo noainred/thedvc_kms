@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>계정에 대한 조치 · 사유와 OTP</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1090px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">관리 콘솔 · 9444</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">역할 변경 요청</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">바꾼 뒤에 가질 역할을 모두 고릅니다. 결재자 2명이 승인하면 바뀝니다.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">대상 계정</span><span style="text-align: right">한○○ · han.dr@[회사 도메인]</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">지금 역할</span><span style="text-align: right">운영자</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">요청하는 사람</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">park.sec</span></span></div></div>
+<fieldset style="border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px"><legend style="font-size: 13px; font-weight: 500; padding: 0 0 6px">바꾼 뒤의 역할</legend><label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox" checked style="width: 20px; height: 20px"> 장비 사용자</label><label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox" checked style="width: 20px; height: 20px"> 운영자</label><label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox" style="width: 20px; height: 20px"> 보안 관리자</label><label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox" style="width: 20px; height: 20px"> 키 관리자</label><label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox" style="width: 20px; height: 20px"> 감사자</label></fieldset>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="aa-1" style="font-size: 13px; font-weight: 500">사유</label><textarea id="aa-1" rows="3" placeholder="" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical"></textarea><span style="font-size: 12px; color: #4B5563">결재자와 감사 로그에 그대로 남습니다</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="aa-2" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="aa-2" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">변경 요청</button>
+<a href="Admins.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">사용자 목록으로 돌아가기</a>
+</main>
+<section aria-label="다른 상태" style="width: 100%; max-width: 480px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">관리 콘솔 · 9444</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">잠금 해제 승인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">비밀번호나 OTP를 여러 번 틀려 막힌 것을 기다리지 않고 풉니다. 본인이 틀린 것이 맞는지 먼저 확인하세요.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">대상 계정</span><span style="text-align: right">오○○ · oh.san@[회사 도메인]</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">지금 역할</span><span style="text-align: right">운영자</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">막힌 곳</span><span style="text-align: right">198.51.100.7 · 12-24 09:46까지</span></div><div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">승인하는 사람</span><span style="text-align: right"><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px">kim.storage</span></span></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="aa-3" style="font-size: 13px; font-weight: 500">OTP 6자리</label><input id="aa-3" type="text" placeholder="000000" style="height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"><span style="font-size: 12px; color: #4B5563">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">잠금 해제</button>
+<a href="Admins.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">사용자 목록으로 돌아가기</a>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 992px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 역할 변경, 결재 권한 변경, MFA 초기화, 계정 잠금, 잠금 해제가 모두 이 모양입니다. 앞의 셋은 요청으로 올라가 결재자 2명을 기다리고, 잠금은 사유만 받고 바로 적용되며, 잠금 해제는 결재자 1명이 OTP로 승인합니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1090}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

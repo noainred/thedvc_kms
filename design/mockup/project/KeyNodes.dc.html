@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>키 노드 여러 대 · 서버에서 쓰는 명령</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1280px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 560px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">키 노드 서버의 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">세 대를 하나로 묶기</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">첫 번째 노드에서 시작하고, 나머지를 한 대씩 들입니다. 이유와 결재자 1명의 OTP가 필요하고, 들인 사실은 메일로 갑니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-kr-01]# kmsd cluster invite
+Why is this needed? It is recorded: 3중화
+Let one more key node have everything this one
+has, encrypted? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+Type this at the new key node, once, until 10:40:
+
+  kmsd cluster join 10.20.0.11:8201
+
+Code: K7QF2M-9TXAEN-…
+
+Whoever has the code can bring in a machine of
+theirs. Do not mail it.</pre>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-kr-02]# kmsd cluster join 10.20.0.11:8201
+Code, from "kmsd cluster invite" there:
+
+[kms-kr-02]# kmsd unseal
+Key share, 1 of 3:</pre>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-kr-01]# kmsd cluster status
+cluster  kms-kr-01; kms-kr-01 leads;
+         3 of 3 are well
+
+NAME       ROLE     SEALED  BEHIND  STATE
+kms-kr-01  leads    no      0       well
+kms-kr-02  follows  no      0       well
+kms-kr-03  follows  no      0       well
+kms-us-01  standby  yes     0       well</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">시안의 "노드 인증서" 대신 미리 기억한 공개 키로 서로를 알아봅니다. 노드 CA의 키는 봉인된 저장소 안에 있는데, 정전 뒤처럼 모두 봉인된 때에도 만나야 하기 때문입니다.</p>
+</main>
+<section aria-label="다른 상태" style="width: 100%; max-width: 560px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">키 노드 서버의 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">한 대만 남았을 때</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">대기 복제본이나 남은 한 대를 새 원본으로 승격합니다. 다른 노드를 네트워크에서 떼거나 디스크를 지운 뒤에 합니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-us-01]# kmsd cluster promote
+kms-us-01 goes on alone from here, with
+everything it was given. What the others did and
+could not pass on is lost.
+
+None of the others may start again as it is:
+kms-kr-01, kms-kr-02, kms-kr-03.
+There would be two that take themselves for the
+original. Take them off the network, or erase
+their disks, before you go on.
+
+Why is this needed? It is recorded and mailed:
+주 리전 화재
+Are all of them down, for good? Type promote:
+promote
+
+Whoever enters a share agrees to this. 3 shares
+are needed, from 3 people.
+Key share 1 of 3:
+Key share 2 of 3:
+Key share 3 of 3:
+
+kms-us-01 is the original now and works.</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">시안은 "운영자가 요청하고 결재자 1명이 승인"이었습니다. 리더가 없는 동안에는 감사 기록을 남길 수 없어 OTP를 확인할 수 없으므로, 키 조각을 가진 세 사람이 결정합니다. 비상 복구와 같습니다. 첫 기록과 메일에 이유와 조각 번호가 남습니다.</p>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">다른 노드가 하나라도 닿으면 하지 않습니다. 꺼져 있는 동안 빠진 노드도 마찬가지입니다. 거절된 승격은 기록에 남습니다. 과반이 살아 있으면 승격이 필요 없습니다. 몇 초 안에 저절로 이어집니다.</p>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 1152px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안의 "클러스터 노드"와 "대기 복제본 승격" 가운데 만들어진 부분입니다. 화면이 아니라 서버의 명령입니다. 시안의 개요와 상태 · 알림 화면은 아직 만들지 않았습니다. 코드와 숫자는 예시입니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1280}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

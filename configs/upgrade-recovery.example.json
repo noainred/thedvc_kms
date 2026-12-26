@@ -1,0 +1,10 @@
+{
+  "root": "/opt/dvc-recovery",
+  "trusted_keys": "/etc/dvc-recovery/release-keys.json",
+  "audit_log": "/var/log/dvc-upgrade/recovery.log",
+  "restart": ["/usr/bin/systemctl", "restart", "dvc-recovery.service"],
+  "admin_socket": "/run/dvc-recovery/status.sock",
+  "health_timeout_seconds": 60,
+  "keep": 2,
+  "max_validity_days": 90
+}

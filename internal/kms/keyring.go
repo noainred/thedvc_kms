@@ -3,8 +3,11 @@ package kms
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +19,7 @@ import (
 const (
 	TypeAES     = "aes256-gcm" // encrypts and decrypts
 	TypeEd25519 = "ed25519"    // signs and verifies
+	TypeP256    = "ecdsa-p256" // signs certificates; the node CA's alone
 )
 
 // States of a key. A key is disabled, scheduled for deletion and destroyed
@@ -59,11 +63,13 @@ type keyVersion struct {
 	Created time.Time `json:"created"`
 	// Retired is when the secret part was destroyed.
 	Retired *time.Time `json:"retired,omitempty"`
-	// Material is the AES key, or the seed of the Ed25519 private key.
+	// Material is the AES key, the seed of the Ed25519 private key, or
+	// the scalar of the P-256 one.
 	// It is empty once the version is retired.
 	Material []byte `json:"material,omitempty"`
-	// Public is the Ed25519 public key. It outlives the private part so
-	// that old signatures can still be checked.
+	// Public is the public key: the bytes of an Ed25519 key, the PKIX form
+	// of a P-256 one. It outlives the private part so that old signatures
+	// can still be checked.
 	Public []byte `json:"public,omitempty"`
 }
 
@@ -80,6 +86,29 @@ func (v *keyVersion) retire(now time.Time) {
 }
 
 func (v *keyVersion) retired() bool { return len(v.Material) == 0 }
+
+// losesTo reports whether next lacks the secret part of a key this keyring
+// has. It is then to be gone from the disk as well.
+func (r *keyring) losesTo(next *keyring) bool {
+	for name, k := range r.Keys {
+		n := next.Keys[name]
+		for _, v := range k.Versions {
+			if v.retired() {
+				continue
+			}
+			kept := false
+			if n != nil {
+				for _, w := range n.Versions {
+					kept = kept || w.Version == v.Version && !w.retired()
+				}
+			}
+			if !kept {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (k *keyEntry) version(v int) *keyVersion {
 	if v < 1 || v > len(k.Versions) {
@@ -105,6 +134,17 @@ func newKeyVersion(typ string, version int, now time.Time) (*keyVersion, error) 
 		v.Material = append([]byte{}, priv.Seed()...)
 		v.Public = append([]byte{}, pub...)
 		wipe(priv)
+	case TypeP256:
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		if v.Material, err = priv.Bytes(); err != nil {
+			return nil, err
+		}
+		if v.Public, err = x509.MarshalPKIXPublicKey(&priv.PublicKey); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, invalid("unknown key type %q", typ)
 	}

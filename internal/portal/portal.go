@@ -1,6 +1,7 @@
 // Package portal serves the account pages people on the company network
-// reach before they have an account: applying for one, proving the mail
-// address, and activating the account once it is approved.
+// reach: before they have an account, applying for one, proving the mail
+// address and activating it once it is approved; and after a login, what
+// concerns their own account and no other.
 //
 // The portal decides nothing and keeps nothing. What a person types goes
 // to the key node, which checks it and answers; passwords, OTP seeds and
@@ -8,56 +9,56 @@
 // the request that carries them. Between two pages of one flow the state
 // travels in a cookie only this process can read.
 //
-// The pages follow design/mockup (Signup, Activate, RecoveryCodes).
+// The pages follow design/mockup (Signup, Activate, RecoveryCodes,
+// Login, MfaSettings, MfaEnroll).
 // They use no scripts, and everything they load comes from this server.
 package portal
 
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
 	"embed"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
-	"mime"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/keyclient"
+	"github.com/noainred/thedvc_kms/internal/signin"
+	"github.com/noainred/thedvc_kms/internal/web"
+	"github.com/noainred/thedvc_kms/internal/wording"
 )
 
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed static/portal.css static/fonts/*.woff2
-var staticFS embed.FS
-
 // Keys is what the portal asks of the key node.
 type Keys interface {
-	Signup(ctx context.Context, app keyclient.Application) (string, error)
-	SignupResend(ctx context.Context, handle string) error
-	SignupVerify(ctx context.Context, handle, code string) (keyclient.Receipt, error)
-	ActivationStart(ctx context.Context, code string) (keyclient.Activation, error)
-	ActivationFinish(ctx context.Context, code, password, otp string) ([]string, error)
+	signin.Keys
+	Signup(ctx context.Context, app keyclient.Application, source string) (string, error)
+	SignupResend(ctx context.Context, handle, source string) error
+	SignupVerify(ctx context.Context, handle, code, source string) (keyclient.Receipt, error)
+	ActivationStart(ctx context.Context, code, source string) (keyclient.Activation, error)
+	ActivationFinish(ctx context.Context, code, password, otp, source string) ([]string, error)
+	Self(ctx context.Context, p keyclient.Person) (keyclient.Self, error)
+	OTPStart(ctx context.Context, p keyclient.Person, otp string) (keyclient.Activation, error)
+	OTPFinish(ctx context.Context, p keyclient.Person, otp string) error
+	ChangePassword(ctx context.Context, p keyclient.Person, current, next, otp string) error
+	NewRecoveryCodes(ctx context.Context, p keyclient.Person, otp string) ([]string, error)
+	AskChange(ctx context.Context, p keyclient.Person, otp string, in keyclient.Change) (keyclient.ChangeReceipt, error)
 }
 
 // Config is what a portal needs.
 type Config struct {
 	Keys Keys
-	// LoginURL is the login screen the pages link to. It is an https
-	// address on another port or host; the portal has no login itself.
+	// LoginURL is the login screen of the devices the pages link to. It
+	// is an https address on another port or host. The portal's own login
+	// is for a person's own settings and opens nothing else.
 	LoginURL string
 	// Contact is who to ask when mail does not arrive, as the pages
 	// name it: "보안팀(내선 1234)".
@@ -68,11 +69,11 @@ type Config struct {
 	// Port is the port people reach the portal on, shown on the pages.
 	Port string
 
-	Location *time.Location        // for dates on the pages; nil means time.Local
-	Now      func() time.Time      // nil means time.Now
-	Rand     io.Reader             // nil means crypto/rand
-	Logf     func(string, ...any)  // nil means log.Printf
-	Limit    func(netip.Addr) bool // nil means the built-in limit per address
+	Location *time.Location       // for dates on the pages; nil means time.Local
+	Now      func() time.Time     // nil means time.Now
+	Rand     io.Reader            // nil means crypto/rand
+	Logf     func(string, ...any) // nil means log.Printf
+	Limit    web.Limit            // nil means the built-in limit per address
 }
 
 // How long the state of a flow is good for. The key node's own limits
@@ -81,23 +82,21 @@ type Config struct {
 const (
 	signupFlowTime   = 15 * time.Minute
 	activateFlowTime = 15 * time.Minute
-
-	maxForm = 16 << 10
+	otpFlowTime      = 10 * time.Minute
 )
 
 const (
 	cookieSignup   = "__Host-dvc-signup"
 	cookieActivate = "__Host-dvc-activate"
+	cookieOTP      = "__Host-dvc-otp"
 )
 
 // Portal serves the pages.
 type Portal struct {
-	cfg     Config
-	origin  string // of the login screen, for the content security policy
-	aead    cipher.AEAD
-	pages   map[string]*template.Template
-	static  map[string]asset
-	allowed func(netip.Addr) bool
+	cfg   Config
+	web   *web.Server
+	in    *signin.Server
+	pages map[string]*template.Template
 }
 
 // New checks the configuration. The key that protects the flow cookies
@@ -122,54 +121,39 @@ func New(cfg Config) (*Portal, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.Rand == nil {
-		cfg.Rand = rand.Reader
-	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
-	p := &Portal{cfg: cfg, origin: "https://" + u.Host, pages: map[string]*template.Template{}, allowed: cfg.Limit}
-	if p.allowed == nil {
-		p.allowed = newLimiter(cfg.Now).allow
-	}
-	key := make([]byte, 32)
-	if _, err := io.ReadFull(cfg.Rand, key); err != nil {
-		return nil, fmt.Errorf("portal: no random key: %w", err)
-	}
-	block, err := aes.NewCipher(key)
+	p := &Portal{cfg: cfg, pages: map[string]*template.Template{}}
+	// A form on a page may be sent to the portal itself and to the
+	// login screen, and nowhere else.
+	p.web, err = web.New(web.Options{Name: "portal", FormAction: []string{"https://" + u.Host}, Refuse: p.notice,
+		Now: cfg.Now, Rand: cfg.Rand, Logf: cfg.Logf, Limit: cfg.Limit})
 	if err != nil {
 		return nil, err
 	}
-	if p.aead, err = cipher.NewGCM(block); err != nil {
+	p.in, err = signin.New(signin.Config{Keys: cfg.Keys, Web: p.web, Name: "portal", Home: "/me", Render: p.loginPage, Refuse: p.notice})
+	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"signup", "code", "receipt", "activate", "recovery", "notice"} {
-		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
+	for _, name := range []string{signin.PageLogin, signin.PageCode} {
+		t, err := template.ParseFS(templateFS, "templates/layout.html")
+		if err != nil {
+			return nil, err
+		}
+		if p.pages[name], err = signin.Parse(t, name); err != nil {
+			return nil, err
+		}
+	}
+	for name, layout := range map[string]string{"signup": "layout", "code": "layout", "receipt": "layout", "activate": "layout", "recovery": "layout", "notice": "layout",
+		"confirm": "layout", "newotp": "layout", "asked": "layout", "me": "frame"} {
+		t, err := template.ParseFS(templateFS, "templates/"+layout+".html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
 		}
 		p.pages[name] = t
 	}
-	// The files a page loads are these and no others.
-	p.static = map[string]asset{}
-	for path, ctype := range map[string]string{
-		"static/portal.css":                "text/css; charset=utf-8",
-		"static/fonts/NotoSansKR.woff2":    "font/woff2",
-		"static/fonts/JetBrainsMono.woff2": "font/woff2",
-	} {
-		raw, err := staticFS.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(raw)
-		p.static["/"+path] = asset{raw: raw, ctype: ctype, etag: `"` + hex.EncodeToString(sum[:8]) + `"`}
-	}
 	return p, nil
-}
-
-type asset struct {
-	raw         []byte
-	ctype, etag string
 }
 
 // Handler is the portal. It expects to be served over TLS, directly:
@@ -184,160 +168,34 @@ func (p *Portal) Handler() http.Handler {
 	mux.HandleFunc("GET /activate", p.activateForm)
 	mux.HandleFunc("POST /activate", p.activatePost)
 	mux.HandleFunc("POST /activate/done", p.activateDone)
-	mux.HandleFunc("GET /static/", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := p.static[r.URL.Path]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("Content-Type", a.ctype)
-		w.Header().Set("ETag", a.etag)
-		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.raw))
-	})
-
-	// A form sent from another site is refused before it is read.
-	guard := http.NewCrossOriginProtection()
-	guard.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p.notice(w, r, http.StatusForbidden, "요청을 받을 수 없습니다", "이 화면에서 직접 보낸 요청만 받습니다. 주소창에 포털 주소를 넣고 다시 시작해 주세요.")
-	}))
-	inner := guard.Handler(mux)
-
-	policy := "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self' " + p.origin +
-		"; frame-ancestors 'none'; base-uri 'none'"
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := p.cfg.Now()
-		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
-		h := w.Header()
-		h.Set("Content-Security-Policy", policy)
-		h.Set("Strict-Transport-Security", "max-age=31536000")
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Cross-Origin-Opener-Policy", "same-origin")
-		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
-		h.Set("Cache-Control", "no-store")
-		src, ok := source(r)
-		switch {
-		case !ok:
-			// Who is asking cannot be told: nothing is served.
-			http.Error(rec, "bad request", http.StatusBadRequest)
-		case r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost:
-			h.Set("Allow", "GET, HEAD, POST")
-			http.Error(rec, "method not allowed", http.StatusMethodNotAllowed)
-		case r.Method == http.MethodPost && !p.allowed(src):
-			h.Set("Retry-After", "60")
-			p.notice(rec, r, http.StatusTooManyRequests, "요청이 너무 많습니다", "같은 PC에서 보낸 요청이 너무 많습니다. 잠시 뒤에 다시 시도해 주세요.")
-		default:
-			r.Body = http.MaxBytesReader(rec, r.Body, maxForm)
-			inner.ServeHTTP(rec, r)
-		}
-		// The path only: a query or a body is never written down.
-		p.cfg.Logf("portal: %s %s %s %d %s", src, r.Method, r.URL.Path, rec.status, p.cfg.Now().Sub(start).Round(time.Millisecond))
-	})
+	p.in.Routes(mux)
+	mux.HandleFunc("GET /me", p.in.Page(p.me))
+	mux.HandleFunc("GET /me/otp", p.in.Page(p.otpForm))
+	mux.HandleFunc("POST /me/otp", p.in.Page(p.otpPost))
+	mux.HandleFunc("GET /me/password", p.in.Page(p.passwordForm))
+	mux.HandleFunc("POST /me/password", p.in.Page(p.passwordPost))
+	mux.HandleFunc("GET /me/recovery", p.in.Page(p.recoveryForm))
+	mux.HandleFunc("POST /me/recovery", p.in.Page(p.recoveryPost))
+	mux.HandleFunc("POST /me/recovery/done", p.in.Page(p.recoveryDone))
+	mux.HandleFunc("GET /me/ip", p.in.Page(p.ipForm))
+	mux.HandleFunc("POST /me/ip", p.in.Page(p.ipPost))
+	mux.HandleFunc("GET /static/", p.web.Static)
+	return p.web.Handler(mux)
 }
 
-type recorder struct {
-	http.ResponseWriter
-	status int
-	wrote  bool
-}
-
-func (r *recorder) WriteHeader(code int) {
-	if !r.wrote {
-		r.status, r.wrote = code, true
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (r *recorder) Write(b []byte) (int, error) {
-	r.wrote = true
-	return r.ResponseWriter.Write(b)
-}
-
-// source is the address of the connection.
-func source(r *http.Request) (netip.Addr, bool) {
-	ap, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	return ap.Addr().Unmap(), true
-}
-
-// ---- the state of a flow, in a cookie only this process can read
-
-type sealed struct {
-	Exp int64           `json:"e"`
-	IP  string          `json:"i"`
-	V   json.RawMessage `json:"v"`
-}
-
-// setFlow gives the browser the state of a flow. The cookie is bound to
-// its name, to the address it was given to, and to a time.
 func (p *Portal) setFlow(w http.ResponseWriter, r *http.Request, name string, v any, ttl time.Duration) error {
-	src, ok := source(r)
-	if !ok {
-		return errors.New("portal: no source address")
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	plain, err := json.Marshal(sealed{Exp: p.cfg.Now().Add(ttl).Unix(), IP: src.String(), V: raw})
-	if err != nil {
-		return err
-	}
-	nonce := make([]byte, p.aead.NonceSize())
-	if _, err := io.ReadFull(p.cfg.Rand, nonce); err != nil {
-		return err
-	}
-	value := base64.RawURLEncoding.EncodeToString(p.aead.Seal(nonce, nonce, plain, []byte(name)))
-	if len(value) > 3500 {
-		return errors.New("portal: the state of the flow is too long for a cookie")
-	}
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(ttl / time.Second),
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	return nil
+	return p.web.SetState(w, r, name, v, ttl)
 }
 
-// flow reads the state of a flow back. Anything wrong with the cookie
-// (made by someone else, for another flow, out of time, from another
-// address) is the same as no cookie.
-func (p *Portal) flow(r *http.Request, name string, v any) bool {
-	c, err := r.Cookie(name)
-	if err != nil {
-		return false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(c.Value)
-	if err != nil || len(raw) < p.aead.NonceSize() {
-		return false
-	}
-	n := p.aead.NonceSize()
-	plain, err := p.aead.Open(nil, raw[:n], raw[n:], []byte(name))
-	if err != nil {
-		return false
-	}
-	var s sealed
-	if json.Unmarshal(plain, &s) != nil {
-		return false
-	}
-	src, ok := source(r)
-	if !ok || s.IP != src.String() || !p.cfg.Now().Before(time.Unix(s.Exp, 0)) {
-		return false
-	}
-	return json.Unmarshal(s.V, v) == nil
-}
+func (p *Portal) flow(r *http.Request, name string, v any) bool { return p.web.State(r, name, v) }
 
-func clearFlow(w http.ResponseWriter, name string) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1,
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-}
+func clearFlow(w http.ResponseWriter, name string) { web.ClearState(w, name) }
 
 // ---- pages
 
 type view struct {
 	Title, Zone, LoginURL, Contact, Domain string
+	Narrow                                 bool
 	Error, Notice                          string
 	Bad                                    string // the field the error is about
 }
@@ -360,7 +218,7 @@ func (p *Portal) render(w http.ResponseWriter, status int, page string, data any
 	w.Write(buf.Bytes())
 }
 
-func (p *Portal) notice(w http.ResponseWriter, _ *http.Request, status int, head, text string) {
+func (p *Portal) notice(w http.ResponseWriter, status int, head, text string) {
 	p.render(w, status, "notice", struct {
 		view
 		Head, Text string
@@ -370,15 +228,18 @@ func (p *Portal) notice(w http.ResponseWriter, _ *http.Request, status int, head
 // form reads a posted form. A body that is not a form, or is too long,
 // is refused.
 func (p *Portal) form(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
-		p.notice(w, r, http.StatusUnsupportedMediaType, "요청을 받을 수 없습니다", "화면의 양식으로 보낸 요청만 받습니다.")
-		return nil, false
-	}
-	if err := r.ParseForm(); err != nil {
-		p.notice(w, r, http.StatusBadRequest, "요청을 받을 수 없습니다", "보낸 내용을 읽을 수 없습니다. 처음부터 다시 시도해 주세요.")
-		return nil, false
-	}
-	return r.PostForm, true
+	return signin.Form(w, r, p.notice)
+}
+
+// loginPage puts a page of the login into the portal's frame.
+func (p *Portal) loginPage(w http.ResponseWriter, status int, page string, v signin.View) {
+	d := struct {
+		view
+		PortalURL, LoginNote string
+		Recovery             bool
+	}{p.view(v.Title), "", "포털 로그인은 내 보안 설정을 보고 바꾸는 데만 씁니다. 장비 접속(9443)과 관리 콘솔(9444)은 그 화면에서 따로 로그인합니다. 로그인은 모두 기록됩니다.", v.Recovery}
+	d.Narrow, d.Error, d.Notice = true, v.Error, v.Notice
+	p.render(w, status, page, d)
 }
 
 // What the key node's names for a mistake mean on a page, and the field
@@ -387,18 +248,23 @@ var faults = map[string][2]string{
 	"name.required":         {"name", "이름을 입력해 주세요."},
 	"name.long":             {"name", "이름이 너무 깁니다."},
 	"name.characters":       {"name", "이름에 쓸 수 없는 문자가 있습니다."},
+	"name.link":             {"name", "이름에는 웹 주소를 적을 수 없습니다."},
 	"email":                 {"email", "회사 이메일 주소를 name@회사도메인 형식으로 입력해 주세요."},
 	"email.domain":          {"email", "회사 메일 주소만 받습니다."},
 	"department.required":   {"department", "소속 부서를 입력해 주세요."},
 	"department.long":       {"department", "소속 부서가 너무 깁니다."},
 	"department.characters": {"department", "소속 부서에 쓸 수 없는 문자가 있습니다."},
+	"department.link":       {"department", "소속 부서에는 웹 주소를 적을 수 없습니다."},
 	"phone":                 {"phone", "전화번호를 숫자로 입력해 주세요. 예: 02-555-0100"},
 	"ip":                    {"ip", "접속 IP는 고정 IP 주소 1개여야 합니다. 예: 10.20.2.31"},
 	"role":                  {"role", "신청 역할을 골라 주세요."},
 	"reason.required":       {"reason", "신청 사유를 입력해 주세요."},
 	"reason.long":           {"reason", "신청 사유가 너무 깁니다. 500자 안으로 적어 주세요."},
 	"reason.characters":     {"reason", "신청 사유에 쓸 수 없는 문자가 있습니다."},
+	"reason.link":           {"reason", "사유에는 웹 주소를 적을 수 없습니다. 주소 없이 설명해 주세요."},
+	"approvers":             {"", "결재할 사람이 모자라 지금은 신청할 수 없습니다. 보안 관리자에게 알려 주세요."},
 	"password":              {"password", "비밀번호는 12자 이상이고 영문, 숫자, 기호를 모두 포함해야 합니다."},
+	"password.same":         {"password", "지금 쓰는 비밀번호와 다르게 정해 주세요."},
 }
 
 // say turns the key node's refusal into what the page says, the field
@@ -418,8 +284,16 @@ func (p *Portal) say(r *http.Request, err error, mismatch string) (text, field s
 	}
 	// The key node is sealed or away, or refuses this portal. The cause
 	// is for the log; it holds nothing a person typed.
-	p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+	p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 	return "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요. 계속되면 " + p.cfg.Contact + "로 문의해 주세요.", "", http.StatusServiceUnavailable
+}
+
+// from is the address a request came from, as the connection has it.
+func from(r *http.Request) string {
+	if a, ok := web.Source(r); ok {
+		return a.String()
+	}
+	return ""
 }
 
 // ---- applying for an account
@@ -433,8 +307,6 @@ var roleOptions = []roleOption{
 	{"key-admin", "키 관리자 · 키와 호출자 정책"},
 	{"auditor", "감사자 · 기록 열람과 검증"},
 }
-
-var roleNames = map[string]string{"user": "장비 사용자", "operator": "운영자", "security": "보안 관리자", "key-admin": "키 관리자", "auditor": "감사자"}
 
 type signupView struct {
 	view
@@ -463,14 +335,14 @@ func (p *Portal) signupPost(w http.ResponseWriter, r *http.Request) {
 	}
 	app := keyclient.Application{Name: f.Get("name"), Email: f.Get("email"), Dept: f.Get("dept"), Phone: f.Get("phone"),
 		IP: f.Get("ip"), Role: f.Get("role"), Reason: f.Get("reason")}
-	handle, err := p.cfg.Keys.Signup(r.Context(), app)
+	handle, err := p.cfg.Keys.Signup(r.Context(), app, from(r))
 	if err != nil {
 		text, bad, status := p.say(r, err, "신청을 받을 수 없습니다. 입력한 내용을 다시 확인해 주세요.")
 		p.signupPage(w, status, app, text, bad)
 		return
 	}
 	if err := p.setFlow(w, r, cookieSignup, signupState{Handle: handle}, signupFlowTime); err != nil {
-		p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+		p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 		p.signupPage(w, http.StatusInternalServerError, app, "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", "")
 		return
 	}
@@ -494,6 +366,14 @@ func (p *Portal) codeForm(w http.ResponseWriter, r *http.Request) {
 
 type approverView struct{ Name, Roles, Email, Phone string }
 
+func approvers(list []keyclient.Contact) []approverView {
+	var out []approverView
+	for _, c := range list {
+		out = append(out, approverView{c.Name, wording.Roles(c.Roles), c.Email, c.Phone})
+	}
+	return out
+}
+
 func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 	f, ok := p.form(w, r)
 	if !ok {
@@ -508,7 +388,7 @@ func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 	const mismatch = "인증번호가 맞지 않거나 시간이 지났습니다. 5번 틀리면 폐기되고, 그때는 처음부터 다시 신청해야 합니다."
 	switch f.Get("action") {
 	case "resend":
-		if err := p.cfg.Keys.SignupResend(r.Context(), st.Handle); err != nil {
+		if err := p.cfg.Keys.SignupResend(r.Context(), st.Handle, from(r)); err != nil {
 			text, _, status := p.say(r, err, "인증번호를 다시 보낼 수 없습니다. 처음부터 다시 신청해 주세요.")
 			if keyclient.TooMany(err) {
 				text = "인증번호를 더 보낼 수 없습니다. 받은 메일을 확인하거나 처음부터 다시 신청해 주세요."
@@ -518,7 +398,7 @@ func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 		}
 		p.codePage(w, http.StatusOK, "", "인증번호를 다시 보냈습니다. 가장 최근 메일의 번호를 입력해 주세요.")
 	case "verify":
-		rc, err := p.cfg.Keys.SignupVerify(r.Context(), st.Handle, f.Get("code"))
+		rc, err := p.cfg.Keys.SignupVerify(r.Context(), st.Handle, f.Get("code"), from(r))
 		if err != nil {
 			text, _, status := p.say(r, err, mismatch)
 			p.codePage(w, status, text, "")
@@ -531,19 +411,10 @@ func (p *Portal) codePost(w http.ResponseWriter, r *http.Request) {
 			Need            int
 			Approvers       []approverView
 		}{view: p.view("계정 신청"), ID: rc.ID, IP: rc.IP, Need: rc.Need, Expires: p.until(rc.Expires)}
-		for _, c := range rc.Approvers {
-			var roles []string
-			for _, role := range c.Roles {
-				if n, ok := roleNames[role]; ok {
-					role = n
-				}
-				roles = append(roles, role)
-			}
-			v.Approvers = append(v.Approvers, approverView{c.Name, strings.Join(roles, " · "), c.Email, c.Phone})
-		}
+		v.Approvers = approvers(rc.Approvers)
 		p.render(w, http.StatusOK, "receipt", v)
 	default:
-		p.notice(w, r, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
+		p.notice(w, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
 	}
 }
 
@@ -622,7 +493,7 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 	switch f.Get("action") {
 	case "check":
 		code := f.Get("code")
-		act, err := p.cfg.Keys.ActivationStart(r.Context(), code)
+		act, err := p.cfg.Keys.ActivationStart(r.Context(), code, from(r))
 		if err != nil {
 			text, _, status := p.say(r, err, "코드가 맞지 않거나, 이미 썼거나, 24시간이 지났습니다. 5번 틀리면 폐기됩니다. 다시 확인해도 안 되면 보안 관리자에게 새 코드를 요청하세요.")
 			clearFlow(w, cookieActivate)
@@ -630,7 +501,7 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := p.setFlow(w, r, cookieActivate, activateState{Code: code, URI: act.OTPURI}, activateFlowTime); err != nil {
-			p.cfg.Logf("portal: %s: %v", r.URL.Path, err)
+			p.cfg.Logf("portal: %s: %v", web.Path(r), err)
 			p.activatePage(w, http.StatusInternalServerError, nil, "지금은 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", "")
 			return
 		}
@@ -646,7 +517,7 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 			p.activatePage(w, http.StatusUnprocessableEntity, &st, "새 비밀번호와 확인이 같지 않습니다. 두 칸에 같은 비밀번호를 입력해 주세요.", "password")
 			return
 		}
-		codes, err := p.cfg.Keys.ActivationFinish(r.Context(), st.Code, pw, f.Get("otp"))
+		codes, err := p.cfg.Keys.ActivationFinish(r.Context(), st.Code, pw, f.Get("otp"), from(r))
 		if err != nil {
 			var ke *keyclient.Error
 			if errors.As(err, &ke) && ke.Status == http.StatusConflict {
@@ -663,13 +534,20 @@ func (p *Portal) activatePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		clearFlow(w, cookieActivate)
-		p.render(w, http.StatusOK, "recovery", struct {
-			view
-			Codes []string
-		}{p.view("복구 코드"), codes})
+		p.recoveryPage(w, codes, true)
 	default:
-		p.notice(w, r, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
+		p.notice(w, http.StatusBadRequest, "요청을 받을 수 없습니다", "화면의 버튼으로 다시 시도해 주세요.")
 	}
+}
+
+// recoveryPage shows recovery codes, this once: those of an account just
+// activated, or new ones.
+func (p *Portal) recoveryPage(w http.ResponseWriter, codes []string, first bool) {
+	p.render(w, http.StatusOK, "recovery", struct {
+		view
+		Codes []string
+		First bool
+	}{p.view("복구 코드"), codes, first})
 }
 
 // activateDone leaves the recovery codes page for the login screen.

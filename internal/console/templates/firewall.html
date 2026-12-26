@@ -1,0 +1,49 @@
+{{define "body"}}<div>
+<h1>접속 분리 · 방화벽</h1>
+<p class="lead">계정을 다루는 포털과 관리 콘솔을 서로 다른 포트와 서버로 나누고, 관리 콘솔은 승인된 IP에서만 열립니다.</p>
+</div>
+{{template "alert" .}}
+{{if .Allowed}}{{if not .Nodes}}<div class="err" role="alert">방화벽을 맡은 노드가 키 노드의 설정에 없습니다. 허용 목록은 만들어지지만 적용하는 곳이 없어, 어느 PC에서나 로그인 화면이 열립니다.</div>
+{{else if .Behind}}<div class="err" role="alert">허용 목록이 적용되지 않은 노드가 있습니다. 아래 노드 표를 확인해 주세요.</div>
+{{end}}<div class="stats">
+<div class="stat"><div class="l">허용된 접속 IP</div><div class="n">{{.Open}}</div><div class="s">계정마다 1개 · 그 밖은 모두 차단</div></div>
+<div class="stat"><div class="l">적용 대기</div><div class="n">{{.Pending}}</div><div class="s">승인 대기 {{.Asked}} · 활성화 대기 {{.Wait}}</div></div>
+<div class="stat"><div class="l">방화벽 동기화</div><div class="n">{{.InStep}}</div><div class="s">{{.Last}}</div></div>
+</div>
+<section class="sec"><h2>접속 창구 분리</h2>
+<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">창구</th><th scope="col">닿을 수 있는 곳</th><th scope="col">하는 일</th><th scope="col">인증</th></tr></thead><tbody>
+<tr><th scope="row">포털</th><td>사내망 전체</td><td>계정 신청, 이메일 인증, 계정 활성화, 내 보안 설정, 접속 IP 변경 신청. 장비와 키 정보는 보이지 않습니다.</td><td>신청은 이메일 인증번호 · 내 설정은 로그인</td></tr>
+<tr><th scope="row">관리 콘솔 · {{.Port}}</th><td>관리 역할이나 결재 권한이 있는 계정의 IP만</td><td>결재, 사용자, 방화벽. 역할에 따라 할 수 있는 일이 다릅니다.</td><td>이메일 + 비밀번호, 그리고 OTP + 이메일 인증번호</td></tr>
+<tr><th scope="row">장비 접속</th><td>장비 사용자 역할이 있는 계정의 IP만</td><td>이 버전에는 아직 없습니다. 허용 목록만 만들어 둡니다.</td><td>관리 콘솔과 같은 로그인</td></tr>
+</tbody></table></div>
+</section>
+<section class="sec"><h2>접속 허용 목록</h2>
+<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">계정</th><th scope="col">허용 IP</th><th scope="col">열리는 창구</th><th scope="col">상태</th><th scope="col">적용 노드</th><th scope="col" class="act">동작</th></tr></thead><tbody>
+{{range .Rows}}<tr><th scope="row"><span class="mono">{{.Local}}</span></th><td><span class="mono">{{.IP}}</span></td><td>{{.Doors}}</td><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td>{{.Nodes}}</td><td class="act"><span class="acts">{{if .Lock}}<a class="abtn red" href="/users/lock?account={{.Email}}">계정 잠금</a>{{end}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="6">계정이 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">목록에 없는 주소는 관리 콘솔에 연결조차 되지 않습니다. 관리 콘솔은 관리 역할이나 결재 권한이 있는 계정의 IP에만, 장비 접속은 장비 사용자 역할이 있는 계정의 IP에만 엽니다. 신청한 IP는 승인과 활성화가 모두 끝나야 허용되고, 계정을 잠그면 몇 초 안에 빠지면서 열려 있던 연결도 끊깁니다. IP만 따로 빼지는 않습니다. 접속을 막으려면 계정을 잠그고, IP를 바꾸려면 본인이 포털에서 신청합니다.</p>
+</section>
+<section class="sec"><h2>노드마다 적용된 상태</h2>
+<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">노드의 방화벽</th><th scope="col">상태</th><th scope="col">허용 중인 주소</th><th scope="col">마지막 적용</th><th scope="col">마지막 확인</th><th scope="col">규칙을 되돌린 때</th></tr></thead><tbody>
+{{range .Nodes}}<tr><th scope="row"><span class="mono">{{.Name}}</span></th><td><span class="chip {{.StateKind}}">{{.State}}</span></td><td>관리 콘솔 {{.Console}} · 장비 접속 {{.Devices}}</td><td><span class="mono">{{.Applied}}</span></td><td><span class="mono">{{.Seen}}</span></td><td><span class="mono">{{.Restored}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="6">방화벽을 맡은 노드가 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">노드마다 방화벽만 맡은 서비스가 5초마다 키 노드에서 목록을 받아 적용하고, 적용한 목록을 알려 옵니다. 여기 보이는 것은 노드가 알려 온 내용입니다. 30초 넘게 소식이 없으면 연결 끊김으로 봅니다. 키 노드와 10분 넘게 끊긴 노드는 목록을 비워 아무도 들이지 않습니다. 5초, 30초, 10분은 가정한 값입니다.</p>
+</section>
+<section class="sec"><h2>방화벽 규칙</h2>
+<div class="cards">
+<div class="panel p6"><div class="s">기본 정책</div><div class="b">모두 차단</div><div class="s">각 게이트 노드의 로컬 방화벽(nftables)에서 허용 목록의 주소만 통과</div></div>
+<div class="panel p6"><div class="s">IP 형식</div><div class="b">고정 IP 1개</div><div class="s">대역은 받지 않음 · 계정당 1개는 가정한 값</div></div>
+<div class="panel p6"><div class="s">변경</div><div class="b">포털 신청 → 결재</div><div class="s">결재자 1명이 승인하면 이전 IP를 빼고 새 IP를 넣음</div></div>
+<div class="panel p6"><div class="s">규칙 관리</div><div class="b">시스템이 생성</div><div class="s">서버에서 손으로 고친 규칙은 다음 확인 때 되돌리고 보안 관리자에게 알림</div></div>
+</div>
+</section>
+<section class="sec"><h2>주의할 점</h2>
+<div class="cards">
+<div class="panel p6"><div class="s">IP는 본인 확인이 아님</div><div class="b">로그인 인증은 그대로</div><div class="s">같은 주소를 다른 사람이 쓸 수 있으므로 방화벽은 문을 하나 더하는 것일 뿐입니다</div></div>
+<div class="panel p6"><div class="s">유동 IP · 공용 주소</div><div class="b">신청하지 마세요</div><div class="s">주소가 바뀌는 PC나 여러 사람이 함께 나가는 주소는 허용하면 안 됩니다. 자동으로 걸러내지는 못합니다</div></div>
+<div class="panel p6"><div class="s">모두 잠겼을 때</div><div class="b">로컬 터미널에서 복구</div><div class="s">허용 목록이 잘못돼 아무도 못 들어오면 키 조각 보관자들이 키 노드 서버에 모여 접속 IP를 고칩니다. 봉인을 풀 때와 같은 수의 조각이 필요하고, 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다</div></div>
+</div>
+</section>
+{{end}}{{end}}

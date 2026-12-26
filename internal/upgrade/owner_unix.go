@@ -20,3 +20,12 @@ func ownedByCaller(fi os.FileInfo, path string) error {
 	}
 	return nil
 }
+
+// ownedByRootOrCaller takes root's as well: root can change anything as
+// it is.
+func ownedByRootOrCaller(fi os.FileInfo, path string) error {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == 0 {
+		return nil
+	}
+	return ownedByCaller(fi, path)
+}

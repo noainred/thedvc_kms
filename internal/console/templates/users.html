@@ -1,0 +1,55 @@
+{{define "body"}}<div>
+<h1>사용자 · 역할 · 결재 권한</h1>
+<p class="lead">장비에 접속하는 사람과 시스템을 관리하는 사람을 한 목록에서 관리합니다. 무엇을 할 수 있는지는 역할로, 누가 승인하는지는 결재 권한으로 정합니다.</p>
+</div>
+{{template "alert" .}}
+{{if .Allowed}}<section class="sec"><h2>역할과 결재 권한</h2>
+<div class="cards">
+<div class="panel"><div class="h">장비 사용자</div><div class="d">허가된 장비에 SSH와 웹으로 접속하고, 승인이 필요한 접속과 명령을 요청합니다.</div><div class="s">정책, 금고, 키는 볼 수 없습니다.</div></div>
+<div class="panel"><div class="h">보안 관리자</div><div class="d">접근 정책, 명령어 통제, 금고, 장비 ACL 기준, 사용자 계정을 관리합니다.</div><div class="s">키와 감사 설정은 바꿀 수 없습니다.</div></div>
+<div class="panel"><div class="h">키 관리자</div><div class="d">키 생성, 회전, 비활성화, 삭제 예약, 호출자 정책 변경을 요청합니다.</div><div class="s">감사 로그의 보존 설정과 전송 설정은 바꿀 수 없습니다.</div></div>
+<div class="panel"><div class="h">감사자</div><div class="d">세션 녹화, 요청 기록, 설정 변경 이력을 보고 해시 체인을 검증합니다.</div><div class="s">정책, 금고, 키는 바꿀 수 없습니다.</div></div>
+<div class="panel"><div class="h">운영자</div><div class="d">노드 상태, 백업, 봉인 해제, 인증서 폐기와 재발급 요청을 맡습니다.</div><div class="s">키와 정책은 바꿀 수 없습니다.</div></div>
+<div class="panel"><div class="h">결재 권한</div><div class="d">역할과 따로 주는 권한입니다. 계정 신청, 접속 IP 변경, 장비 접속과 명령, 키 작업 요청을 승인합니다.</div><div class="s">요청은 결재 권한 보유자 전원에게 가고, 자기 요청은 승인할 수 없습니다. 결재는 관리 콘솔에서 합니다.</div></div>
+</div>
+<p class="note">한 계정이 역할을 여러 개 가질 수 있지만 감사자는 다른 역할과 겸할 수 없고, 키 관리자와 운영자도 겸할 수 없습니다. 역할을 더하거나 바꾸는 일, 결재 권한을 주거나 빼는 일은 결재자 2명의 승인이 필요합니다. 요청하는 사람과 대상 계정은 결재에서 빠지므로 결재 권한 보유자는 3명 이상이어야 하고, 결재자의 역할을 바꾸거나 부재에 대비하려면 4명 이상을 권장합니다. 감사자와 보안 관리자는 적어도 1명이 남아야 합니다. 이 규칙과 인원은 가정한 값입니다.</p>
+</section>
+<section class="sec"><h2>사용자</h2>
+<div class="tbox"><table class="t w1140"><thead><tr><th scope="col">계정</th><th scope="col">역할</th><th scope="col">결재 권한</th><th scope="col">인증 수단</th><th scope="col">복구 코드</th><th scope="col">마지막 로그인</th><th scope="col">키 조각</th><th scope="col">상태</th><th scope="col" class="act">동작</th></tr></thead><tbody>
+{{range .Users}}<tr><th scope="row"><a class="mono" href="/users?account={{.Email}}#detail">{{.Local}}</a></th><td>{{.Roles}}</td><td>{{if .Approver}}<span class="chip g">있음</span>{{else}}없음{{end}}</td><td>{{.MFA}}</td><td>{{.Recovery}}</td><td><span class="mono">{{.LastLogin}}</span></td><td>{{.KeyShare}}</td><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td class="act"><span class="acts">{{if .Locked}}{{if .CanOpen}}<a class="abtn" href="/users/unlock?account={{.Email}}">잠금 해제</a>{{end}}{{else if $.Manages}}{{if .Waiting}}<form method="post" action="/users/resend"><input type="hidden" name="account" value="{{.Email}}"><button class="abtn" type="submit">활성화 코드 재발송</button></form>{{else}}<a class="abtn" href="/users/roles?account={{.Email}}">역할 변경</a>{{end}}{{end}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="9">계정이 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">계정은 회사 이메일이며 화면에는 @ 앞부분만 표시합니다. 계정을 누르면 아래에 그 사람의 연락처와 할 수 있는 조치가 열립니다. 계정과 권한은 게이트 노드가 아닌 키 노드 쪽에 저장해, 게이트 노드가 장악돼도 계정과 권한을 바꿀 수 없게 합니다. 계정 잠금은 막는 방향의 조치라 보안 관리자가 바로 실행하고, 잠그면 허용 IP 목록에서도 빠집니다. 잠금 해제는 여는 방향의 조치라 결재자 1명이 OTP로 본인 확인을 하고 승인해야 합니다. 비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다. 키 조각은 키 노드를 여는 데 쓰는 조각을 이 사람이 보관하는지입니다. 보관자가 잠겼거나 떠나면 키 노드 서버에서 루트 키를 바꾸고 조각을 새로 나눕니다(kmsd rekey).</p>
+</section>
+{{with .Detail}}<section class="sec"><h2 id="detail">사용자 상세 · {{.Local}}</h2>
+<div class="grid3">
+<div class="panel"><div class="h">계정 정보</div>
+<div class="line"><span class="k">이름</span><span class="v">{{.Name}}{{if .Dept}} · {{.Dept}}{{end}}</span></div>
+<div class="line"><span class="k">계정 (이메일)</span><span class="v">{{.Email}}</span></div>
+<div class="line"><span class="k">전화번호</span><span class="v">{{.Phone}}</span></div>
+<div class="line"><span class="k">접속 IP</span><span class="v mono">{{.IP}}</span></div>
+<div class="line"><span class="k">역할</span><span class="v">{{.Roles}}</span></div>
+<div class="line"><span class="k">키 조각</span><span class="v">{{.KeyShare}}</span></div>
+<div class="line"><span class="k">상태</span><span class="v">{{.State}}</span></div>
+{{range .Shut}}<div class="line"><span class="k">막힌 곳</span><span class="v">{{.}}</span></div>
+{{end}}</div>
+<div class="panel"><div class="h">결재를 기다리는 요청</div>
+{{range $.Open}}<div class="line"><span class="mono">{{.ID}}</span><span class="v">{{.Kind}} · {{.Progress}}</span></div>
+{{else}}<div class="s">없음</div>
+{{end}}</div>
+{{if or $.Manages .CanOpen}}<div class="panel wide"><div class="h">조치</div>
+<div class="steps">{{if $.Manages}}{{if not .Locked}}<a class="abtn" href="/users/roles?account={{.Email}}">역할 변경</a><a class="abtn" href="/users/approver?account={{.Email}}">결재 권한 {{if .Approver}}회수{{else}}부여{{end}}</a>{{end}}{{if .Usable}}<a class="abtn" href="/users/mfa-reset?account={{.Email}}">MFA 초기화</a>{{end}}{{if .Waiting}}<form method="post" action="/users/resend"><input type="hidden" name="account" value="{{.Email}}"><button class="abtn" type="submit">활성화 코드 재발송</button></form>{{end}}{{if not .Locked}}<a class="abtn red" href="/users/lock?account={{.Email}}">계정 잠금</a>{{end}}{{end}}{{if .CanOpen}}<a class="abtn" href="/users/unlock?account={{.Email}}">잠금 해제</a>{{end}}</div>
+<div class="s">역할 변경, 결재 권한 변경, MFA 초기화는 요청으로 올라가 결재자 2명의 승인을 기다립니다. 접속 IP는 본인이 포털에서 바꿔 달라고 요청합니다.</div></div>
+{{end}}</div>
+</section>
+{{end}}<section class="sec"><h2>MFA 정책</h2>
+<div class="cards">
+<div class="panel p6"><div class="s">MFA 필수</div><div class="b">모든 계정 · 예외 없음</div><div class="s">등록하지 않은 계정은 로그인할 수 없습니다</div></div>
+<div class="panel p6"><div class="s">로그인</div><div class="b">OTP + 이메일 인증번호</div><div class="s">둘 다 맞아야 로그인</div></div>
+<div class="panel p6"><div class="s">재인증</div><div class="b">민감한 작업마다</div><div class="s">결재, 계정 · 권한 변경 요청, OTP와 복구 코드 변경</div></div>
+<div class="panel p6"><div class="s">코드 재사용</div><div class="b">차단</div><div class="s">한 번 쓴 코드는 거부</div></div>
+<div class="panel p6"><div class="s">실패 잠금</div><div class="b">5회 실패 시 15분</div><div class="s">비밀번호는 틀린 그 PC만, OTP는 계정 전체 · 보안 관리자와 본인에게 알림</div></div>
+<div class="panel p6"><div class="s">MFA 초기화</div><div class="b">결재자 2명 승인</div><div class="s">OTP 기기를 잃었을 때 · 복구 코드는 이메일 인증번호만 대신함</div></div>
+</div>
+</section>
+{{end}}{{end}}

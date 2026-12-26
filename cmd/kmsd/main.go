@@ -2,7 +2,9 @@
 //
 //	kmsd server        run the key node
 //	kmsd status        show the seal state
-//	kmsd init          create the root key and print the key shares, once
+//	kmsd init          create the root key and hand out the key shares
+//	kmsd rekey         change the root key and hand out new key shares
+//	kmsd rekey-stop    break off a change of the root key that is under way
 //	kmsd unseal        enter one key share
 //	kmsd unseal-reset  forget the shares entered so far
 //	kmsd seal          drop all keys from memory
@@ -12,9 +14,15 @@
 //	kmsd enable NAME   make a disabled purpose key usable again
 //	kmsd audit-keys    print the audit log's public keys
 //	kmsd audit-verify  check an audit log file, without the key node
+//	kmsd ca ...        the certificate of the node CA
+//	kmsd node ...      enroll, list and shut out the other nodes
+//	kmsd recovery ...  the recovery server every change goes to at once
+//	kmsd cluster ...   several key nodes that work as one
+//	kmsd backup        make a backup now
+//	kmsd restore FILE  put a key node back from a backup, without the key node
 //	kmsd version       print the version of this program
 //
-// Every command but "server" and "audit-verify" talks to a running key node
+// Every command but "server", "restore" and "audit-verify" talks to a running key node
 // through its local admin socket, so it has to run on the key node itself,
 // as a user who may open that socket.
 package main
@@ -34,6 +42,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -42,6 +51,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/audit"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/typed"
 )
 
 // version is set when a release is built:
@@ -86,6 +96,10 @@ func main() {
 				return err
 			}
 			printStatus(st)
+			var c api.ClusterStatus
+			if err := a.do("GET", "/v1/cluster", nil, &c); err == nil && c.In {
+				fmt.Println("\nOnly this key node is sealed. The others of the cluster go on, and one of them\nleads. To stop everything, seal each of them.")
+			}
 			return nil
 		})
 	case "keys":
@@ -112,6 +126,24 @@ func main() {
 		err = withAdmin(args, cmdMailPassword)
 	case "accounts-setup":
 		err = withAdmin(args, cmdAccountsSetup)
+	case "emergency":
+		err = withAdmin(args, cmdEmergency)
+	case "rekey":
+		err = cmdRekey(args)
+	case "rekey-stop":
+		err = withAdmin(args, cmdRekeyStop)
+	case "ca":
+		err = withAdmin(args, cmdCA)
+	case "node":
+		err = withAdmin(args, cmdNode)
+	case "recovery":
+		err = withAdmin(args, cmdRecovery)
+	case "cluster":
+		err = withAdmin(args, cmdCluster)
+	case "backup":
+		err = withAdmin(args, cmdBackup)
+	case "restore":
+		err = cmdRestore(args)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -129,7 +161,8 @@ func usage() {
 
   server        run the key node                       (-config FILE)
   status        show the seal state
-  init          create the root key, print the shares   (-shares 5 -threshold 3)
+  init          create the root key and hand out the key shares, one by one
+                                                       (-shares 5 -threshold 3)
   unseal        enter one key share
   unseal-reset  forget the shares entered so far
   seal          drop all keys from memory
@@ -143,9 +176,21 @@ func usage() {
   mail-password        enter the password of a mail server that wants a login
                        ("mail-password clear" removes it, "mail-password status" shows whether one is kept)
   accounts-setup FILE  register the first administrators, once
+  emergency ...        mend an account with key shares, when no approver can get in
+  rekey HOLDER...      change the root key and give out new key shares
+  rekey-stop           break off a change of the root key that is under way
+  ca ...        the certificate of the node CA           (request, install, status)
+  node ...      the other nodes and their certificates  (enroll, list, revoke)
+  recovery ...  the server every change goes to at once (set, off, status)
+  cluster ...   several key nodes that work as one     (begin, invite, join,
+                                                        status, hand-over, remove,
+                                                        promote)
+  backup        make a backup now
+  restore FILE  put a key node back from a backup, or from what the recovery
+                server gives out                       (-check only tries it)
   version       print the version of this program
 
-Commands other than server and audit-verify use the local admin socket:
+Commands other than server, restore and audit-verify use the local admin socket:
   -socket PATH  the socket, or
   -config FILE  the configuration file that names it (default `+defaultConfigPath+`)
 `)
@@ -154,6 +199,9 @@ Commands other than server and audit-verify use the local admin socket:
 // admin talks to the key node over its local admin socket.
 type admin struct {
 	http *http.Client
+
+	mu    sync.Mutex
+	leads string // the handover of key shares this command leads
 }
 
 func adminFlags(fs *flag.FlagSet) (socket, config *string) {
@@ -194,6 +242,21 @@ func withAdmin(args []string, fn func(*admin, []string) error) error {
 	return fn(a, fs.Args())
 }
 
+// errGone is in an error that trying again with other input cannot mend.
+var errGone = errors.New("")
+
+// refusal is an error the key node answered with.
+type refusal struct {
+	status int
+	text   string
+}
+
+func (r *refusal) Error() string { return r.text }
+
+func (r *refusal) Is(target error) bool {
+	return target == errGone && (r.status == http.StatusConflict || r.status >= 500)
+}
+
 func (a *admin) do(method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -221,7 +284,7 @@ func (a *admin) do(method, path string, in, out any) error {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+			return &refusal{resp.StatusCode, e.Error}
 		}
 		return fmt.Errorf("the key node answered %s", resp.Status)
 	}
@@ -266,46 +329,38 @@ func cmdStatus(a *admin, _ []string) error {
 		return err
 	}
 	printStatus(st)
-	return nil
-}
-
-func cmdInit(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	socket, config := adminFlags(fs)
-	shares := fs.Int("shares", 5, "number of key shares to make")
-	threshold := fs.Int("threshold", 3, "number of shares needed to unseal")
-	if err := fs.Parse(args); err != nil {
+	var several api.ClusterStatus
+	if err := a.do("GET", "/v1/cluster", nil, &several); err != nil {
 		return err
 	}
-	a, err := newAdmin(*socket, *config)
-	if err != nil {
+	if err := printCluster(os.Stdout, several, false); err != nil {
 		return err
 	}
-	var out struct {
-		Shares []string `json:"shares"`
+	if several.In && several.View.Leader != several.View.Name {
+		return nil // the rest is for the one that leads to say
 	}
-	in := map[string]int{"shares": *shares, "threshold": *threshold}
-	if err := a.do("POST", "/v1/sys/init", in, &out); err != nil {
+	if st.Initialized {
+		if err := printRootKey(a); err != nil {
+			return err
+		}
+	}
+	if err := printNodes(a); err != nil {
 		return err
 	}
-	fmt.Printf("The key node is initialized. These are its %d key shares.\n\n", len(out.Shares))
-	for i, s := range out.Shares {
-		fmt.Printf("  share %d: %s\n", i+1, s)
+	if err := printBackups(a); err != nil {
+		return err
 	}
-	fmt.Printf(`
-Any %d of them unseal the key node. Fewer are useless.
-
-  - This is the only time the shares are shown. They are not stored anywhere.
-  - Give each share to a different person. Nobody should hold two.
-  - If fewer than %d shares can be found later, the keys and everything
-    encrypted with them are lost for good.
-
-The key node is still sealed. Enter %d shares with "kmsd unseal".
-`, *threshold, *threshold, *threshold)
-	return nil
+	var away api.RecoveryStatus
+	if err := a.do("GET", "/v1/recovery", nil, &away); err != nil {
+		return err
+	}
+	return printRecovery(os.Stdout, away, false)
 }
 
 func cmdUnseal(a *admin, _ []string) error {
+	if err := protect(); err != nil {
+		return err
+	}
 	share, err := readSecretLine("Key share: ")
 	if err != nil {
 		return err
@@ -327,19 +382,46 @@ func cmdUnseal(a *admin, _ []string) error {
 
 // readSecretLine reads one line from standard input, without showing it
 // when standard input is a terminal.
-func readSecretLine(prompt string) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if term.IsTerminal(fd) {
+func readSecretLine(prompt string) (string, error) { return newLines(os.Stdin).secret(prompt) }
+
+// lines reads what is typed at a terminal, or what is piped in, line by
+// line.
+type lines struct {
+	f  *os.File
+	in *bufio.Reader
+}
+
+func newLines(f *os.File) *lines { return &lines{f, bufio.NewReader(f)} }
+
+func (l *lines) line(prompt string) (string, error) {
+	if term.IsTerminal(int(l.f.Fd())) {
 		fmt.Fprint(os.Stderr, prompt)
-		b, err := term.ReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
-		return strings.TrimSpace(string(b)), err
 	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	s, err := l.in.ReadString('\n')
 	if err != nil && err != io.EOF {
 		return "", err
 	}
-	return strings.TrimSpace(line), nil
+	return strings.TrimSpace(s), nil
+}
+
+// enter waits for the Enter key. Whoever hangs up has not pressed it.
+func (l *lines) enter(out io.Writer, prompt string) error {
+	fmt.Fprint(out, prompt)
+	_, err := l.in.ReadString('\n')
+	if err == io.EOF {
+		return errors.New("broken off")
+	}
+	return err
+}
+
+// secret is line for something that is not to be seen on the screen.
+func (l *lines) secret(prompt string) (string, error) {
+	fd := int(l.f.Fd())
+	if !term.IsTerminal(fd) {
+		return l.line(prompt)
+	}
+	b, err := typed.Hidden(fd, os.Stderr, prompt)
+	return strings.TrimSpace(string(b)), err
 }
 
 func cmdKeys(a *admin, _ []string) error {

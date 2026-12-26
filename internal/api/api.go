@@ -29,13 +29,18 @@ import (
 	"time"
 
 	"github.com/noainred/thedvc_kms/internal/account"
+	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/cluster"
 	"github.com/noainred/thedvc_kms/internal/kms"
+	"github.com/noainred/thedvc_kms/internal/listen"
+	"github.com/noainred/thedvc_kms/internal/nodes"
+	"github.com/noainred/thedvc_kms/internal/recovery"
+	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
 // Permissions a client entry can list.
 const (
 	PermStatus     = "sys.status"   // read the seal state
-	PermInit       = "sys.init"     // initialize and receive the key shares
 	PermUnseal     = "sys.unseal"   // enter key shares
 	PermSeal       = "sys.seal"     // seal the key node
 	PermKeysRead   = "keys.read"    // list keys and read public keys
@@ -49,20 +54,26 @@ const (
 
 	PermAccountsApply  = "accounts.apply"  // pass on applications, their mail codes and activations
 	PermAccountsLogin  = "accounts.login"  // pass on logins and get back who logged in
-	PermAccountsRead   = "accounts.read"   // list accounts, approvers and applications
+	PermAccountsRead   = "accounts.read"   // read the lists of accounts, applications and changes, for somebody logged in who may
+	PermAccountsSelf   = "accounts.self"   // pass on what a person asks about their own account, and requests to change an account
 	PermAccountsDecide = "accounts.decide" // pass on approvals and rejections, each with the approver's OTP
-	PermAccountsManage = "accounts.manage" // pass on account locks and new activation codes
+	PermAccountsManage = "accounts.manage" // pass on account locks, new activation codes and mails sent again
+	PermAccountsIPs    = "accounts.ips"    // a node's firewall: be told the addresses to let in
 
 	// permLocal is held by the local admin socket only. It cannot be
 	// listed for a client.
 	permLocal = "(local)"
+	// permNode is held by every caller whose certificate this key node
+	// issued. It cannot be listed either.
+	permNode = "(node)"
 )
 
 var knownPerms = map[string]bool{
-	PermStatus: true, PermInit: true, PermUnseal: true, PermSeal: true,
+	PermStatus: true, PermUnseal: true, PermSeal: true,
 	PermKeysRead: true, PermKeysManage: true, PermEncrypt: true, PermDecrypt: true, PermSign: true,
 	PermVaultRead: true, PermVaultWrite: true, PermVaultList: true,
-	PermAccountsApply: true, PermAccountsLogin: true, PermAccountsRead: true, PermAccountsDecide: true, PermAccountsManage: true,
+	PermAccountsApply: true, PermAccountsLogin: true, PermAccountsRead: true, PermAccountsSelf: true,
+	PermAccountsDecide: true, PermAccountsManage: true, PermAccountsIPs: true,
 }
 
 // Client is one caller of the key API: the common name of its certificate
@@ -127,7 +138,12 @@ type Server struct {
 	mailTest   func(ctx context.Context, to string) error
 	mailTested atomic.Bool
 	mailLogin  MailLogin
+	backups    Backups
+	recovery   Recovery
+	cluster    Cluster
+	nodes      *nodes.Directory // nil when the company's CA certifies the callers
 	clients    map[string]*Client
+	firewalls  []string // the clients that are a node's firewall, in the order listed
 	hardening  Hardening
 	version    string
 	logf       func(format string, args ...any)
@@ -195,6 +211,21 @@ func New(core *kms.Core, clients []Client, h Hardening) (*Server, error) {
 		case !login && c.Door != "":
 			return nil, fmt.Errorf("api: client %q has a door and not %s", c.Name, PermAccountsLogin)
 		}
+		for _, p := range []string{PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage} {
+			if !login && c.allows(p, "") {
+				return nil, fmt.Errorf("api: client %q has %s and not %s; those requests are made for somebody it logged in", c.Name, p, PermAccountsLogin)
+			}
+		}
+		// A node's firewall runs apart from its pages. What it is given
+		// here is the addresses and nothing about people.
+		if c.allows(PermAccountsIPs, "") {
+			for _, p := range c.Allow {
+				if p != PermAccountsIPs && p != PermStatus {
+					return nil, fmt.Errorf("api: client %q has %s and %s; a node's firewall has a certificate of its own, with nothing else", c.Name, PermAccountsIPs, p)
+				}
+			}
+			s.firewalls = append(s.firewalls, c.Name)
+		}
 		s.clients[c.Name] = &c
 	}
 	return s, nil
@@ -228,6 +259,7 @@ type caller struct {
 	actor  kms.Actor
 	client *Client // nil for the local admin socket
 	local  bool
+	node   nodes.Who // set when the key node issued the caller's certificate
 }
 
 func (c caller) allows(perm, key string) bool {
@@ -236,31 +268,53 @@ func (c caller) allows(perm, key string) bool {
 		// people, and it does not use the key of the account secrets
 		// either.
 		switch perm {
-		case PermAccountsApply, PermAccountsLogin, PermAccountsDecide, PermAccountsManage:
+		case PermAccountsApply, PermAccountsLogin, PermAccountsRead, PermAccountsSelf, PermAccountsDecide, PermAccountsManage, PermAccountsIPs:
 			return false
 		case PermEncrypt, PermDecrypt:
 			return !kms.Internal(key)
+		case permNode:
+			return false
 		}
 		return true
+	}
+	if perm == permNode {
+		return c.client != nil && c.node.Name != ""
 	}
 	return perm != permLocal && c.client != nil && c.client.allows(perm, key)
 }
 
-// NetworkHandler serves the key API. It must sit behind TLSConfig.
+// NetworkHandler serves the key API. It must sit behind TLSConfig, or
+// behind the TLS settings of the directory of the nodes if there is one.
 func (s *Server) NetworkHandler() http.Handler {
+	identify := s.certified
+	if s.nodes != nil {
+		identify = s.known
+	}
 	return s.routes(func(r *http.Request) (caller, error) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-			return caller{}, errNoCertificate
+		c, err := identify(r)
+		if err == nil && !c.node.RenewOnly {
+			// Connections of nobody known are the first to go when there is
+			// no more room.
+			listen.Vouch(r.Context())
 		}
-		name := r.TLS.VerifiedChains[0][0].Subject.CommonName
-		c := caller{actor: kms.Actor{Name: name, Source: r.RemoteAddr}}
-		if name == "" {
-			c.actor.Name = "(certificate without a name)"
-			return c, nil
-		}
-		c.client = s.clients[name]
-		return c, nil
+		return c, err
 	})
+}
+
+// certified says who a request is from by a certificate of the company's
+// CA, which TLS has checked.
+func (s *Server) certified(r *http.Request) (caller, error) {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		return caller{}, errNoCertificate
+	}
+	name := r.TLS.VerifiedChains[0][0].Subject.CommonName
+	c := caller{actor: kms.Actor{Name: name, Source: r.RemoteAddr}}
+	if name == "" {
+		c.actor.Name = "(certificate without a name)"
+		return c, nil
+	}
+	c.client = s.clients[name]
+	return c, nil
 }
 
 // LocalHandler serves the local admin socket.
@@ -284,8 +338,15 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			c, err := identify(r)
-			if err != nil {
+			if errors.Is(err, errNoCertificate) {
 				writeError(w, http.StatusUnauthorized, "a client certificate is required")
+				return
+			}
+			if err == nil && c.node.RenewOnly && perm != permNode {
+				err = nodes.ErrRefused
+			}
+			if err != nil {
+				s.fault(w, r, err)
 				return
 			}
 			key := ""
@@ -293,7 +354,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 				key = r.PathValue("name")
 			}
 			if !c.allows(perm, key) {
-				if err := s.core.Denied(c.actor, "api.denied", r.Method+" "+r.URL.Path, perm); err != nil {
+				if err := s.core.Denied(c.actor, "api.denied", r.Method+" "+r.URL.EscapedPath(), perm); err != nil {
 					s.logf("api: could not record a denied request: %v", err)
 				}
 				writeError(w, http.StatusForbidden, "not allowed")
@@ -302,11 +363,7 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 			out, err := h(c, r)
 			if err != nil {
-				status, msg := classify(err)
-				if status == http.StatusInternalServerError {
-					s.logf("api: %s %s: %v", r.Method, r.URL.Path, err)
-				}
-				writeFault(w, status, msg, account.Reason(err))
+				s.fault(w, r, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, out)
@@ -314,11 +371,16 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 	}
 
 	s.accountRoutes(add)
+	s.backupRoutes(add)
+	s.shareRoutes(add)
+	s.nodeRoutes(add)
+	s.recoveryRoutes(add)
+	s.clusterRoutes(add)
 
 	add("GET /v1/sys/status", PermStatus, false, func(caller, *http.Request) (any, error) {
 		return statusOut{s.core.Status(), s.hardening, s.version}, nil
 	})
-	add("POST /v1/sys/init", PermInit, false, func(c caller, r *http.Request) (any, error) {
+	add("POST /v1/sys/init", permLocal, false, func(c caller, r *http.Request) (any, error) {
 		var in struct {
 			Shares    int `json:"shares"`
 			Threshold int `json:"threshold"`
@@ -348,14 +410,12 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		share, err := hex.DecodeString(strings.TrimSpace(in.Share))
+		share, err := decodeShare(in.Share)
 		if err != nil {
-			return nil, fmt.Errorf("%w: the share is not hexadecimal", kms.ErrInvalid)
+			return nil, err
 		}
 		st, err := s.core.Unseal(c.actor, share)
-		for i := range share {
-			share[i] = 0
-		}
+		clear(share)
 		if err != nil {
 			return nil, err
 		}
@@ -549,6 +609,19 @@ func (s *Server) routes(identify func(*http.Request) (caller, error)) http.Handl
 	return mux
 }
 
+// fault answers with what went wrong.
+func (s *Server) fault(w http.ResponseWriter, r *http.Request, err error) {
+	status, msg := classify(err)
+	if status == http.StatusInternalServerError {
+		s.logf("api: %s %s: %v", r.Method, r.URL.EscapedPath(), err)
+	}
+	reason := account.Reason(err)
+	if errors.Is(err, nodes.ErrRefused) {
+		reason = ReasonNode
+	}
+	writeFault(w, status, msg, reason)
+}
+
 type statusOut struct {
 	kms.Status
 	Hardening
@@ -586,8 +659,18 @@ func decode(r *http.Request, v any) error {
 // to show the caller.
 func classify(err error) (int, string) {
 	switch {
+	case errors.Is(err, kms.ErrSealUnrecorded):
+		return http.StatusInternalServerError, trim(err)
 	case errors.Is(err, kms.ErrAudit), errors.Is(err, account.ErrAudit):
 		return http.StatusInternalServerError, "the audit log cannot be written; nothing was done"
+	case errors.Is(err, storage.ErrUnsettled):
+		return http.StatusInternalServerError, "this key node lost the lead in the middle of the change; whether it was kept shows at the key node that leads now"
+	case errors.Is(err, cluster.ErrNotLeader):
+		return http.StatusServiceUnavailable, "another key node leads now; nothing was done here"
+	case errors.Is(err, cluster.ErrInvalid):
+		return http.StatusBadRequest, trim(err)
+	case errors.Is(err, storage.ErrInDoubt):
+		return http.StatusInternalServerError, "the disk did not confirm the change; whether it was kept shows when the key node has started again"
 	case errors.Is(err, kms.ErrSealed):
 		return http.StatusServiceUnavailable, "the key node is sealed"
 	case errors.Is(err, kms.ErrNotInitialized):
@@ -596,6 +679,8 @@ func classify(err error) (int, string) {
 		return http.StatusConflict, "the key node is already initialized"
 	case errors.Is(err, kms.ErrUnsealFailed):
 		return http.StatusBadRequest, "the shares do not rebuild the root key; enter them again from the start"
+	case errors.Is(err, kms.ErrHandover):
+		return http.StatusConflict, trim(err)
 	case errors.Is(err, kms.ErrDecrypt):
 		return http.StatusBadRequest, trim(err)
 	case errors.Is(err, kms.ErrInvalid):
@@ -605,7 +690,18 @@ func classify(err error) (int, string) {
 	case errors.Is(err, kms.ErrExists), errors.Is(err, kms.ErrInUse), errors.Is(err, kms.ErrKeyState):
 		return http.StatusConflict, trim(err)
 	}
+	if errors.Is(err, recovery.ErrUnconfirmed) {
+		// Where that server is, and what is wrong with it, "kmsd recovery
+		// status" says.
+		return http.StatusServiceUnavailable, recovery.ErrUnconfirmed.Error()
+	}
+	if errors.Is(err, backup.ErrBusy) {
+		return http.StatusConflict, "a backup is being made already"
+	}
 	if status, msg := classifyAccount(err); status != 0 {
+		return status, msg
+	}
+	if status, msg := classifyNodes(err); status != 0 {
 		return status, msg
 	}
 	return http.StatusInternalServerError, "internal error"

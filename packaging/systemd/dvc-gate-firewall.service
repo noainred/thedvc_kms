@@ -1,0 +1,93 @@
+# the DVC Gate KMS gate node: keeps the management console's port shut to
+# every PC the key node does not name.
+#
+# This is the service that leads on a gate node. It shuts the port first
+# and says it is ready after that; the pages (dvc-gate.service) are kept up
+# as long as it runs and stop when it stops. To take the gate node out of
+# service, stop this one. When it stops, it leaves the port shut; if it was
+# killed, ExecStopPost shuts it.
+#
+# It has an account and a certificate of its own. The pages cannot change
+# the firewall, and this service cannot read an account.
+#
+# It read the console's port when it started. After a change of
+# console.listen start this service again, not only the pages: they do not
+# serve a port that this one does not keep.
+
+[Unit]
+Description=the DVC Gate KMS gate node: firewall of the management console
+After=network-online.target nftables.service firewalld.service
+Wants=network-online.target
+Upholds=dvc-gate.service
+# Keep trying: while this does not run, the port is shut and nobody works.
+StartLimitIntervalSec=0
+# No release installed yet, or no configuration written yet: say so in the
+# status instead of failing in a loop.
+ConditionPathExists=/opt/dvc-gate/current/bin/dvc-gate
+ConditionPathExists=/etc/dvc-gate/dvc-gate.json
+
+[Service]
+# Ready means: the port is shut to everybody but those on the list.
+Type=notify
+NotifyAccess=main
+User=dvc-gate-fw
+Group=dvc-gate-fw
+ExecStart=/opt/dvc-gate/current/bin/dvc-gate firewall -config /etc/dvc-gate/dvc-gate.json
+# A process that is killed leaves the last list in the kernel.
+ExecStopPost=/opt/dvc-gate/current/bin/dvc-gate shut -config /etc/dvc-gate/dvc-gate.json
+Restart=always
+RestartSec=2s
+# It reports every time it has looked at the rules, every five seconds or
+# more often.
+WatchdogSec=120s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+
+# To write its table, and nothing else. nft, which it runs, gets the same.
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=256M
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+# The two places it writes. The file with the certificate the key node
+# gives it, which it renews: the console cannot read it. And a local
+# socket on which the console asks whether its port is kept and who may
+# come in. The console's service is given this service's group for it, and
+# the group opens nothing else.
+StateDirectory=dvc-gate-fw
+StateDirectoryMode=0700
+RuntimeDirectory=dvc-gate-firewall
+RuntimeDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+KeyringMode=private
+RemoveIPC=yes
+
+# Netlink is how nft talks to the kernel; the rest is the key node.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+Also=dvc-gate.service

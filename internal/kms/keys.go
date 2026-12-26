@@ -53,7 +53,7 @@ func versionState(k *keyEntry, v *keyVersion) string {
 		return VersionRetired
 	case v == k.latest():
 		return VersionCurrent
-	case k.Type == TypeEd25519:
+	case k.Type == TypeEd25519 || k.Type == TypeP256:
 		return VersionVerifyOnly
 	default:
 		return VersionDecryptOnly
@@ -180,6 +180,9 @@ func (c *Core) CreateKey(a Actor, name, typ string) (KeyInfo, error) {
 		if !keyNameRE.MatchString(name) {
 			return invalid("key names are 1 to 63 lower-case letters, digits or hyphens")
 		}
+		if typ == TypeP256 {
+			return invalid("keys of the type %q are the key node's own", typ)
+		}
 		return r.add(name, typ, now)
 	})
 	if err != nil {
@@ -304,6 +307,11 @@ func (c *Core) RetireVersion(a Actor, name string, version int) (KeyInfo, error)
 		}
 		if v == k.latest() {
 			return invalid("version %d is the current version of %q; rotate the key first", version, name)
+		}
+		if name == NodeCAKey {
+			// The latest version is not the one in use until it has a
+			// certificate. See RetireNodeCA.
+			return invalid("older versions of %q are retired when the certificate of the next one is installed", name)
 		}
 		if v.retired() {
 			return invalid("version %d of %q is already retired", version, name)

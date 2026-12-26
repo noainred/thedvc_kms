@@ -1,0 +1,3 @@
+# The account the recovery server runs as. It has no password, no shell and
+# no home, and owns nothing but what the key node sent.
+u dvc-recovery - "the DVC Gate KMS recovery server" - /sbin/nologin

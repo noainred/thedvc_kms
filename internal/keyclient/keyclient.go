@@ -1,7 +1,7 @@
 // Package keyclient is how a portal or a gate node asks the key node
 // about accounts. It speaks the key API over TLS 1.3 with a client
-// certificate, to one address, checking the key node's certificate
-// against the node CA. It keeps nothing of what passes through it.
+// certificate, checking the key node's certificate against the node CA. It
+// keeps nothing of what passes through it.
 package keyclient
 
 import (
@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
+
+	"github.com/noainred/thedvc_kms/internal/identity"
 )
 
 // Config says where the key node is and who this node is.
@@ -24,20 +28,66 @@ type Config struct {
 	// Address is the key API, as host:port. The host must be a name or
 	// address in the key node's certificate.
 	Address string
+	// Addresses are used in place of Address where several key nodes work
+	// as one. Only the one that leads can be reached; see doors.
+	Addresses []string
 	// CAFile holds the CA that signed the key node's certificate.
 	CAFile string
 	// CertFile and KeyFile are this node's own certificate, the one the
 	// key node's list of callers names.
 	CertFile, KeyFile string
+	// Identity is used in place of the three files: the file with the
+	// certificate the key node issued to this node. It may not be there
+	// yet. Upkeep has to run then.
+	Identity string
 	// Timeout bounds one request. Zero means ten seconds.
 	Timeout time.Duration
 }
 
-// Client asks one key node.
+// Client asks the key node.
 type Client struct {
-	base string
-	http *http.Client
+	base  string
+	http  *http.Client
+	turns turns
+	id    *identity.Identity // nil when it goes by the company's certificates
 }
+
+// turns holds one place for each request at the key node.
+type turns struct{ login, renew, other chan struct{} }
+
+func newTurns() turns {
+	return turns{login: make(chan struct{}, logins), renew: make(chan struct{}, 1), other: make(chan struct{}, atOnce-logins)}
+}
+
+func (t turns) of(path string) chan struct{} {
+	switch path {
+	case pathLogin:
+		return t.login
+	case pathRenew:
+		// However busy the pages are, this node does not lose its
+		// certificate over it.
+		return t.renew
+	}
+	return t.other
+}
+
+// How many requests one page server has at the key node at a time, and
+// how long one more waits for its turn. Without a bound, anyone who can
+// load a page could open connections to the key node without end; with
+// one, the pages of this server get slower and the key node goes on
+// serving the others. Assumed values.
+//
+// Logins have turns of their own. Anyone can begin one, and each costs
+// the key node a tenth of a second of work: however many are sent, the
+// pages of those who are logged in already do not wait behind them.
+const (
+	atOnce   = 32
+	logins   = atOnce / 2
+	waitTurn = 3 * time.Second
+
+	pathLogin = "/v1/accounts/login/start"
+	pathRenew = "/v1/node/renew"
+)
 
 // maxAnswer bounds what is read of an answer.
 const maxAnswer = 1 << 20
@@ -45,10 +95,74 @@ const maxAnswer = 1 << 20
 // New checks the configuration and loads the certificates. It does not
 // connect: a key node that is down now may be up at the first request.
 func New(cfg Config) (*Client, error) {
-	host, port, err := net.SplitHostPort(cfg.Address)
-	if err != nil || host == "" || port == "" {
-		return nil, fmt.Errorf("keyclient: the key API address must be host:port, not %q", cfg.Address)
+	addresses := cfg.Addresses
+	if cfg.Address != "" || len(addresses) == 0 {
+		if len(addresses) != 0 {
+			return nil, errors.New("keyclient: there is one address of the key API, or there are several; not both")
+		}
+		addresses = []string{cfg.Address}
 	}
+	var err error
+	var id *identity.Identity
+	var tlsFor func(host string) *tls.Config
+	if cfg.Identity != "" {
+		if cfg.CAFile+cfg.CertFile+cfg.KeyFile != "" {
+			return nil, errors.New("keyclient: a node goes by one certificate, the key node's or the company's")
+		}
+		if id, err = identity.Open(cfg.Identity); err != nil {
+			return nil, fmt.Errorf("keyclient: this node's certificate: %w", err)
+		}
+		tlsFor = id.TLS
+	} else if tlsFor, err = fromFiles(cfg); err != nil {
+		return nil, err
+	}
+	to := &doors{}
+	for _, a := range addresses {
+		host, port, err := net.SplitHostPort(a)
+		if err != nil || host == "" || port == "" {
+			return nil, fmt.Errorf("keyclient: the key API address must be host:port, not %q", a)
+		}
+		t := tlsFor(host)
+		t.NextProtos = []string{"h2", "http/1.1"}
+		to.list = append(to.list, door{net.JoinHostPort(host, port), t})
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	tr := &http.Transport{
+		// No proxy: the key API is reached directly or not at all.
+		Proxy:                 nil,
+		DialTLSContext:        to.dial,
+		ResponseHeaderTimeout: timeout,
+		MaxConnsPerHost:       atOnce,
+		MaxIdleConnsPerHost:   atOnce / 2,
+		IdleConnTimeout:       60 * time.Second,
+		ForceAttemptHTTP2:     true,
+		// A key node whose server is gone says nothing at all. Without a
+		// question now and then, requests would go on into that connection
+		// while another key node leads.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 3 * time.Second, PingTimeout: 2 * time.Second},
+	}
+	conns := &conns{}
+	conns.now.Store(tr)
+	if id != nil {
+		id.OnChange(conns.renew)
+	}
+	return &Client{
+		id:    id,
+		turns: newTurns(),
+		base:  "https://" + to.list[0].addr,
+		http: &http.Client{
+			Transport: conns,
+			Timeout:   timeout,
+			// The key API does not redirect; an answer that does is not it.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}, nil
+}
+
+func fromFiles(cfg Config) (func(host string) *tls.Config, error) {
 	pem, err := os.ReadFile(cfg.CAFile)
 	if err != nil {
 		return nil, fmt.Errorf("keyclient: reading the node CA: %w", err)
@@ -61,34 +175,51 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyclient: loading this node's certificate: %w", err)
 	}
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	tr := &http.Transport{
-		// No proxy: the key API is reached directly or not at all.
-		Proxy: nil,
-		TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			RootCAs:      pool,
-			Certificates: []tls.Certificate{cert},
-		},
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: timeout,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       60 * time.Second,
-		ForceAttemptHTTP2:     true,
-	}
-	return &Client{
-		base: "https://" + net.JoinHostPort(host, port),
-		http: &http.Client{
-			Transport: tr,
-			Timeout:   timeout,
-			// The key API does not redirect; an answer that does is not it.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+	return func(host string) *tls.Config {
+		return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{cert}}
 	}, nil
+}
+
+// conns are the connections to the key node. When this node changes its
+// certificate, no request goes out on a connection made with the one of
+// before, however busy the client is: the key node would take it for a
+// copy in other hands.
+type conns struct {
+	now atomic.Pointer[http.Transport]
+}
+
+func (c *conns) RoundTrip(r *http.Request) (*http.Response, error) { return c.now.Load().RoundTrip(r) }
+
+// renew leaves the connections of before to IdleConnTimeout. Closing them
+// here would take some of them from under a request: the library calls a
+// connection idle a moment before it hands over the answer that came on it.
+func (c *conns) renew() { c.now.Store(c.now.Load().Clone()) }
+
+// Upkeep looks after this node's certificate until ctx is done: it takes
+// up a new file when the node is enrolled, and asks for the next
+// certificate in time. With the company's certificates there is nothing to
+// do, and it returns at once.
+func (c *Client) Upkeep(ctx context.Context, logf func(string, ...any)) {
+	if c.id == nil {
+		return
+	}
+	c.id.Run(ctx, c.renew, logf)
+}
+
+// Name returns the name this node was enrolled under and when its
+// certificate ends, or nothing if it is not enrolled or goes by the
+// company's certificates.
+func (c *Client) Name() (string, time.Time) {
+	if c.id == nil {
+		return "", time.Time{}
+	}
+	return c.id.Name()
+}
+
+func (c *Client) renew(ctx context.Context, csr []byte) (identity.Issued, error) {
+	var out identity.Issued
+	err := c.post(ctx, pathRenew, map[string][]byte{"csr": csr}, &out)
+	return out, err
 }
 
 // Error is the key node's refusal.
@@ -111,6 +242,22 @@ func (e *Error) Error() string {
 // ErrUnreachable is returned when no answer came from the key node.
 var ErrUnreachable = errors.New("keyclient: the key node did not answer")
 
+// errBusy is a request that did not get its turn. To whoever is waiting
+// for a page it is the same as no answer.
+var errBusy = fmt.Errorf("%w: too many requests are waiting for it already", ErrUnreachable)
+
+// errNotEnrolled is this node before it has a certificate. There is no
+// use in knocking at the key node without one.
+var errNotEnrolled = fmt.Errorf("%w: this node is not enrolled yet", ErrUnreachable)
+
+// SessionLike reports whether a value has the form of a session's token.
+// A browser can send anything; what cannot be one is not worth asking
+// the key node about.
+func SessionLike(token string) bool {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	return err == nil && len(raw) == 32
+}
+
 // What kind of refusal it was, for a caller that shows it to a person.
 func refused(err error, status int) bool {
 	var e *Error
@@ -124,6 +271,22 @@ func refused(err error, status int) bool {
 func Mismatch(err error) bool {
 	return refused(err, http.StatusForbidden) && Reason(err) == "mismatch"
 }
+
+// NoSession reports that the session a request was made with is not
+// good: the person has to log in again.
+func NoSession(err error) bool { return refused(err, http.StatusUnauthorized) }
+
+// Denied reports a refusal by rule: the person may not do this.
+func Denied(err error) bool {
+	return refused(err, http.StatusForbidden) && Reason(err) != "mismatch"
+}
+
+// NotFound reports that what was named is not there.
+func NotFound(err error) bool { return refused(err, http.StatusNotFound) }
+
+// Conflict reports that what was named is not in a state for the act:
+// an application somebody else decided a moment ago.
+func Conflict(err error) bool { return refused(err, http.StatusConflict) }
 
 // Invalid reports that what was sent cannot be taken as it is.
 func Invalid(err error) bool { return refused(err, http.StatusBadRequest) }
@@ -156,6 +319,25 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return c.do(req, out)
+}
+
+func (c *Client) do(req *http.Request, out any) error {
+	if c.id != nil {
+		if name, _ := c.id.Name(); name == "" {
+			return errNotEnrolled
+		}
+	}
+	turns, wait := c.turns.of(req.URL.Path), time.NewTimer(waitTurn)
+	defer wait.Stop()
+	select {
+	case turns <- struct{}{}:
+		defer func() { <-turns }()
+	case <-wait.C:
+		return errBusy
+	case <-req.Context().Done():
+		return fmt.Errorf("%w: %v", ErrUnreachable, req.Context().Err())
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		// The error of a failed request can quote the address; it never
@@ -203,11 +385,15 @@ type Application struct {
 
 // Signup hands in an application. The key node mails a code to the
 // address; the handle names the application for the steps that follow.
-func (c *Client) Signup(ctx context.Context, app Application) (handle string, err error) {
+// source, here and below, is the address the person connects from.
+func (c *Client) Signup(ctx context.Context, app Application, source string) (handle string, err error) {
 	var out struct {
 		Handle string `json:"handle"`
 	}
-	if err := c.post(ctx, "/v1/accounts/signup", app, &out); err != nil {
+	if err := c.post(ctx, "/v1/accounts/signup", struct {
+		Application
+		Source string `json:"source"`
+	}{app, source}, &out); err != nil {
 		return "", err
 	}
 	if out.Handle == "" {
@@ -217,8 +403,8 @@ func (c *Client) Signup(ctx context.Context, app Application) (handle string, er
 }
 
 // SignupResend asks for the mail code once more.
-func (c *Client) SignupResend(ctx context.Context, handle string) error {
-	return c.post(ctx, "/v1/accounts/signup/resend", map[string]string{"handle": handle}, nil)
+func (c *Client) SignupResend(ctx context.Context, handle, source string) error {
+	return c.post(ctx, "/v1/accounts/signup/resend", map[string]string{"handle": handle, "source": source}, nil)
 }
 
 // Contact is one person who can approve.
@@ -240,9 +426,9 @@ type Receipt struct {
 
 // SignupVerify hands in the mail code. With the right code the
 // application is filed and waits for its approvals.
-func (c *Client) SignupVerify(ctx context.Context, handle, code string) (Receipt, error) {
+func (c *Client) SignupVerify(ctx context.Context, handle, code, source string) (Receipt, error) {
 	var out Receipt
-	err := c.post(ctx, "/v1/accounts/signup/verify", map[string]string{"handle": handle, "code": code}, &out)
+	err := c.post(ctx, "/v1/accounts/signup/verify", map[string]string{"handle": handle, "code": code, "source": source}, &out)
 	return out, err
 }
 
@@ -256,9 +442,9 @@ type Activation struct {
 
 // ActivationStart hands in the activation code of the approval mail.
 // Each call makes a new seed; only the last one can finish.
-func (c *Client) ActivationStart(ctx context.Context, code string) (Activation, error) {
+func (c *Client) ActivationStart(ctx context.Context, code, source string) (Activation, error) {
 	var out Activation
-	if err := c.post(ctx, "/v1/accounts/activation/start", map[string]string{"code": code}, &out); err != nil {
+	if err := c.post(ctx, "/v1/accounts/activation/start", map[string]string{"code": code, "source": source}, &out); err != nil {
 		return Activation{}, err
 	}
 	if out.OTPURI == "" {
@@ -269,11 +455,11 @@ func (c *Client) ActivationStart(ctx context.Context, code string) (Activation, 
 
 // ActivationFinish sets the password and the OTP. It returns the
 // recovery codes, which exist in the clear only in this answer.
-func (c *Client) ActivationFinish(ctx context.Context, code, password, otp string) ([]string, error) {
+func (c *Client) ActivationFinish(ctx context.Context, code, password, otp, source string) ([]string, error) {
 	var out struct {
 		RecoveryCodes []string `json:"recovery_codes"`
 	}
-	in := map[string]string{"code": code, "password": password, "otp": otp}
+	in := map[string]string{"code": code, "password": password, "otp": otp, "source": source}
 	if err := c.post(ctx, "/v1/accounts/activation/finish", in, &out); err != nil {
 		return nil, err
 	}

@@ -1,0 +1,10 @@
+{
+  "root": "/opt/dvc-portal",
+  "trusted_keys": "/etc/dvc-portal/release-keys.json",
+  "audit_log": "/var/log/dvc-upgrade/portal.log",
+  "restart": ["/usr/bin/systemctl", "restart", "dvc-portal.service"],
+  "admin_socket": "/run/dvc-portal/status.sock",
+  "health_timeout_seconds": 60,
+  "keep": 2,
+  "max_validity_days": 90
+}

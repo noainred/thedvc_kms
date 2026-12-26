@@ -43,6 +43,7 @@ type rig struct {
 	mails    []Mail
 	seeds    map[string][]byte
 	recovery map[string][]string
+	shares   [][]byte // the key node's
 }
 
 func (r *rig) Send(m Mail) { r.mails = append(r.mails, m) }
@@ -74,6 +75,7 @@ func newRig(t *testing.T) *rig {
 			t.Fatal(err)
 		}
 	}
+	r.shares = shares
 	r.d, err = New(Config{Store: r.store, Audit: r.log, Keys: r.core, Mail: r, Domains: []string{"corp.example"},
 		ManagementNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}, Now: now})
 	if err != nil {
@@ -204,13 +206,20 @@ func yoonApplies() Application {
 // account takes han all the way to an activated account.
 func (r *rig) account() {
 	r.t.Helper()
-	id := r.received().ID
-	for _, who := range []string{jung, park} {
+	r.join(hanApplies(), jung, park)
+}
+
+// join takes an application all the way to an activated account.
+func (r *rig) join(app Application, approvers ...string) {
+	r.t.Helper()
+	id := r.receivedFrom(app).ID
+	for _, who := range approvers {
 		if _, err := r.d.Approve(portal, id, who, r.otp(who)); err != nil {
 			r.t.Fatal(err)
 		}
 	}
-	r.activate(han, r.mail(MailApproved, han).Code)
+	email := strings.ToLower(app.Email)
+	r.activate(email, r.mail(MailApproved, email).Code)
 }
 
 func (r *rig) state(email string) string {
@@ -229,11 +238,11 @@ func (r *rig) state(email string) string {
 
 func (r *rig) allowed(ip string) bool {
 	r.t.Helper()
-	ips, err := r.d.AllowedIPs()
+	l, err := r.d.Doors()
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	for _, x := range ips {
+	for _, x := range append(append([]string{}, l.Console...), l.Devices...) {
 		if x == ip {
 			return true
 		}
@@ -301,6 +310,7 @@ func TestBootstrap(t *testing.T) {
 	for name, admins := range map[string][]Admin{
 		"two approvers":  change(func(a []Admin) []Admin { a[2].Approver = false; return a }),
 		"no auditor":     change(func(a []Admin) []Admin { a[0].Roles = []string{RoleUser}; return a }),
+		"no security":    change(func(a []Admin) []Admin { a[1].Roles = []string{RoleKeyAdmin}; return a }),
 		"auditor plus":   change(func(a []Admin) []Admin { a[0].Roles = []string{RoleAuditor, RoleUser}; return a }),
 		"foreign domain": change(func(a []Admin) []Admin { a[1].Email = "park@elsewhere.example"; return a }),
 		"listed twice":   change(func(a []Admin) []Admin { return append(a, a[0]) }),
@@ -525,6 +535,15 @@ func TestApprovalRules(t *testing.T) {
 	list, _, _ := r.d.Requests()
 	if len(list) != 2 || list[0].ID != rcpt.ID || len(list[0].Warnings) != 1 || list[0].Warnings[0] != WarnIPOutside {
 		t.Fatalf("requests: %+v", list)
+	}
+	// Without management networks nothing was checked, and the list
+	// says so: it does not read as "inside".
+	nets := r.d.nets
+	r.d.nets = nil
+	list, _, _ = r.d.Requests()
+	r.d.nets = nets
+	if len(list[0].Warnings) != 1 || list[0].Warnings[0] != WarnNetsUnset {
+		t.Fatalf("requests without management networks: %+v", list[0].Warnings)
 	}
 
 	// Only someone with the approval right, and only with a fresh OTP.
@@ -856,6 +875,9 @@ func (r *rig) records(fn func()) map[string]int {
 	}
 	n := map[string]int{}
 	for _, line := range strings.Split(strings.TrimSpace(string(after[len(before):])), "\n") {
+		if line == "" {
+			continue // nothing was written
+		}
 		var ev struct {
 			Action string `json:"action"`
 		}

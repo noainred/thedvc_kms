@@ -32,7 +32,8 @@ GROUPS=[('접속 통제',[('Monitor','모니터링'),('AccessApprovals','접속 
  ('시스템',[('Health','상태 · 알림'),('Recovery','복구'),('Audit','키 감사 로그'),('Settings','설정'),('Upgrade','업그레이드'),('Signing','릴리스 서명')])]
 def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     h+=56
-    gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==name for f,_ in it)),0)
+    here=name.removesuffix('Built')  # a board of what was built has the menu of the board it follows
+    gi=next((i for i,(g,it) in enumerate(GROUPS) if any(f==here for f,_ in it)),0)
     tabs=''
     for i,(g,it) in enumerate(GROUPS):
         st='background: #1D4ED8; color: #FFFFFF' if i==gi else 'background: #F3F4F6; color: #374151'
@@ -40,7 +41,7 @@ def page(name,title,h1,lead,body,h,script='renderVals() { return {}; }'):
     zone=chip('관리 콘솔 · 9444','n')
     links=''
     for f,l in GROUPS[gi][1]:
-        cur = f==name
+        cur = f==here
         st='color: #161A22; font-weight: 700; border-bottom: 2px solid #1D4ED8' if cur else 'color: #4B5563; font-weight: 500; border-bottom: 2px solid transparent'
         links+=f'<a href="{f}.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 4px; font-size: 14px; {st}">{l}</a>'
     html=f'''<!doctype html>
@@ -66,7 +67,7 @@ a{{color:#1D4ED8;text-decoration:none}}a:hover{{color:#1E3A8A}}
 <div style="max-width: 1280px; margin: 0 auto; padding: 8px 32px; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 32px">
 <div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS</div>
 <nav aria-label="관리 콘솔 영역" style="display: flex; flex-wrap: wrap; gap: 8px">{tabs}</nav>
-<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 16px">{zone}<a href="Targets.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">장비 접속 화면</a></span>
+<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 16px">{zone}<a href="Targets.dc.html" style="display: inline-flex; align-items: center; height: 44px; font-size: 14px; font-weight: 500">장비 접속 화면</a><span style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #374151">park.sec</span><a href="Login.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font-size: 14px; font-weight: 500; white-space: nowrap; box-sizing: border-box">로그아웃</a></span>
 </div>
 <div style="border-top: 1px solid #EEF0F4"><div style="max-width: 1280px; margin: 0 auto; padding: 0 32px; box-sizing: border-box"><nav aria-label="메뉴" style="display: flex; flex-wrap: wrap; gap: 0 24px">{links}</nav></div></div>
 </header>
@@ -288,7 +289,7 @@ body+=sec('MFA 정책',cards([
  ('로그인','OTP + 이메일 인증번호','둘 다 맞아야 로그인 · 보안키(FIDO2)는 OTP 대신 사용 가능'),
  ('재인증','민감한 작업마다','승인 필요 장비 접속, 권한 변경, 녹화 내려받기, 결재'),
  ('코드 재사용','차단','한 번 쓴 코드는 거부'),
- ('실패 잠금','5회 실패 시 15분','보안 관리자에게 알림'),
+ ('실패 잠금','5회 실패 시 15분','비밀번호는 틀린 그 PC만, OTP는 계정 전체 · 보안 관리자와 본인에게 알림'),
  ('MFA 초기화','결재자 2명 승인','OTP 기기를 잃었을 때 · 복구 코드는 이메일 인증번호만 대신함')],340))
 P.append(page('Admins','사용자와 역할','사용자 · 역할 · 결재 권한','장비에 접속하는 사람과 시스템을 관리하는 사람을 한 목록에서 관리합니다. 무엇을 할 수 있는지는 역할로, 누가 승인하는지는 결재 권한으로 정합니다.',body,1580))
 # ---- Health
@@ -344,8 +345,11 @@ renderVals() { return {}; }
 inp='height: 44px; padding: 0 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%'
 
 # ======== account request flow
-def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443',note=''):
+def bare(name,title,inner,h,script='renderVals() { return {}; }',maxw=480,zone='포털 · 8443',note='',second=''):
     # note: a caption under the card, about the board and not part of the screen
+    # second: another state of the same screen, drawn beside the first
+    if second:
+        return bare2(name,title,inner,second,h,maxw,zone,note)
     col='; flex-direction: column; gap: 16px' if note else ''
     cap=f'\n<p style="margin: 0; width: 100%; max-width: {maxw}px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
     doc=head.replace('<title>키 관리 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; align-items: center; justify-content: center{col}">
@@ -396,6 +400,35 @@ pbtn='height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #1D4E
 T=True
 def sif(v,ph,x): return f'<sc-if value="{{{{ {v} }}}}" hint-placeholder-val="{{{{ {ph} }}}}">{x}</sc-if>'
 
+def bare2(name,title,a,b,h,maxw,zone,note):
+    brand=f'<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto">{chip(zone,'n')}</span></div>'
+    card=f'width: 100%; max-width: {maxw}px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px'
+    cap=f'<p style="margin: 0; width: 100%; max-width: {2*maxw+32}px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">{note}</p>' if note else ''
+    doc=head.replace('<title>키 관리 개요</title>',f'<title>{title}</title>')+f"""<div style="min-height: {h}px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="{card}">
+{brand}
+{a}
+</main>
+<section aria-label="다른 상태" style="{card}">
+{brand}
+{b}
+</section>
+</div>
+{cap}
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1280,"height":{h}}}}}'>
+class Component extends DCLogic {{
+renderVals() {{ return {{}}; }}
+}}
+</script>
+</body>
+</html>
+"""
+    open(os.path.join(R,name+'.dc.html'),'w').write(doc)
+    P.append((name,title,h))
+
 # ---- Login (console)
 lg1=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">로그인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.</p></div>
 {fld('id','계정 (회사 이메일)','email','name@[회사 도메인]')}
@@ -407,12 +440,18 @@ lg2=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">2단계 �
 {fld('otp','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 보안 키(FIDO2)를 등록했다면 OTP 대신 쓸 수 있습니다')}
 {fld('ec','이메일 인증번호 6자리','text','000000','계정 주소로 보냈습니다 · 5분 동안 유효')}
 <a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
-<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 14px; font-weight: 500">인증번호 다시 받기</button><button type="button" onClick="{{{{ recover }}}}" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">복구 코드로 로그인</button></div>
 <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드는 메일을 받을 수 없을 때 이메일 인증번호를 대신합니다. 5분, 5번, 15분은 가정한 값입니다.</p>"""
-bare('Login','로그인 · OTP와 이메일 인증',sif('a','true',lg1)+sif('b','false',lg2),900,"""state = { step: 0 };
+lg3=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">2단계 인증</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">메일을 받을 수 없을 때는 복구 코드가 이메일 인증번호를 대신합니다. OTP는 그대로 필요합니다.</p></div>
+{fld('otp2','OTP 6자리','text','000000','인증 앱에 표시된 번호')}
+{fld('rc','복구 코드','text','XXXXX-XXXXX','계정을 활성화할 때 받은 코드 가운데 하나 · 한 번 쓴 코드는 다시 쓸 수 없습니다')}
+<a href="Targets.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">로그인</a>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" onClick="{{{{ next }}}}" style="flex: 1 1 160px; height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">이메일 인증번호로 로그인</button></div>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">둘 중 어느 쪽이 틀렸는지는 알려 주지 않습니다. 5번 틀리면 계정이 15분 동안 잠기고 보안 관리자에게 알립니다. 복구 코드를 쓰면 남은 개수가 하나 줄어듭니다.</p>"""
+bare('Login','로그인 · OTP와 이메일 인증',sif('a','true',lg1)+sif('b','false',lg2)+sif('c','false',lg3),900,"""state = { step: 0 };
 renderVals() {
 const s = this.state.step;
-return { a: s === 0, b: s === 1, next: () => this.setState({ step: 1 }) };
+return { a: s === 0, b: s === 1, c: s === 2, next: () => this.setState({ step: 1 }), recover: () => this.setState({ step: 2 }) };
 }""",420,'장비 접속 · 9443')
 # ---- Process
 body=sec('정상 흐름',table([('단계',12,L),('신청자',22,L),('시스템',26,L),('결재자',20,L),('보내는 메일',20,L)],[
@@ -470,6 +509,22 @@ renderVals() {
 const s = this.state.step;
 return { s0: s === 0, s1: s === 1, s2: s === 2, toCode: () => this.setState({ step: 1 }), toDone: () => this.setState({ step: 2 }) };
 }""")
+# ---- Decide: an approval or a rejection is confirmed with an OTP
+def drows(rows): return '<div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7">'+''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in rows)+'</div>'
+dsum=[('접수 번호',mono('R-0031')),('신청자','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('신청 역할','운영자'),('신청 IP',mono('10.20.2.31')),('승인 현황','1 / 2 · jung.ciso'),('결재하는 사람',mono('park.sec'))]
+back='<a href="Requests.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">결재 목록으로 돌아가기</a>'
+dA=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">승인 확인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 신청을 승인합니다. 결재할 때마다 OTP로 본인을 다시 확인합니다.</p></div>
+{drows(dsum)}
+{fld('d-otp','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다')}
+<a href="Requests.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #1D4ED8; color: #FFFFFF; font-size: 15px; font-weight: 500">승인</a>
+{back}"""
+dB=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">거부 확인</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">아래 신청을 거부합니다. 사유는 신청자에게 메일로 갑니다. 한 명이 거부하면 신청은 끝납니다.</p></div>
+{drows(dsum)}
+<div style="display: flex; flex-direction: column; gap: 6px"><label for="d-why" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="d-why" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical">담당 업무 확인이 필요합니다. 부서장 확인 뒤 다시 신청해 주세요.</textarea></div>
+{fld('d-otp2','OTP 6자리','text','000000','인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다')}
+<a href="Requests.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 8px; background: #B91C1C; color: #FFFFFF; font-size: 15px; font-weight: 500">거부</a>
+{back}"""
+bare('Decide','결재 확인 · OTP',dA,980,maxw=480,zone='관리 콘솔 · 9444',second=dB,note='설명: 결재 화면에서 승인을 누르면 왼쪽, 거부를 누르면 오른쪽 화면이 열립니다. 무엇을 결재하는지 다시 보여 주고 그 아래에서 OTP를 받습니다. OTP가 틀리면 같은 화면에 안내가 뜨고, 다른 결재자가 먼저 처리한 신청이면 그렇게 알리고 목록으로 돌아갑니다.')
 # ---- Signup, refused: what a portal page looks like when something typed was not accepted
 def fldv(i,l,typ,val,hint='',bad=False):
     h2=f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else ''
@@ -489,16 +544,21 @@ refused=f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">계정
 <a href="Login.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">로그인으로 돌아가기</a>"""
 bare('SignupRefused','계정 신청 · 거부됐을 때',refused,1380,note='설명: 포털의 다른 화면도 같습니다. 입력이 거부되면 제목 아래에 이유를 한 줄로 알리고, 해당 칸의 테두리를 붉게 하고, 입력한 내용은 그대로 둡니다. 비밀번호와 코드는 다시 채워 주지 않습니다. 코드가 틀렸을 때는 틀렸다는 것만 알립니다.')
 # ---- Requests (admin)
-act=sif('pending','true','<span style="display: inline-flex; gap: 8px"><button type="button" onClick="{{ approve }}" style="height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #1D4ED8; background: #1D4ED8; color: #FFFFFF; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap">승인</button>'+btn('거부','r')+'</span>')+sif('approved','false',chip('승인 완료 · 통보 메일 발송'))
+def abtn(t,k='b',fill=False):
+    c={'b':'#1D4ED8','r':'#B91C1C'}[k]
+    bg,fg=(c,'#FFFFFF') if fill else ('#FFFFFF',c)
+    return f'<a href="Decide.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid {c}; background: {bg}; color: {fg}; font-size: 14px; font-weight: 500; white-space: nowrap; box-sizing: border-box">{t}</a>'
+def rlink(t): return f'<a href="#detail" style="font-family: \'JetBrains Mono\', monospace; font-size: 13px">{t}</a>'
+act=sif('pending','true','<span style="display: inline-flex; gap: 8px">'+abtn('승인',fill=True)+abtn('거부','r')+'</span>')+sif('approved','false',chip('승인 완료 · 통보 메일 발송'))
 prog=sif('pending','true',chip('1 / 2 · jung.ciso','a'))+sif('approved','false',chip('2 / 2'))
 body=stats([('계정 신청 대기','{{ waiting }}','이메일 인증을 마친 신청만'),('이메일 인증 대기','1','목록에 올리지 않음 · 24시간 뒤 삭제'),('활성화 대기','{{ activating }}','승인됐지만 MFA 미등록'),('메일 발송 실패','1','R-0030 · 재시도 중')])
 body+=sec('계정 신청 대기',table([('접수 번호',9,L),('계정',10,L),('신청 역할',8,L),('소속',11,L),('신청 IP',11,L),('이메일',9,L),('접수 시각',10,L),('승인',13,L),('동작',19,Rr)],[
- [mono('R-0031'),mono('han.dr'),'운영자','스토리지운영팀',mono('10.20.2.31'),chip('인증됨'),mono('12-24 09:20'),prog,act],
- [mono('R-0032'),mono('yoon.audit'),'감사자','정보보호팀',mono('10.20.1.21'),chip('인증됨'),mono('12-24 10:02'),chip('0 / 2','n'),'<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('거부','r')+'</span>'],
-],1120),'신청은 결재 권한이 있는 사람 전원에게 가고, 그중 서로 다른 2명이 승인해야 합니다. 지금 결재 권한 보유자는 3명입니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 거부할 때는 사유를 적어야 하며, 그 사유가 신청자에게 메일로 갑니다.')
+ [rlink('R-0031'),mono('han.dr'),'운영자','스토리지운영팀',mono('10.20.2.31'),chip('인증됨'),mono('12-24 09:20'),prog,act],
+ [rlink('R-0032'),mono('yoon.audit'),'감사자','정보보호팀',mono('10.20.1.21'),chip('인증됨'),mono('12-24 10:02'),chip('0 / 2','n'),'<span style="display: inline-flex; gap: 8px">'+abtn('승인')+abtn('거부','r')+'</span>'],
+],1120),'신청은 결재 권한이 있는 사람 전원에게 가고, 그중 서로 다른 2명이 승인해야 합니다. 지금 결재 권한 보유자는 3명입니다. 결재자는 신청한 역할 그대로 승인하거나 거부합니다. 거부할 때는 사유를 적어야 하며, 그 사유가 신청자에게 메일로 갑니다. 접수 번호를 누르면 아래 신청 상세가 그 건으로 바뀝니다. 승인이나 거부를 누르면 확인 화면으로 넘어가 OTP를 입력합니다.')
 det=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in [('신청자','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('전화번호','[전화번호]'),('신청 IP',mono('10.20.2.31')),('신청 역할','운영자'),('신청 사유','DR 센터 노드 운영 담당 배정'),('접수','12-24 09:20 · 만료 12-31')])
 chk=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('이메일 인증',chip('인증됨')),('회사 메일 주소',chip('일치')),('같은 메일의 기존 계정',chip('없음')),('신청 IP가 관리 대역 안',chip('일치')),('같은 IP를 쓰는 다른 계정',chip('없음')),('인사 정보 대조',chip('[연동 여부 미정]','n')),('1차 승인',chip('jung.ciso · 09:48'))])
-body+=sec('신청 상세 · R-0031',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px"><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">신청 내용</div>{det}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">확인 항목</div>{chk}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 10px"><div style="font-size: 16px; font-weight: 700">거부할 때</div><label for="rej" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="rej" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></textarea><div>{btn("사유를 적고 거부","r")}</div></div></div>')
+body+=sec('<span id="detail">신청 상세 · R-0031</span>',f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px"><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">신청 내용</div>{det}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">확인 항목</div>{chk}</div><div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 10px"><div style="font-size: 16px; font-weight: 700">거부할 때</div><label for="rej" style="font-size: 13px; font-weight: 500">거부 사유 (신청자에게 전달됨)</label><textarea id="rej" rows="3" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%"></textarea><div>{abtn("사유를 적고 거부","r")}</div></div></div>')
 ab2=lambda: '<span style="display: inline-flex; gap: 8px">'+btn('승인')+btn('거부','r')+'</span>'
 body+=sec('그 밖의 계정 · 권한 결재',table([('번호',8,L),('종류',12,L),('요청자',10,L),('내용 · 사유',33,L),('필요 인원',9,L),('승인 현황',12,L),('동작',16,Rr)],[
  [mono('C-0012'),'접속 IP 변경',mono('oh.san'),mono('10.20.1.22')+' → '+mono('10.20.1.44')+' · 자리 이동','1명',chip('0 / 1','n'),ab2()],
@@ -516,7 +576,7 @@ renderVals() {
 const d = this.state.ok;
 return { pending: !d, approved: d, waiting: d ? '1' : '2', activating: d ? '2' : '1', approve: () => this.setState({ ok: true }) };
 }"""
-P.append(page('Requests','계정 · 권한 결재','계정 · 권한 결재','신청자가 포털에서 올린 계정 신청과, 계정과 권한에 대한 그 밖의 요청을 확인하고 승인하거나 거부합니다. 결과는 요청자에게 메일로 알립니다.',body,1750,script3))
+P.append(page('Requests','계정 · 권한 결재','계정 · 권한 결재','신청자가 포털에서 올린 계정 신청과, 계정과 권한에 대한 그 밖의 요청을 확인하고 승인하거나 거부합니다. 결과는 요청자에게 메일로 알립니다.',body,1770,script3))
 # ---- Mails
 def mail(tag,to,subj,lines,extra=''):
     b=''.join(f'<p style="margin: 0; font-size: 14px; line-height: 1.7; color: #374151">{l}</p>' for l in lines)
@@ -568,7 +628,7 @@ body+=sec('접속 창구 분리',table([('창구',12,L),('포트',8,L),('닿을 
  ['릴리스 받기',mono('443'),'게이트 노드 → 릴리스 저장소 한 곳','새 버전 확인과 내려받기. 나가는 방향만 열고, 키 노드는 릴리스 저장소로 나가지 않습니다.','TLS + 릴리스 서명'],
  ['장비 쪽 연결','장비별','게이트 노드 → 장비 관리 주소','SSH와 HTTPS로 장비에 대신 접속합니다. 장비는 게이트 노드에서 오는 접속만 받도록 설정하고, 보안 점검과 로그 점검으로 확인합니다.','금고의 장비 계정'],
  ['설치 화면','로컬','서버 자신에서만','최초 관리자 등록. 설치를 마치면 닫히고 다시 열 수 없습니다.','설치 토큰'],
- ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구 · 2명 입회','[비상 절차 미정]'],
+ ['서버 직접 접속','없음','서버실 로컬 터미널만','방화벽이나 계정이 모두 잠겼을 때의 비상 복구','키 조각 3개 · 보관자들이 함께'],
 ],1080),'포털, 게이트 노드(장비 접속과 관리 콘솔), 키 노드는 서로 다른 서버에서 돌립니다. 사내망 전체에 열린 포털이나 사용자가 드나드는 게이트 노드가 뚫려도 키 노드에는 닿지 않게 하기 위해서입니다. 포트 번호는 기본값이며, 포털 · 장비 접속 · 관리 콘솔의 포트는 <a href="Settings.dc.html">설정</a> 화면에서 바꿀 수 있습니다. 기본 포트 번호와 서버 구성은 가정한 값입니다.')
 body+=sec('접속 허용 목록 · 포트 9443과 9444',table([('계정',13,L),('허용 IP',13,L),('열리는 창구',20,L),('상태',17,L),('적용 노드',10,L),('바뀐 시각',13,L),('동작',14,Rr)],[
  [mono('jung.ciso'),mono('10.20.1.11'),'관리 콘솔',chip('적용됨'),'3 / 3',mono('03-01 10:00'),btn('제거','r')],
@@ -589,7 +649,7 @@ body+=sec('방화벽 규칙',cards([
 body+=sec('주의할 점',cards([
  ('IP는 본인 확인이 아님','로그인 인증은 그대로','같은 주소를 다른 사람이 쓸 수 있으므로 방화벽은 문을 하나 더하는 것일 뿐입니다'),
  ('유동 IP · 공용 주소','신청 불가','주소가 바뀌는 PC나 여러 사람이 함께 나가는 주소는 허용하지 않습니다'),
- ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 서버실에서 2명 입회로 되돌립니다')]))
+ ('모두 잠겼을 때','로컬 터미널에서 복구','허용 목록이 잘못돼 아무도 못 들어오면 키 조각 보관자 3명이 키 노드 서버에서 되돌립니다')]))
 P.append(page('Network','접속 분리와 방화벽','접속 분리 · 방화벽','계정을 다루는 포털, 장비에 접속하는 화면, 관리 콘솔을 서로 다른 포트와 서버로 나누고, 장비 접속 화면과 관리 콘솔은 승인된 IP에서만 열립니다.',body,2247))
 # ---- Recovery
 body=stats([('복구 저장 서버','연결됨','kms-rec-01 · [다른 전산실 위치]'),('전송 지연','0.4초','변경이 생기는 즉시 전송'),('마지막 전체 스냅샷','12-24 02:00','하루 1회 · 이후는 변경 기록'),('마지막 복구 훈련','[훈련 일자]','분기 1회 권장')])
@@ -967,7 +1027,7 @@ adm=table([('이름',10,L),('회사 이메일',27,L),('전화번호',13,L),('역
  ['박○○',mono('park.sec@[회사 도메인]'),'[전화번호]','보안 관리자 · 키 관리자',chip('있음'),mono('10.20.1.30')],
  ['김○○',mono('kim.storage@[회사 도메인]'),'[전화번호]','장비 사용자 · 운영자',chip('있음'),mono('10.20.1.15')],
 ],760)
-ck=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; align-items: center; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('설치 토큰',chip('확인됨 · 30분 뒤 만료')),('결재 권한 보유자 3명 이상',chip('3명')),('감사자 1명 이상',chip('1명')),('메일 발송 시험',chip('성공'))])
+ck=''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; align-items: center; font-size: 14px; line-height: 1.6"><span>{a}</span>{b}</div>' for a,b in [('설치 토큰',chip('확인됨 · 30분 뒤 만료')),('결재 권한 보유자 3명 이상',chip('3명')),('감사자 1명 이상',chip('1명')),('보안 관리자 1명 이상',chip('1명')),('메일 발송 시험',chip('성공'))])
 bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">최초 관리자 등록</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">설치 직후에는 결재할 사람이 없으므로, 처음 한 번만 관리자를 손으로 등록합니다. 설치를 마치면 그 뒤의 계정은 포털 신청과 결재로만 만들어집니다.</p></div>
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px">
 {fld('sn','이름')}
@@ -981,16 +1041,324 @@ bare('Setup','설치 · 최초 관리자 등록',f"""<div><h1 style="margin: 0; 
 <section style="display: flex; flex-direction: column; gap: 12px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">등록한 관리자</h2>{adm}</section>
 <section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 8px; background: #F4F5F7"><h2 style="margin: 0; font-size: 16px; font-weight: 700">설치를 마치기 전 확인</h2>{ck}</section>
 <button type="button" style="{pbtn}">등록을 마치고 설치 화면 닫기</button>
-<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">이 화면은 서버 자신에서만 열리고, 서버 콘솔에 한 번 출력되는 설치 토큰이 있어야 합니다. 설치를 마치면 다시 열 수 없습니다. 최초 관리자도 메일로 받은 활성화 코드로 비밀번호와 OTP를 직접 등록해야 로그인할 수 있고, 누가 등록됐는지는 감사 로그의 첫 기록으로 남습니다. 결재자 본인이 요청할 때도 다른 2명이 결재할 수 있도록 결재 권한 보유자는 3명 이상이어야 하고, 부재를 생각하면 4명 이상을 권장합니다. 루트 키를 만들고 키 조각을 나누는 일은 이 화면 다음 단계이며, 설치 절차에 넣을지는 아직 정하지 않았습니다. 30분과 최소 인원은 가정한 값입니다.</p>""",1270,maxw=920,zone='설치 · 서버 로컬 전용')
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">이 화면은 서버 자신에서만 열리고, 서버 콘솔에 한 번 출력되는 설치 토큰이 있어야 합니다. 설치를 마치면 다시 열 수 없습니다. 최초 관리자도 메일로 받은 활성화 코드로 비밀번호와 OTP를 직접 등록해야 로그인할 수 있고, 누가 등록됐는지는 감사 로그의 첫 기록으로 남습니다. 결재자 본인이 요청할 때도 다른 2명이 결재할 수 있도록 결재 권한 보유자는 3명 이상이어야 하고, 부재를 생각하면 4명 이상을 권장합니다. 루트 키를 만들고 키 조각을 나누는 일은 이 화면 다음 단계이며, 설치 절차에 넣을지는 아직 정하지 않았습니다. 30분과 최소 인원은 가정한 값입니다.</p>""",1300,maxw=920,zone='설치 · 서버 로컬 전용')
+# ---- Waiting for the user's word: screens the code needed and no board had
+# They are drawn as they were built. Once the user agrees they move into
+# their own rows; until then the row's title says that nobody has.
+def hd(h,l): return f'<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">{h}</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">{l}</p></div>'
+def warnbox(x): return f'<div style="padding: 12px 16px; border-radius: 8px; background: #FEF3C7; color: #78350F; font-size: 13px; line-height: 1.6">{x}</div>'
+def pb1(x,c='#1D4ED8'): return f'<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid {c}; background: {c}; color: #FFFFFF; font: inherit; font-size: 15px; font-weight: 500">{x}</button>'
+def lk(x,to): return f'<a href="{to}.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; font-size: 14px; font-weight: 500">{x}</a>'
+def nt(x): return f'<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">{x}</p>'
+def area(i,l,ph='',hint=''): return f'<div style="display: flex; flex-direction: column; gap: 6px"><label for="{i}" style="font-size: 13px; font-weight: 500">{l}</label><textarea id="{i}" rows="3" placeholder="{ph}" style="padding: 10px 12px; border: 1px solid #9CA3AF; border-radius: 8px; font: inherit; font-size: 14px; box-sizing: border-box; width: 100%; resize: vertical"></textarea>'+(f'<span style="font-size: 12px; color: #4B5563">{hint}</span>' if hint else '')+'</div>'
+otph='인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다'
+tome=lk('내 보안 설정으로 돌아가기','MfaSettings')
+bare('PortalLogin','포털 로그인',f"""{hd('로그인','계정은 회사 이메일입니다. 비밀번호가 맞으면 그 주소로 인증번호를 보냅니다.')}
+{fld('pl-id','계정 (회사 이메일)','email','name@[회사 도메인]')}
+{fld('pl-pw','비밀번호','password')}
+{pb1('다음 · 인증번호 받기')}
+<div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #EEF0F4; padding-top: 12px"><span style="font-size: 14px; color: #4B5563">처음인가요?</span><span style="display: inline-flex; gap: 16px">{lk('계정 활성화','Activate')}{lk('계정 신청','Signup')}</span></div>
+{nt('포털 로그인은 내 보안 설정을 보고 바꾸는 데만 씁니다. 장비 접속(9443)과 관리 콘솔(9444)은 그 화면에서 따로 로그인합니다. 로그인은 모두 기록됩니다.')}""",700,note='설명: 시안에는 장비 접속 화면의 로그인만 있었습니다. 장비 접속 화면은 승인된 IP에서만 열리므로, IP를 바꾸려는 사람도 들어올 수 있게 포털에 로그인을 따로 두었습니다. 모양과 2단계 인증은 같습니다.')
+bare('PasswordChange','비밀번호 변경',f"""{hd('비밀번호 변경','지금 쓰는 비밀번호와 OTP로 본인을 확인하고 새 비밀번호로 바꿉니다.')}
+{warnbox('바꾸면 다른 화면에 로그인된 것은 모두 끝납니다. 바뀐 사실은 메일로도 알려 드립니다. 지금 비밀번호를 잊었다면 보안 관리자에게 MFA 초기화를 요청하세요.')}
+{fld('pc-0','지금 비밀번호','password')}
+{fld('pc-1','새 비밀번호','password','','12자 이상 · 영문, 숫자, 기호 포함')}
+{fld('pc-2','새 비밀번호 확인','password')}
+{fld('pc-o','OTP 6자리','text','000000',otph)}
+{pb1('비밀번호 바꾸기')}
+{tome}""",930,note='설명: 시안에는 로그인한 사람이 비밀번호를 바꾸는 화면이 없었습니다. 없으면 비밀번호가 샌 것 같을 때 결재자 2명의 MFA 초기화를 거쳐야 합니다. 내 보안 설정의 인증 수단 표에 "비밀번호" 줄과 "변경" 단추도 더했습니다.')
+qrdemo=''.join(f'<rect x="{x}" y="{y}" width="1" height="1"></rect>' for y in range(21) for x in range(21) if ((x<7 and y<7) or (x>13 and y<7) or (x<7 and y>13)) and (x%14 in (0,6) or y%14 in (0,6) or (2<=x%14<=4 and 2<=y%14<=4)) or not ((x<8 and y<8) or (x>12 and y<8) or (x<8 and y>12)) and (x*7+y*11+x*y)%3==0)
+bare('OtpAgain','OTP 재등록 · 확인과 새 QR 코드',f"""{hd('OTP 재등록','인증 앱을 바꾸거나 새 기기로 옮길 때 씁니다. 먼저 지금 쓰는 OTP로 본인을 확인합니다.')}
+{warnbox('지금 쓰는 OTP 기기를 잃었다면 이 화면으로는 바꿀 수 없습니다. 보안 관리자에게 MFA 초기화를 요청하세요.')}
+{fld('oa-1','OTP 6자리','text','000000',otph)}
+{pb1('확인하고 새 QR 코드 보기')}
+{tome}""",900,second=f"""{hd('OTP 등록','인증 앱(Google Authenticator, Microsoft Authenticator 등)으로 QR 코드를 스캔하세요. 등록을 마칠 때까지는 지금 쓰는 OTP가 그대로 유효합니다.')}
+<div style="display: flex; gap: 16px; align-items: center"><div role="img" aria-label="OTP 등록용 QR 코드 (예시)" style="flex: 0 0 150px; height: 150px; border: 1px solid #DFE3EA; border-radius: 8px; display: flex; align-items: center; justify-content: center; box-sizing: border-box"><svg width="126" height="126" viewBox="0 0 21 21" shape-rendering="crispEdges" fill="#161A22">{qrdemo}</svg></div><div style="font-size: 13px; line-height: 1.7; color: #4B5563">TOTP · 6자리 · 30초<br>QR 코드를 읽은 뒤, 앱에 새로 생긴 항목의 6자리를 아래에 입력하세요. 10분 안에 마쳐야 합니다.</div></div>
+{fld('oa-2','앱에 표시된 6자리 코드로 확인','text','000000')}
+{pb1('등록 완료')}
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #9CA3AF; background: #FFFFFF; color: #374151; font: inherit; font-size: 14px; font-weight: 500">그만두기</button>
+{nt('등록이 끝나면 앞의 앱에 나오는 번호는 쓸 수 없고, 다른 화면에 로그인된 것은 모두 끝납니다. 바뀐 사실은 메일로도 알려 드립니다. 복구 코드는 그대로 쓸 수 있습니다.')}""",note='설명: 시안의 "OTP 재등록"은 한 화면에 QR 코드, "직접 입력" 문자열, 복구 코드를 함께 그렸습니다. 현재 OTP를 먼저 확인하는 화면을 앞에 두고, 복구 코드는 따로 재발급하게 나눴습니다. "직접 입력" 문자열은 OTP 비밀 값이 글자로 남으므로 넣지 않았습니다. QR 코드는 예시 그림입니다.')
+bare('RecoveryAgain','복구 코드 재발급',f"""{hd('복구 코드 재발급','새 복구 코드 6개를 만듭니다. OTP로 본인을 확인합니다.')}
+{warnbox('앞서 받은 복구 코드는 남은 것까지 모두 쓸 수 없게 됩니다. 새 코드는 다음 화면에서 한 번만 보여 줍니다.')}
+{fld('ra-1','OTP 6자리','text','000000',otph)}
+{pb1('새 복구 코드 만들기')}
+{tome}""",880,second=f"""{hd('새 복구 코드','아래 복구 코드 6개를 지금 적어서 안전한 곳에 보관하세요. 이 화면을 닫으면 다시 볼 수 없습니다.')}
+<div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px">{rc}</div>
+{warnbox('복구 코드는 메일을 받을 수 없을 때 로그인의 이메일 인증번호를 대신합니다. 하나에 한 번만 쓸 수 있고, OTP는 그대로 필요합니다. 메일이나 메신저로 보내지 말고, PC에 파일로 저장하지 마세요.')}
+<label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px"><input type="checkbox" style="width: 20px; height: 20px"> 복구 코드를 적어 두었습니다</label>
+{pb1('확인하고 내 보안 설정으로')}
+{nt('앞서 받은 복구 코드는 모두 쓸 수 없습니다. 바뀐 사실은 메일로도 알려 드립니다.')}""",note='설명: 활성화 직후의 복구 코드 화면과 같은 모양입니다.')
+bare('IpChange','접속 IP 변경 신청',f"""{hd('접속 IP 변경 신청','장비 접속 화면과 관리 콘솔에 들어올 PC의 주소를 바꿉니다. 결재자 1명이 승인하면 바뀌고, 그때까지는 지금 IP를 그대로 씁니다.')}
+{drows([('지금 IP',mono('10.20.1.15'))])}
+{fld('ic-1','새 접속 IP','text','10.20.2.31','고정 IP 1개. 범위(10.20.2.0/24)는 받지 않습니다')}
+{area('ic-2','사유','자리 이동, PC 교체 등','결재자에게 보이고 감사 로그에 남습니다')}
+{fld('ic-3','OTP 6자리','text','000000',otph)}
+{pb1('신청')}
+{tome}""",1010,second=f"""{hd('신청이 접수됐습니다','접수 완료 메일을 보냈습니다. 아래 결재자 중 1명이 승인하면 접속 IP가 바뀝니다.')}
+{apprlist(skip='kim.storage',need='이 중 1명이 승인해야 합니다')}
+{drows([('번호',mono('C-0012')),('상태',chip('승인 대기 · 0 / 1','n')),('새 IP',mono('10.20.2.77')),('만료','7일 뒤 (12-31)')])}
+{nt('승인되기 전까지는 지금 IP로만 들어올 수 있습니다. 승인되면 이전 IP에서는 들어올 수 없고, 관리 콘솔에 로그인돼 있던 것도 끝납니다.')}
+<button type="button" style="height: 44px; border-radius: 8px; border: 1px solid #1D4ED8; background: #FFFFFF; color: #1D4ED8; font: inherit; font-size: 15px; font-weight: 500">내 보안 설정으로</button>""",note='설명: 시안에는 단추만 있었습니다. 계정 신청과 접수 확인 화면의 모양을 따랐습니다. 신청한 뒤에는 내 보안 설정에 "내 변경 요청" 표가 나와 상태와 거부 사유를 볼 수 있습니다.')
+def cb(l,on=False): return f'<label style="display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px"><input type="checkbox"{" checked" if on else ""} style="width: 20px; height: 20px"> {l}</label>'
+toad=lk('사용자 목록으로 돌아가기','Admins')
+bare('AccountAct','계정에 대한 조치 · 사유와 OTP',f"""{hd('역할 변경 요청','바꾼 뒤에 가질 역할을 모두 고릅니다. 결재자 2명이 승인하면 바뀝니다.')}
+{drows([('대상 계정','한○○ · han.dr@[회사 도메인]'),('지금 역할','운영자'),('요청하는 사람',mono('park.sec'))])}
+<fieldset style="border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px"><legend style="font-size: 13px; font-weight: 500; padding: 0 0 6px">바꾼 뒤의 역할</legend>{cb('장비 사용자',True)}{cb('운영자',True)}{cb('보안 관리자')}{cb('키 관리자')}{cb('감사자')}</fieldset>
+{area('aa-1','사유','','결재자와 감사 로그에 그대로 남습니다')}
+{fld('aa-2','OTP 6자리','text','000000',otph)}
+{pb1('변경 요청')}
+{toad}""",1090,zone='관리 콘솔 · 9444',second=f"""{hd('잠금 해제 승인','비밀번호나 OTP를 여러 번 틀려 막힌 것을 기다리지 않고 풉니다. 본인이 틀린 것이 맞는지 먼저 확인하세요.')}
+{drows([('대상 계정','오○○ · oh.san@[회사 도메인]'),('지금 역할','운영자'),('막힌 곳','198.51.100.7 · 12-24 09:46까지'),('승인하는 사람',mono('kim.storage'))])}
+{fld('aa-3','OTP 6자리','text','000000',otph)}
+{pb1('잠금 해제')}
+{toad}""",note='설명: 역할 변경, 결재 권한 변경, MFA 초기화, 계정 잠금, 잠금 해제가 모두 이 모양입니다. 앞의 셋은 요청으로 올라가 결재자 2명을 기다리고, 잠금은 사유만 받고 바로 적용되며, 잠금 해제는 결재자 1명이 OTP로 승인합니다.')
+def pnl(h,rows,ex=''): return f'<div style="background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px"><div style="font-size: 16px; font-weight: 700">{h}</div>'+''.join(f'<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 14px; line-height: 1.6"><span style="color: #4B5563; white-space: nowrap">{a}</span><span style="text-align: right">{b}</span></div>' for a,b in rows)+ex+'</div>'
+def pgrid(x): return f'<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start">{x}</div>'
+def swrap(*b): return '<div style="display: flex; flex-wrap: wrap; gap: 8px">'+''.join(b)+'</div>'
+body=sec('사용자 상세 · han.dr',pgrid(
+ pnl('계정 정보',[('이름','한○○ · 스토리지운영팀'),('계정 (이메일)','han.dr@[회사 도메인]'),('전화번호','[전화번호]'),('접속 IP',mono('10.20.2.31')),('역할','운영자'),('상태','정상')])
+ +pnl('결재를 기다리는 요청',[(mono('C-0013'),'역할 추가 · 1 / 2')])
+ +pnl('조치',[],swrap(btn('역할 변경'),btn('결재 권한 부여'),btn('MFA 초기화'),btn('계정 잠금','r'))+nt('역할 변경, 결재 권한 변경, MFA 초기화는 요청으로 올라가 결재자 2명의 승인을 기다립니다. 접속 IP는 본인이 포털에서 바꿔 달라고 요청합니다.'))),
+ '사용자 표에서 계정을 누르면 표 아래에 열립니다. 이름, 전화번호, 접속 IP는 누른 계정 것만 보여 줍니다. 조치 단추는 보안 관리자에게만 보입니다.')
+body+=sec('사용자 상세 · oh.san · 비밀번호를 여러 번 틀린 계정',pgrid(
+ pnl('계정 정보',[('이름','오○○ · 스토리지운영팀'),('계정 (이메일)','oh.san@[회사 도메인]'),('접속 IP',mono('10.20.1.22')),('상태',chip('비밀번호 실패 · PC 일부 차단','a')),('막힌 곳','198.51.100.7 · 12-24 09:46까지')])
+ +pnl('조치',[],swrap(btn('잠금 해제'))+nt('결재 권한이 있는 사람에게 보이는 모습입니다. OTP로 승인합니다.'))),
+ '비밀번호를 5번 틀리면 그 PC에서만 15분 동안 막히고, 되풀이하면 두 배씩 길어집니다(하루까지). 다른 사람이 틀려도 본인 PC에서는 로그인됩니다. 비밀번호를 맞힌 뒤의 OTP나 인증번호를 5번 틀리면 계정 전체가 15분 잠깁니다. 횟수와 시간은 가정한 값입니다.')
+P.append(page('UserDetail','사용자 상세','사용자 상세','사용자 · 역할 화면에서 계정을 눌렀을 때 표 아래에 열리는 부분만 그렸습니다. 화면의 나머지는 "사용자와 역할" 보드와 같습니다.',body,866))
+body=stats([('허용된 접속 IP','4','계정마다 1개 · 그 밖은 모두 차단'),('적용 대기','3','승인 대기 2 · 활성화 대기 1'),('방화벽 동기화','2 / 3 노드','마지막 적용 12-24 09:13')])
+body='<div role="alert" style="background: #FEF2F2; border: 1px solid #FCA5A5; border-radius: 10px; padding: 12px 16px; font-size: 14px; line-height: 1.6; color: #991B1B">허용 목록이 적용되지 않은 노드가 있습니다. 아래 노드 표를 확인해 주세요.</div>'+body
+body+=sec('접속 허용 목록',table([('계정',15,L),('허용 IP',15,L),('열리는 창구',24,L),('상태',18,L),('적용 노드',12,L),('동작',16,Rr)],[
+ [mono('jung.ciso'),mono('10.20.1.11'),'관리 콘솔',chip('적용됨'),'2 / 3',btn('계정 잠금','r')],
+ [mono('kim.storage'),mono('10.20.1.15'),'장비 접속 · 관리 콘솔',chip('적용됨'),'2 / 3',btn('계정 잠금','r')],
+ [mono('choi.new'),mono('10.20.1.18'),'관리 콘솔',chip('활성화 대기','n'),'0 / 3','<br>'],
+ [mono('han.dr'),mono('10.20.2.31'),'관리 콘솔',chip('승인 대기','a'),'0 / 3','<br>'],
+],1000),'IP만 따로 빼지는 않습니다. 접속을 막으려면 계정을 잠그고, IP를 바꾸려면 본인이 포털에서 신청합니다. 계정을 잠그면 몇 초 안에 빠지면서 열려 있던 연결도 끊깁니다.')
+body+=sec('노드마다 적용된 상태',table([('노드의 방화벽',18,L),('상태',14,L),('허용 중인 주소',24,L),('마지막 적용',15,L),('마지막 확인',15,L),('규칙을 되돌린 때',14,L)],[
+ [mono('gate-kr-01-fw'),chip('적용됨'),'관리 콘솔 4 · 장비 접속 2',mono('12-24 09:13'),mono('12-24 09:46'),mono('12-22 18:02')],
+ [mono('gate-kr-02-fw'),chip('적용됨'),'관리 콘솔 4 · 장비 접속 2',mono('12-24 09:13'),mono('12-24 09:46'),'없음'],
+ [mono('gate-kr-03-fw'),chip('연결 끊김','r'),'관리 콘솔 4 · 장비 접속 2',mono('12-24 08:51'),mono('12-24 09:31'),'없음'],
+],1000),'방화벽만 맡은 서비스가 5초마다 키 노드에서 목록을 받아 적용하고, 적용한 목록을 알려 옵니다. 30초 넘게 소식이 없으면 연결 끊김으로 봅니다. 키 노드와 10분 넘게 끊긴 노드는 목록을 비워 아무도 들이지 않습니다. 5초, 30초, 10분은 가정한 값입니다.')
+P.append(page('NetworkBuilt','방화벽 · 만든 화면','접속 분리 · 방화벽','"접속 분리와 방화벽" 보드와 달라진 부분만 그렸습니다. 노드 표와 위쪽 경고를 더했고, "제거" 단추, "바뀐 시각", "차단된 접속 시도", "접근 정책과의 관계"는 뺐습니다. 표에는 일부 계정만 넣었습니다.',body,1160))
+bare('Emergency','비상 복구 · 서버에서 쓰는 명령',f"""{hd('접속 IP를 되돌리기','결재자 모두가 관리 콘솔에 들어올 수 없을 때, 키 조각 보관자들이 키 노드 서버에 모여 고칩니다.')}
+{term('''# kmsd emergency ip park.sec@corp.example 10.20.9.30
+Why is this needed? It is mailed and recorded: 사무실 이전
+account  park.sec@corp.example (박○○)
+state    active
+roles    security, key-admin, holds the approval right
+to do    change the IP it logs in from
+IP       10.20.1.30 -&gt; 10.20.9.30
+
+Whoever enters a share agrees to exactly this.
+3 shares are needed, from 3 people.
+Key share 1 of 3:
+Key share 2 of 3:
+Key share 3 of 3:
+Done. The approvers, security administrators
+and auditors were mailed.'''.split(chr(10)))}
+{nt('조각은 화면에 보이지 않고 이 변경 한 건에만 쓰입니다. 결재자 · 보안 관리자 · 감사자와 본인에게 메일이 가고, 쓰인 조각의 번호와 틀린 시도가 감사 로그에 남습니다.')}""",895,zone='키 노드 서버 · 로컬 터미널',second=f"""{hd('할 수 있는 일은 네 가지','이미 있는 계정을 고치기만 합니다. 계정을 만들거나 역할을 주지 못합니다.')}
+{drows([(mono('ip'),'접속 IP 변경'),(mono('unlock'),'계정 잠금 해제'),(mono('reset'),'비밀번호 · OTP · 복구 코드를 없애고 새 활성화 코드 발송'),(mono('approver'),'결재 권한 부여')])}
+{nt('시안에는 "2명 입회"라고 적었습니다. 두 사람이 지켜보고 있는지는 프로그램이 확인할 수 없어, 확인할 수 있는 키 조각으로 바꿨습니다. 조각 3개와 이 서버가 있으면 저장된 것을 이미 모두 열 수 있으므로 새 권한이 생기지는 않습니다.')}""",note='설명: 시안에 [비상 절차 미정]으로 남아 있던 부분입니다. 화면이 아니라 서버의 명령이고, 네트워크로는 할 수 없습니다.')
+bare('Rekey','루트 키 교체 · 서버에서 쓰는 명령',f"""{hd('루트 키를 바꾸고 조각을 새로 나누기','조각을 가진 사람이 떠나거나 조각을 잃었을 때, 현재 조각을 가진 3명과 결재자 2명, 새 조각을 받을 사람들이 키 노드 서버에 모여 합니다.')}
+{term('''# kmsd rekey jung.ciso@… park.sec@… kim.storage@… oh.san@… safe
+Why is the root key changed? 이○○ 부서 이동
+
+The new root key opens with any 3 of 5 new key shares, kept by:
+  1. jung.ciso@corp.example (정○○)
+  2. park.sec@corp.example (박○○)
+  3. kim.storage@corp.example (김○○)
+  4. oh.san@corp.example (오○○)
+  5. safe
+Current key share, 1 of 3:
+Current key share, 2 of 3:
+Current key share, 3 of 3:
+Mail address of approver 1: jung.ciso@corp.example
+OTP of jung.ciso@corp.example:
+Mail address of approver 2: park.sec@corp.example
+OTP of park.sec@corp.example:
+
+Approved. The new shares are handed out now.'''.split(chr(10)))}
+{nt('마지막 조각까지 확인되어야 한 번에 바뀝니다. 그 전에 끊기거나 한 시간이 지나면 아무것도 바뀌지 않습니다. 시작할 때와 끝났을 때 결재자 · 보안 관리자 · 감사자에게 메일이 가고, 끝난 뒤에는 보관자에게도 갑니다.')}""",1030,zone='키 노드 서버 · 로컬 터미널',second=f"""{hd('조각은 한 사람씩 자기 것만','처음 설치할 때(kmsd init)도 같은 방식입니다.')}
+{term('''Share 2 of 5 is for park.sec@corp.example.
+Nobody else should see the screen now.
+Press Enter when they are ready:
+
+Key share 2 of 5
+
+  02ab 9c41 77e0 5d1f 8a36 …
+
+Write it down, or keep it where only you
+can get at it.
+Press Enter when you have it:
+
+Enter share 2 again (it is not shown):
+Share 2 is right.'''.split(chr(10)))}
+{nt('시안의 "조각 재분배 요청"과 "루트 키 교체 요청"을 하나로 합쳤습니다. 같은 루트 키를 다시 나누면 앞의 조각 3개로도 여전히 열리기 때문입니다. 바뀌기 전에 만든 백업은 앞의 조각으로만 열리므로, 앞의 조각은 새 조각으로 열리는 백업이 만들어진 것을 확인한 뒤 없앱니다. 시작 메일을 받았는데 모르는 일이면 서버에서 kmsd rekey-stop으로 멈춥니다.')}""",note='설명: 시안의 봉인 해제 화면에 있던 단추 두 개를 서버의 명령으로 만들었습니다. 새 조각이 네트워크와 게이트 노드를 거치지 않게 하려는 것입니다.')
+body=stats([('루트 CA','오프라인','개인 키는 키 노드에 없음 · 따로 보관'),('중간 CA','1','노드 인증서 발급용 · 키 노드 안에 보관'),('유효한 노드 인증서','6','수명 24시간 · 자동 갱신'),('다시 등록할 노드','1','폐기됐거나 만료된 노드')])
+body+=sec('노드 인증서',table([('노드',17,L),('상태',19,L),('일련번호',14,L),('발급',13,L),('만료',13,L),('비고',24,L)],[
+ [mono('gate-kr-01'),chip('정상'),mono('62:21:9C:D7'),mono('12-24 06:10'),mono('12-25 06:10'),'<br>'],
+ [mono('gate-kr-01-fw'),chip('정상'),mono('0B:8E:41:F0'),mono('12-24 06:12'),mono('12-25 06:12'),'<br>'],
+ [mono('gate-kr-02'),chip('폐기됨 · 다시 등록','a'),mono('77:B0:3F:63'),'없음','없음','등록 코드가 12-24 10:40까지 열려 있음'],
+ [mono('portal-kr-01'),chip('갱신 안 됨','a'),mono('3D:19:AC:52'),mono('12-23 11:02'),mono('12-24 11:02'),'<br>'],
+],1000),'노드는 8시간마다 새 개인 키를 만들어 스스로 갱신합니다. 이미 바꾼 인증서가 다시 쓰이면 두 곳에 있다는 뜻이므로 키 노드가 그 노드를 막고 메일로 알립니다. 24시간과 8시간은 가정한 값입니다. 표에는 일부 노드만 넣었습니다.')
+body+=sec('폐기된 인증서',table([('일련번호',17,L),('대상 노드',17,L),('폐기 시각',17,L),('사유',25,L),('폐기한 사람',24,L)],[
+ [mono('77:B0:3F:63'),mono('gate-kr-02'),mono('12-24 09:32'),'서버 교체','키 노드 서버의 관리자'],
+]),'노드마다 지금 막혀 있는 까닭만 보입니다. 다시 등록하면 이 표에서 빠지고, 지난 기록은 감사 로그에 남습니다.')
+body+=sec('등록과 폐기',cards([
+ ('노드 등록','키 노드 서버에서','kmsd node enroll 로 한 번만 쓰는 코드를 만들어 그 서버에서 입력합니다. 결재자 1명의 OTP가 필요하고, 코드는 1시간 동안 쓸 수 있습니다'),
+ ('폐기','승인 없이 즉시','키 노드 서버에서 kmsd node revoke 로 막습니다. 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다'),
+ ('폐기 목록','나눠 주지 않음','노드는 키 노드하고만 인증서로 만나고, 키 노드가 연결마다 자기 기록과 맞춰 봅니다. 목록이 닿지 않은 노드가 생기지 않습니다')]))
+P.append(page('CertsBuilt','인증서와 CA · 만든 화면','인증서 · CA','"인증서와 CA" 보드와 달라진 부분만 그렸습니다. 폐기 목록을 나눠 주는 부분(5분 · 15분)을 빼고 키 노드가 유효한 인증서만 받게 했으며, 노드마다의 상태 표를 더했습니다. 보기만 하는 화면입니다.',body,1157))
+bare('NodeEnroll','노드 등록 · 서버에서 쓰는 명령',f"""{hd('키 노드에서 코드 만들기','새 게이트 노드나 포털 서버를 들일 때, 그리고 막힌 노드를 다시 들일 때 합니다. 결재자 한 명이 함께 있어야 합니다.')}
+{term('''# kmsd node enroll gate-kr-02
+Why is this needed? It is mailed and recorded: 서버 교체
+Make a code that enrolls one server as gate-kr-02? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+AEYTEM-ZUGU3D-GOJQGE-ZDGNBV-…
+
+On the server that is to be gate-kr-02, run the enroll command of its
+program (dvc-gate enroll, dvc-gate enroll -firewall or dvc-portal enroll)
+and type this code. It works once, until 10:40. It is not shown again.'''.split(chr(10)))}
+{nt('코드에는 키 노드의 CA를 확인하는 값이 들어 있습니다. 그래서 새 서버는 코드만 있으면 진짜 키 노드인지 스스로 확인하고, 인증서 파일을 옮길 일이 없습니다. 코드가 만들어질 때와 등록이 끝났을 때 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다.')}""",930,zone='서버의 로컬 터미널',second=f"""{hd('새 서버에서 코드 입력','개인 키는 이 서버에서 만들어지고 밖으로 나가지 않습니다.')}
+{term('''# dvc-gate enroll
+Enrolment code, from "kmsd node enroll" at
+the key node:
+
+This server is gate-kr-02 now. The service
+takes the certificate up within seconds.
+It is good until 2026-12-25 09:41 and is
+renewed by the service, over and over.'''.split(chr(10)))}
+{hd('키 노드에서 막기','탈취가 의심되면 승인 없이 바로 막습니다.')}
+{term('''# kmsd node revoke gate-kr-02
+Why? It is mailed and recorded: 서버 교체
+gate-kr-02 is shut out. It takes a new code
+to enroll it again.'''.split(chr(10)))}""",note='설명: 시안의 "재발급 승인"을 키 노드 서버의 명령으로 만들었습니다. 최초 관리자들이 활성화를 마치기 전, 처음 설치할 때는 승인할 사람이 없으므로 OTP를 묻지 않습니다.')
+body=stats([('복구 저장 서버','연결됨',mono('kms-rec-01')+' · 12-20 14:05부터'),('키 노드에만 있는 변경','0건','마지막 확인 12-24 09:41 · 1분마다 확인'),('마지막 전체 사본','12-24 02:00','하루 1회 · 이후는 변경 기록 · 38 MB'),('새 키 만들기 · 회전','가능','복구 저장 서버가 받았다고 답해야 만들어집니다')])
+body+=sec('실시간으로 보내는 데이터',table([('데이터',20,L),('내용',44,L),('전송',22,L),('상태',14,L)],[
+ ['키 저장소','루트 키로 감싼 용도별 키와 모든 버전','완료 확인 뒤 처리(동기)',chip('연결됨')],
+ ['계정 · 역할 · 방화벽','사용자 계정, 역할, 결재 권한, 암호화된 비밀번호 해시와 OTP 시드, 허용 IP, 신청과 결재 기록','즉시',chip('연결됨')],
+ ['금고','암호화된 장비 계정 비밀번호와 SSH 키','즉시',chip('연결됨')],
+ ['노드 인증서','감싼 상태의 노드 CA 키, 발급과 폐기 기록','즉시',chip('연결됨')],
+ ['감사 로그','해시 체인으로 묶인 모든 기록','즉시',chip('연결됨')],
+ ['키 노드 설정','설정 파일과 버전','바뀔 때 전체 사본과 함께',chip('연결됨')],
+],1000),'키를 만들거나 회전하는 작업은 복구 저장 서버가 받았다고 확인해야 완료됩니다. 나머지는 요청을 먼저 처리하고 바로 뒤따라 보냅니다. 복구 저장 서버에 남은 자리: 212 GB')
+body+=sec('문제가 있을 때 보이는 상태',table([('상태',20,L),('뜻',50,L),('새 키',14,L),('메일',16,L)],[
+ [chip('닿지 않음','r'),'복구 저장 서버에 닿지 않습니다. 변경은 키 노드에 쌓아 두고, 다시 이어지면 밀린 것부터 보냅니다','멈춤','30초 뒤 · 하루 1회'],
+ [chip('디스크가 참','r'),'복구 저장 서버의 디스크에 자리가 모자라 받지 못합니다','멈춤','30초 뒤 · 하루 1회'],
+ [chip('받지 않음','r'),'복구 저장 서버가 이 키 노드를 알아보지 못합니다. 그 서버가 바뀌었는지 확인하고 다시 잇습니다','멈춤','30초 뒤 · 하루 1회'],
+ [chip('보내기를 멈춤','r'),'같은 키 노드가 두 대 돌고 있습니다. 키 노드가 복제됐는지 확인합니다','멈춤','바로'],
+ [chip('전체 사본 실패','a'),'변경은 가고 있지만 하루 한 번의 전체 사본을 보내지 못했습니다','가능','30초 뒤 · 하루 1회'],
+],1000),'상태마다 같은 뜻의 문장이 화면 맨 위에 나옵니다. 주소와 자세한 오류는 키 노드 서버의 명령으로만 봅니다. 30초와 하루 1회는 가정한 값입니다.')
+P.append(page('RecoveryBuilt','실시간 복구 저장 · 만든 화면','실시간 복구 저장','"실시간 복구 저장" 보드와 달라진 부분만 그렸습니다. 전송 지연 시간 대신 키 노드에만 있는 변경의 수를 보이고, 문제의 종류를 나누었습니다. 접근 정책과 세션 녹화는 아직 만들지 않아 표에 없습니다. 보기만 하는 화면이라 "복구 훈련 요청" 단추가 없습니다.',body,1320))
+bare('RecoveryPair','복구 저장 서버 · 서버에서 쓰는 명령',f"""{hd('두 서버를 잇기','두 서버가 서로의 공개 키를 기억하게 합니다. 처음 한 번, 그리고 어느 한 쪽을 새로 세웠을 때 합니다.')}
+{term('''[kms-rec-01]# dvc-recovery pair
+
+K7QF2M-9TXAEN-…
+
+On the key node, run
+
+  kmsd recovery set kms-rec-01:8300
+
+with the address the key node reaches this
+server by, and type this code. It works once,
+until 10:40, and is not shown again.'''.split(chr(10)))}
+{term('''[kms-kr-01]# kmsd recovery set kms-rec-01:8300
+Code, from "dvc-recovery pair" there:
+Why is this needed? It is mailed and recorded: 처음 설치
+Send everything this key node has, encrypted, to
+kms-rec-01:8300? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+Paired with kms-rec-01. The first whole copy is
+on its way.
+It is there. From now on every change follows
+within a moment.'''.split(chr(10)))}
+{nt('시안의 "노드 인증서"를 쓰지 않습니다. 복구 저장 서버가 필요한 날은 키 노드와 그 CA가 없어진 날이기 때문입니다. 이은 사실은 결재자 · 보안 관리자 · 감사자에게 메일로 갑니다.')}""",1130,maxw=560,zone='서버의 로컬 터미널',second=f"""{hd('키 노드가 없어졌을 때','되살리는 것은 사람이 합니다. 이전 키 노드가 켜져 있으면 먼저 끕니다.')}
+{term('''[kms-rec-01]# dvc-recovery export kr.recovery
+kr.recovery holds the key node as it was at
+2026-12-24 09:41:07:
+the whole copy that came at 2026-12-24 02:00:03,
+412 changes and 1893 entries of the audit log
+after it. It opens with the key shares of the
+set be1f9211.
+
+Take it to the server that is to be the key
+node, and run
+
+  kmsd restore kr.recovery'''.split(chr(10)))}
+{term('''[새 서버]# kmsd restore kr.recovery
+Key share, 1 of 3:
+Key share, 2 of 3:
+Key share, 3 of 3:'''.split(chr(10)))}
+{nt('-before 로 시각을 정하면 그때의 상태로 만듭니다. 기록이 빠지거나 바뀌었으면 복원하지 않습니다. -check 를 붙이면 아무것도 바꾸지 않고 끝까지 열어 봅니다.')}""",note='설명: 시안에는 없던 "잇기" 명령과, 시안의 복원 절차 가운데 서버에서 치는 부분입니다. 코드와 숫자는 예시입니다.')
+bare('KeyNodes','키 노드 여러 대 · 서버에서 쓰는 명령',f"""{hd('세 대를 하나로 묶기','첫 번째 노드에서 시작하고, 나머지를 한 대씩 들입니다. 이유와 결재자 1명의 OTP가 필요하고, 들인 사실은 메일로 갑니다.')}
+{term('''[kms-kr-01]# kmsd cluster invite
+Why is this needed? It is recorded: 3중화
+Let one more key node have everything this one
+has, encrypted? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+Type this at the new key node, once, until 10:40:
+
+  kmsd cluster join 10.20.0.11:8201
+
+Code: K7QF2M-9TXAEN-…
+
+Whoever has the code can bring in a machine of
+theirs. Do not mail it.'''.split(chr(10)))}
+{term('''[kms-kr-02]# kmsd cluster join 10.20.0.11:8201
+Code, from "kmsd cluster invite" there:
+
+[kms-kr-02]# kmsd unseal
+Key share, 1 of 3:'''.split(chr(10)))}
+{term('''[kms-kr-01]# kmsd cluster status
+cluster  kms-kr-01; kms-kr-01 leads;
+         3 of 3 are well
+
+NAME       ROLE     SEALED  BEHIND  STATE
+kms-kr-01  leads    no      0       well
+kms-kr-02  follows  no      0       well
+kms-kr-03  follows  no      0       well
+kms-us-01  standby  yes     0       well'''.split(chr(10)))}
+{nt('시안의 "노드 인증서" 대신 미리 기억한 공개 키로 서로를 알아봅니다. 노드 CA의 키는 봉인된 저장소 안에 있는데, 정전 뒤처럼 모두 봉인된 때에도 만나야 하기 때문입니다.')}""",1280,maxw=560,zone='키 노드 서버의 로컬 터미널',second=f"""{hd('한 대만 남았을 때','대기 복제본이나 남은 한 대를 새 원본으로 승격합니다. 다른 노드를 네트워크에서 떼거나 디스크를 지운 뒤에 합니다.')}
+{term('''[kms-us-01]# kmsd cluster promote
+kms-us-01 goes on alone from here, with
+everything it was given. What the others did and
+could not pass on is lost.
+
+None of the others may start again as it is:
+kms-kr-01, kms-kr-02, kms-kr-03.
+There would be two that take themselves for the
+original. Take them off the network, or erase
+their disks, before you go on.
+
+Why is this needed? It is recorded and mailed:
+주 리전 화재
+Are all of them down, for good? Type promote:
+promote
+
+Whoever enters a share agrees to this. 3 shares
+are needed, from 3 people.
+Key share 1 of 3:
+Key share 2 of 3:
+Key share 3 of 3:
+
+kms-us-01 is the original now and works.'''.split(chr(10)))}
+{nt('시안은 "운영자가 요청하고 결재자 1명이 승인"이었습니다. 리더가 없는 동안에는 감사 기록을 남길 수 없어 OTP를 확인할 수 없으므로, 키 조각을 가진 세 사람이 결정합니다. 비상 복구와 같습니다. 첫 기록과 메일에 이유와 조각 번호가 남습니다.')}
+{nt('다른 노드가 하나라도 닿으면 하지 않습니다. 꺼져 있는 동안 빠진 노드도 마찬가지입니다. 거절된 승격은 기록에 남습니다. 과반이 살아 있으면 승격이 필요 없습니다. 몇 초 안에 저절로 이어집니다.')}""",note='설명: 시안의 "클러스터 노드"와 "대기 복제본 승격" 가운데 만들어진 부분입니다. 화면이 아니라 서버의 명령입니다. 시안의 개요와 상태 · 알림 화면은 아직 만들지 않았습니다. 코드와 숫자는 예시입니다.')
 # ======== canvas
 W={'StepUp':480,'MfaEnroll':480}
 ROWS=[('설치 · 처음 한 번만',['Setup']),
  ('포털 · 포트 8443 · 사내망 전체',['Signup','SignupRefused','Activate','RecoveryCodes','MfaSettings','MfaEnroll']),
  ('장비 접속 · 포트 9443 · 장비 사용자의 IP만',['Login','Targets','StepUp','Terminal','WebSession','MyRequests']),
- ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Network']),
+ ('관리 콘솔 · 포트 9444 · 접속 통제와 결재',['Monitor','AccessApprovals','Sessions','Policy','Vault','AclCheck','LogCheck','Admins','Requests','Decide','Network']),
  ('관리 콘솔 · 키 관리',['Main','Keys','Unseal','Clients','Certs','Approvals']),
  ('관리 콘솔 · 시스템',['Health','Recovery','Audit','Settings','Upgrade','Signing']),
- ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails'])]
+ ('설명 · 계정 신청 흐름과 통보 메일',['Process','Mails']),
+ ('확인 대기 · 만들면서 더한 화면 · 사용자가 아직 확인하지 않음',['PortalLogin','PasswordChange','OtpAgain','RecoveryAgain','IpChange','UserDetail','AccountAct','NetworkBuilt','Emergency','Rekey','CertsBuilt','NodeEnroll','RecoveryBuilt','RecoveryPair','KeyNodes'])]
 PD={n:(t,h) for n,t,h in P}
 boards={}; notes={}; order=[]; y=0
 for i,(lab,names) in enumerate(ROWS):

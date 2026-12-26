@@ -1,0 +1,19 @@
+{
+  "console": {
+    "listen": ":9444",
+    "tls": {
+      "cert": "/etc/dvc-gate/tls/console.pem",
+      "key": "/etc/dvc-gate/tls/console.key"
+    }
+  },
+  "key_api": {
+    "address": "kms-kr-01.corp.example:8200",
+    "identity": "/var/lib/dvc-gate/node.pem"
+  },
+  "firewall": {
+    "identity": "/var/lib/dvc-gate-fw/node.pem"
+  },
+  "portal_url": "https://portal.corp.example:8443",
+  "mail_domain": "corp.example",
+  "status_socket": "/run/dvc-gate/status.sock"
+}

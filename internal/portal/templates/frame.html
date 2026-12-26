@@ -1,0 +1,18 @@
+{{define "page"}}<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body>
+<main class="page">
+<div class="split bare"><span class="linkoff off" aria-disabled="true" title="아직 만들지 않은 화면입니다">← 접속 대상</span><span class="right"><span class="chip">{{.Zone}}</span><span class="who">{{.Who}}</span><form method="post" action="/logout"><button class="out" type="submit">로그아웃</button></form></span></div>
+{{template "body" .}}
+</main>
+</body>
+</html>
+{{end}}
+{{define "alert"}}{{if .Error}}<div class="err" role="alert">{{.Error}}</div>{{end}}{{if .Notice}}<div class="ok" role="status">{{.Notice}}</div>{{end}}{{end}}

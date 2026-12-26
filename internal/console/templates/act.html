@@ -1,0 +1,15 @@
+{{define "body"}}<div><h1>{{.Head}}</h1><p class="lead">{{.Lead}}</p></div>
+{{template "alert" .}}
+<div class="sum">
+{{range .Rows}}<div class="line"><span class="k">{{.K}}</span><span class="v{{if .Mono}} mono{{end}}">{{.V}}</span></div>
+{{end}}</div>
+<form class="form" method="post" action="/users/{{.Name}}">
+<input type="hidden" name="account" value="{{.Account}}">
+{{if .Roles}}<fieldset class="opts"{{if eq .Bad "role"}} aria-invalid="true"{{end}}><legend>바꾼 뒤의 역할</legend>
+{{range .Roles}}<label class="check"><input type="checkbox" name="role" value="{{.Value}}"{{if .On}} checked{{end}}>{{.Label}}</label>
+{{end}}<span class="hint">감사자는 다른 역할과 함께 가질 수 없고, 키 관리자와 운영자도 함께 가질 수 없습니다</span></fieldset>
+{{end}}{{if .Reason}}<div class="fld"><label for="why">사유</label><textarea class="in" id="why" name="reason" rows="3" maxlength="200" required{{if eq .Bad "reason"}} aria-invalid="true"{{end}}>{{.Written}}</textarea><span class="hint">{{if .OTP}}결재자에게 보이고 감사 로그에 남습니다{{else}}사용자 목록에 보이고 감사 로그에 남습니다{{end}}</span></div>
+{{end}}{{if .OTP}}<div class="fld"><label for="otp">OTP 6자리</label><input class="in" id="otp" name="otp" type="text" placeholder="000000" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required{{if eq .Bad "otp"}} aria-invalid="true"{{end}}><span class="hint">인증 앱에 표시된 번호 · 한 번 쓴 번호는 다시 쓸 수 없습니다</span></div>
+{{end}}<button class="btn{{if .Danger}} danger{{end}}" type="submit">{{.Button}}</button>
+</form>
+<a class="linkbtn" href="{{.Back}}">사용자 목록으로 돌아가기</a>{{end}}

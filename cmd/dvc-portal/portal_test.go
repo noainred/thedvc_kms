@@ -48,7 +48,7 @@ func goodConfig(t *testing.T, n *kmstest.Node) map[string]any {
 // The portal as it is started: from a configuration file, over TLS 1.3,
 // asking a real key node.
 func TestServe(t *testing.T) {
-	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}})
+	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin, api.PermAccountsSelf}, Door: "portal"})
 	raw := goodConfig(t, n)
 	// The port is free to choose here; a real configuration names one.
 	raw["listen"] = "127.0.0.1:18443"
@@ -126,7 +126,7 @@ func TestServe(t *testing.T) {
 }
 
 func TestConfigIsChecked(t *testing.T) {
-	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}})
+	n := kmstest.Start(t, api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin, api.PermAccountsSelf}, Door: "portal"})
 	if _, err := loadConfig(writeConfig(t, goodConfig(t, n))); err == nil || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("a configuration that leaves the port open: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestConfigIsChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := build(cfg, t.Logf); err != nil {
+	if _, _, _, err := build(cfg, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	readable := func(c map[string]any, section string) {
@@ -158,9 +158,8 @@ func TestConfigIsChecked(t *testing.T) {
 		"no login address":                func(c map[string]any) { delete(c, "login_url") },
 		"no contact":                      func(c map[string]any) { c["contact"] = " " },
 		"no mail domain":                  func(c map[string]any) { delete(c, "mail_domain") },
-		"a TLS key others can read":       func(c map[string]any) { readable(c, "tls") },
-		"a node key others can read":      func(c map[string]any) { readable(c, "key_api") },
-		"a key file that is not there":    func(c map[string]any) { c["tls"].(map[string]string)["key"] = "/nonexistent/portal.key" },
+		"no certificate for the key node": func(c map[string]any) { delete(c["key_api"].(map[string]string), "cert") },
+		"two certificates for it":         func(c map[string]any) { c["key_api"].(map[string]string)["identity"] = "/var/lib/dvc-portal/node.pem" },
 	} {
 		c := good()
 		change(c)
@@ -174,30 +173,23 @@ func TestConfigIsChecked(t *testing.T) {
 		"a key API address without a port": func(c map[string]any) {
 			c["key_api"].(map[string]string)["address"] = "kms-kr-01"
 		},
+		"a TLS key others can read":     func(c map[string]any) { readable(c, "tls") },
+		"a node key others can read":    func(c map[string]any) { readable(c, "key_api") },
+		"a key file that is not there":  func(c map[string]any) { c["tls"].(map[string]string)["key"] = "/nonexistent/portal.key" },
 		"a certificate that is not one": func(c map[string]any) { c["tls"].(map[string]string)["cert"] = n.CAFile + ".none" },
 	} {
 		c := good()
 		change(c)
 		cfg, err := loadConfig(writeConfig(t, c))
 		if err == nil {
-			_, _, err = build(cfg, t.Logf)
+			_, _, _, err = build(cfg, t.Logf)
 		}
 		if err == nil {
 			t.Errorf("%s was accepted", what)
 		}
 	}
 	// The example in the repository is a configuration this version reads.
-	raw, err := os.ReadFile("../../configs/dvc-portal.example.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var example map[string]any
-	if err := json.Unmarshal(raw, &example); err != nil {
-		t.Fatal(err)
-	}
-	g := good()
-	example["tls"], example["key_api"] = g["tls"], g["key_api"]
-	if _, err := loadConfig(writeConfig(t, example)); err != nil {
+	if _, err := loadConfig("../../configs/dvc-portal.example.json"); err != nil {
 		t.Errorf("the example configuration: %v", err)
 	}
 }

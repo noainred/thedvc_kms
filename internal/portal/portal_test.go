@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noainred/thedvc_kms/internal/account"
 	"github.com/noainred/thedvc_kms/internal/api"
 	"github.com/noainred/thedvc_kms/internal/keyclient"
 	"github.com/noainred/thedvc_kms/internal/kmstest"
+	"github.com/noainred/thedvc_kms/internal/web"
 )
 
 const (
@@ -50,14 +51,22 @@ func (s *spy) count() int {
 	return s.asked
 }
 
-func (s *spy) Signup(ctx context.Context, app keyclient.Application) (string, error) {
+func (s *spy) Signup(ctx context.Context, app keyclient.Application, source string) (string, error) {
 	s.note()
-	return s.Keys.Signup(ctx, app)
+	return s.Keys.Signup(ctx, app, source)
 }
 
-func (s *spy) ActivationStart(ctx context.Context, code string) (keyclient.Activation, error) {
+func (s *spy) ActivationStart(ctx context.Context, code, source string) (keyclient.Activation, error) {
 	s.note()
-	act, err := s.Keys.ActivationStart(ctx, code)
+	act, err := s.Keys.ActivationStart(ctx, code, source)
+	s.mu.Lock()
+	s.uri = act.OTPURI
+	s.mu.Unlock()
+	return act, err
+}
+
+func (s *spy) OTPStart(ctx context.Context, p keyclient.Person, otp string) (keyclient.Activation, error) {
+	act, err := s.Keys.OTPStart(ctx, p, otp)
 	s.mu.Lock()
 	s.uri = act.OTPURI
 	s.mu.Unlock()
@@ -107,7 +116,7 @@ func newRig(t *testing.T, caller string) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: time.Now()}
 	r.node = kmstest.Start(t,
-		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}},
+		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply, api.PermAccountsLogin, api.PermAccountsSelf}, Door: account.DoorPortal},
 		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"})
 	cert, key := r.node.ClientCert(caller)
 	kc, err := keyclient.New(keyclient.Config{Address: r.node.Addr, CAFile: r.node.CAFile, CertFile: cert, KeyFile: key})
@@ -417,13 +426,13 @@ func TestFromApplicationToRecoveryCodes(t *testing.T) {
 	// A login start answers the same either way; what tells them apart
 	// is the record, and the mail code that goes out only for the right
 	// password.
-	if _, err := r.node.Directory.LoginStart(kmstest.Admin, "console", email, "Not-The-Pass-2026!", "10.20.2.31"); err != nil {
+	if _, err := r.node.Directory.LoginStart(kmstest.Admin, "portal", email, "Not-The-Pass-2026!", "10.20.2.31"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(r.node.Audit(), `"reason":"wrong password"`) {
 		t.Error("another password was not refused")
 	}
-	if _, err := r.node.Directory.LoginStart(kmstest.Admin, "console", email, password, "10.20.2.31"); err != nil {
+	if _, err := r.node.Directory.LoginStart(kmstest.Admin, "portal", email, password, "10.20.2.31"); err != nil {
 		t.Fatal(err)
 	}
 	r.node.WaitMail(email, `로그인 인증번호`)
@@ -484,11 +493,11 @@ func TestWhatIsRefused(t *testing.T) {
 		"a form with another site's origin": {"POST", "/signup", form, body, map[string]string{"Origin": "https://evil.example"}, 403},
 		"a body that is not a form":         {"POST", "/signup", "application/json", `{"name":"x"}`, nil, 415},
 		"a form with no content type":       {"POST", "/signup", "", body, nil, 415},
-		"a form that is too long":           {"POST", "/signup", form, "name=" + strings.Repeat("x", maxForm), nil, 400},
+		"a form that is too long":           {"POST", "/signup", form, "name=" + strings.Repeat("x", web.MaxForm), nil, 400},
 		"another method":                    {"PUT", "/signup", form, body, nil, 405},
 		"DELETE":                            {"DELETE", "/activate", "", "", nil, 405},
 		"a page that does not exist":        {"GET", "/admin", "", "", nil, 404},
-		"a posted page that does not exist": {"POST", "/login", form, "email=x", nil, 404},
+		"a posted page that does not exist": {"POST", "/logon", form, "email=x", nil, 404},
 		"a listing of the static files":     {"GET", "/static/", "", "", nil, 404},
 		"a listing of the fonts":            {"GET", "/static/fonts/", "", "", nil, 404},
 		"a file next to the static files":   {"GET", "/static/fonts/build.sh", "", "", nil, 404},
@@ -502,31 +511,31 @@ func TestWhatIsRefused(t *testing.T) {
 	if n := r.keys.count(); n != 0 {
 		t.Errorf("the key node was asked %d times by requests that were refused", n)
 	}
-	for path, ctype := range map[string]string{"/static/portal.css": "text/css", "/static/fonts/NotoSansKR.woff2": "font/woff2", "/static/fonts/JetBrainsMono.woff2": "font/woff2"} {
+	for path, ctype := range map[string]string{"/static/ui.css": "text/css", "/static/fonts/NotoSansKR.woff2": "font/woff2", "/static/fonts/JetBrainsMono.woff2": "font/woff2"} {
 		status, _, head := r.get(path)
 		if status != 200 || !strings.HasPrefix(head.Get("Content-Type"), ctype) || head.Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("%s: %d %q", path, status, head.Get("Content-Type"))
 		}
 	}
-	_, css, _ := r.get("/static/portal.css")
+	_, css, _ := r.get("/static/ui.css")
 	if strings.Contains(css, "http") || strings.Contains(css, "@import") {
 		t.Error("the style sheet loads something from elsewhere")
 	}
 
 	// One address may send only so many forms.
 	refused := 0
-	for i := 0; i < limitBurst+5; i++ {
+	for i := 0; i < web.LimitBurst+5; i++ {
 		if status, _ := send("POST", "/activate", form, "action=reset", nil); status == http.StatusTooManyRequests {
 			refused++
 		}
 	}
 	if refused < 5 {
-		t.Errorf("%d of %d forms in a row were refused", refused, limitBurst+5)
+		t.Errorf("%d of %d forms in a row were refused", refused, web.LimitBurst+5)
 	}
 	if status, _, _ := r.get("/signup"); status != 200 {
 		t.Errorf("reading a page while the forms are limited: %d", status)
 	}
-	r.advance(limitRefill)
+	r.advance(web.LimitRefill)
 	if status, _ := send("POST", "/activate", form, "action=reset", nil); status != 400 {
 		t.Errorf("a form after waiting: %d", status)
 	}
@@ -658,37 +667,6 @@ func TestConfigIsChecked(t *testing.T) {
 		if _, err := New(c); err == nil {
 			t.Errorf("%s was accepted", what)
 		}
-	}
-}
-
-func TestLimiter(t *testing.T) {
-	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
-	l := newLimiter(func() time.Time { return now })
-	a, b := netip.MustParseAddr("10.20.2.31"), netip.MustParseAddr("10.20.2.32")
-	for i := 0; i < limitBurst; i++ {
-		if !l.allow(a) {
-			t.Fatalf("form %d was refused", i+1)
-		}
-	}
-	if l.allow(a) {
-		t.Fatal("one form too many was let through")
-	}
-	if !l.allow(b) {
-		t.Fatal("another address pays for the first")
-	}
-	now = now.Add(limitRefill)
-	if !l.allow(a) || l.allow(a) {
-		t.Fatal("after one refill time exactly one more form goes through")
-	}
-	// Addresses of one IPv6 network count as one.
-	for i := 0; i < limitBurst; i++ {
-		l.allow(netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2::%x", i+1)))
-	}
-	if l.allow(netip.MustParseAddr("2001:db8:1:2::ffff")) {
-		t.Fatal("a new address of the same IPv6 network was let through")
-	}
-	if !l.allow(netip.MustParseAddr("2001:db8:1:3::1")) {
-		t.Fatal("another IPv6 network pays for the first")
 	}
 }
 

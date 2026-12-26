@@ -54,7 +54,14 @@ jobs:
           fi
       - name: go vet
         run: go vet ./...
+      # The firewall tests load the rules into a kernel, in a network of
+      # their own. Ubuntu lets an ordinary user make one and then do nothing
+      # in it. This machine is thrown away after the job.
+      - name: let the firewall tests have a network of their own
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: go test -race
+        env:
+          DVC_FIREWALL_TEST: required
         run: go test -race -count=1 ./...
 
   analysis:

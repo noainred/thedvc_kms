@@ -17,7 +17,12 @@ ConditionPathExists=/opt/dvc-kms/current/bin/kmsd
 ConditionPathExists=/etc/dvc-kms/kmsd.json
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
+# The start reads the audit log from its beginning, which takes as long as
+# the log is. A limit here would stop a key node with a long one over and
+# over.
+TimeoutStartSec=infinity
 User=dvc-kms
 Group=dvc-kms
 ExecStart=/opt/dvc-kms/current/bin/kmsd server -config /etc/dvc-kms/kmsd.json
@@ -40,6 +45,10 @@ CapabilityBoundingSet=CAP_IPC_LOCK
 AmbientCapabilities=CAP_IPC_LOCK
 LimitCORE=0
 MemorySwapMax=0
+# A key node that is killed for its memory comes up sealed, so this is well
+# above what it takes: about 1 GB with the most passwords being checked at
+# one time (eight, of 64 MiB each).
+MemoryMax=3G
 
 # The only places it may write. /run/dvc-kms holds the local admin socket,
 # which root reaches and no other account does.
@@ -49,6 +58,10 @@ LogsDirectory=dvc-kms
 LogsDirectoryMode=0700
 RuntimeDirectory=dvc-kms
 RuntimeDirectoryMode=0700
+# The backups. This is meant to be where another disk, or another machine's,
+# is mounted: it is left alone here so that whatever is mounted keeps its
+# own owner, and may be missing.
+ReadWritePaths=-/var/lib/dvc-kms-backup
 UMask=0077
 
 # No other privilege, and none to be gained.

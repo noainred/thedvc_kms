@@ -1,0 +1,83 @@
+# the DVC Gate KMS gate node: the management console.
+#
+# It runs only while dvc-gate-firewall.service does, which starts it and
+# starts it again: stopping this one alone does not last.
+#
+# The program is put under /opt/dvc-gate by dvc-upgrade, from a signed
+# release. The service account can read it and cannot change it. It keeps
+# nothing on disk but its own certificate for the key node: everything it
+# shows is asked of the key node.
+
+[Unit]
+Description=the DVC Gate KMS gate node: management console
+BindsTo=dvc-gate-firewall.service
+After=dvc-gate-firewall.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+ConditionPathExists=/opt/dvc-gate/current/bin/dvc-gate
+ConditionPathExists=/etc/dvc-gate/dvc-gate.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=dvc-gate
+Group=dvc-gate
+# To ask the firewall service whether the port is kept and who may come
+# in, over the local socket in its runtime directory. Nothing else is open
+# to that group; the firewall's private key is not.
+SupplementaryGroups=dvc-gate-fw
+ExecStart=/opt/dvc-gate/current/bin/dvc-gate server -config /etc/dvc-gate/dvc-gate.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Passwords and codes pass through this process on their way to the key
+# node. They stay out of swap and out of core dumps. Locking memory is
+# allowed twice over, by the limit and by the capability, because some
+# hosts do not let the service manager raise the limit.
+LimitMEMLOCK=infinity
+CapabilityBoundingSet=CAP_IPC_LOCK
+AmbientCapabilities=CAP_IPC_LOCK
+LimitCORE=0
+MemorySwapMax=0
+# Several times what it takes with every connection in use.
+MemoryMax=1G
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+# The two places it writes: a local socket on which root asks for the
+# version that is running, and the file with the certificate the key node
+# gives it, which it renews.
+StateDirectory=dvc-gate
+StateDirectoryMode=0700
+RuntimeDirectory=dvc-gate
+RuntimeDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+KeyringMode=private
+RemoveIPC=yes
+
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+Also=dvc-gate-firewall.service

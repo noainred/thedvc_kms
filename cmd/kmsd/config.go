@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 
 	"github.com/noainred/thedvc_kms/internal/api"
+	"github.com/noainred/thedvc_kms/internal/backup"
+	"github.com/noainred/thedvc_kms/internal/cluster"
 )
 
 const defaultConfigPath = "/etc/dvc-kms/kmsd.json"
@@ -32,11 +35,19 @@ type Config struct {
 	// "10.20.0.11:8200". Empty means no network listener: only the local
 	// admin socket.
 	Listen string `json:"listen,omitempty"`
-	// TLS is required when Listen is set.
+	// TLS is required when Listen is set: either Names, or the other
+	// three.
 	TLS struct {
-		Cert     string `json:"cert"`      // this node's certificate
-		Key      string `json:"key"`       // and its private key
-		ClientCA string `json:"client_ca"` // CA that signs the callers' certificates
+		// Names are the names and addresses the other nodes reach this key
+		// node by. With them the key node certifies itself and the callers:
+		// it holds the node CA, whose certificate is signed offline ("kmsd
+		// ca"), and nodes are enrolled with a code ("kmsd node enroll").
+		Names []string `json:"names,omitempty"`
+
+		// The files of a company that certifies its servers itself.
+		Cert     string `json:"cert,omitempty"`      // this node's certificate
+		Key      string `json:"key,omitempty"`       // and its private key
+		ClientCA string `json:"client_ca,omitempty"` // CA that signs the callers' certificates
 	} `json:"tls"`
 	// Clients lists who may call the key API and what each may do.
 	Clients []api.Client `json:"clients,omitempty"`
@@ -46,6 +57,37 @@ type Config struct {
 	// Mail is the company mail server the key node sends the account
 	// mails through.
 	Mail *MailConfig `json:"mail,omitempty"`
+	// Backup makes a backup every day and after every change of the keys.
+	Backup *BackupConfig `json:"backup,omitempty"`
+
+	// Cluster lets this key node be one of several that hold the same, of
+	// which another one takes over when the one that works is gone.
+	Cluster *ClusterConfig `json:"cluster,omitempty"`
+
+	raw []byte // the file, which goes into the backups
+}
+
+// ClusterConfig is the "cluster" part of the configuration. Whether the key
+// node is in a cluster, and with whom, is not a setting: see "kmsd
+// cluster".
+type ClusterConfig struct {
+	// Name is this key node's name among the others, such as "kms-kr-01".
+	Name string `json:"name"`
+	// Address is where the others reach it, such as "10.10.40.11:8201".
+	Address string `json:"address"`
+	// Listen is where it listens for them, if that is something else.
+	Listen string `json:"listen,omitempty"`
+}
+
+// BackupConfig is the "backup" part of the configuration.
+type BackupConfig struct {
+	// Dir is where the backups go: another disk or another machine's,
+	// mounted there. On the store's own disk they are lost with it.
+	Dir string `json:"dir"`
+	// At is when, by this server's clock. Defaults to "02:00".
+	At string `json:"at,omitempty"`
+	// Keep is how many are kept. Defaults to 30; 0 keeps all.
+	Keep *int `json:"keep,omitempty"`
 }
 
 // AccountsConfig is the "accounts" part of the configuration.
@@ -110,8 +152,48 @@ func loadConfig(path string) (*Config, error) {
 	if cfg.AdminSocket == "" {
 		cfg.AdminSocket = filepath.Join(cfg.DataDir, "admin.sock")
 	}
-	if cfg.Listen != "" && (cfg.TLS.Cert == "" || cfg.TLS.Key == "" || cfg.TLS.ClientCA == "") {
-		return nil, errors.New("configuration: listen needs tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
+	cfg.raw = raw
+	if b := cfg.Backup; b != nil {
+		if !filepath.IsAbs(b.Dir) {
+			return nil, errors.New("configuration: backup.dir is required, as an absolute path")
+		}
+		if b.At == "" {
+			b.At = backup.DefaultAt
+		}
+		if _, err := backup.ParseAt(b.At); err != nil {
+			return nil, fmt.Errorf("configuration: backup.at: %w", err)
+		}
+		if b.Keep == nil {
+			n := backup.DefaultKeep
+			b.Keep = &n
+		}
+		if *b.Keep < 0 {
+			return nil, errors.New("configuration: backup.keep cannot be negative")
+		}
+	}
+	if c := cfg.Cluster; c != nil {
+		if err := errors.Join(cluster.CheckName(c.Name), cluster.CheckAddress(c.Address)); err != nil {
+			return nil, fmt.Errorf("configuration: %w", err)
+		}
+		if c.Listen != "" {
+			if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+				return nil, fmt.Errorf("configuration: cluster.listen: %w", err)
+			}
+		}
+	}
+	files := 0
+	for _, f := range []string{cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA} {
+		if f != "" {
+			files++
+		}
+	}
+	switch {
+	case len(cfg.TLS.Names) != 0 && files != 0:
+		return nil, errors.New("configuration: tls has either names, for certificates this key node issues, or cert, key and client_ca, for the company's own; not both")
+	case len(cfg.TLS.Names) != 0 && cfg.Listen == "":
+		return nil, errors.New("configuration: tls.names is set but listen is not; no node could reach this key node")
+	case cfg.Listen != "" && len(cfg.TLS.Names) == 0 && files != 3:
+		return nil, errors.New("configuration: listen needs tls.names, or tls.cert, tls.key and tls.client_ca; the key API is never served without client certificates")
 	}
 	switch {
 	case cfg.Accounts != nil && cfg.Mail == nil:

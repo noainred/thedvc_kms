@@ -11,3 +11,8 @@ docs/guide/png/
 /dvc-upgrade
 /dvc-release
 /dvc-portal
+/dvc-recovery
+/dvc-gate
+
+# What Obsidian keeps about a vault: the notes are ours, its windows are not.
+.obsidian/

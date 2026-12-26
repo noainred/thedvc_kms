@@ -1,0 +1,10 @@
+{
+  "root": "/opt/dvc-gate",
+  "trusted_keys": "/etc/dvc-gate/release-keys.json",
+  "audit_log": "/var/log/dvc-upgrade/gate.log",
+  "restart": ["/usr/bin/systemctl", "restart", "dvc-gate-firewall.service", "dvc-gate.service"],
+  "admin_socket": "/run/dvc-gate/status.sock",
+  "health_timeout_seconds": 60,
+  "keep": 2,
+  "max_validity_days": 90
+}

@@ -297,6 +297,28 @@ func TestInstallRollsBackWhenTheServiceDoesNotComeUp(t *testing.T) {
 	r.want("1.1.0", "1.0.0")
 }
 
+// A release that starts and never says that it is up: the service manager
+// goes on waiting, and the installer does not.
+func TestInstallRollsBackWhenTheRestartHangs(t *testing.T) {
+	r, make := newRig(t)
+	r.mustInstall(make("1.0.0", nil))
+	restart := r.in.Restart
+	r.in.Restart = func(ctx context.Context) error {
+		if err := restart(ctx); err != nil || r.running != "1.1.0" {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := r.install(make("1.1.0", nil)); !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("err = %v", err)
+	}
+	r.want("1.0.0")
+	if r.running != "1.0.0" {
+		t.Errorf("%s is running", r.running)
+	}
+}
+
 func TestFirstInstallThatFailsLeavesNothing(t *testing.T) {
 	r, make := newRig(t)
 	r.broken["1.0.0"] = true

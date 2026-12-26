@@ -1,0 +1,44 @@
+{{define "body"}}<div>
+<h1>인증서 · CA</h1>
+<p class="lead">노드 사이의 상호 인증에 쓰는 인증서를 키 노드가 발급하고 폐기합니다. 키 노드는 지금 유효한 인증서만 받으므로 폐기는 그 자리에서 듣습니다.</p>
+</div>
+{{template "alert" .}}
+{{if .Allowed}}{{if not .On}}<div class="ok" role="status">이 키 노드는 회사 CA가 서명한 인증서를 씁니다. 발급과 갱신, 폐기는 회사 CA에서 하며 여기에는 보이지 않습니다.</div>
+{{else}}{{if not .HasCA}}<div class="err" role="alert">노드 CA에 아직 인증서가 없어 어느 노드도 등록할 수 없습니다. 키 노드 서버에서 넣어 주세요.</div>
+{{else if .Problem}}<div class="err" role="alert">{{.Problem}}</div>
+{{end}}<div class="stats">
+<div class="stat"><div class="l">루트 CA</div><div class="n">오프라인</div><div class="s">개인 키는 키 노드에 없음 · 따로 보관</div></div>
+<div class="stat"><div class="l">중간 CA</div><div class="n">{{if .HasCA}}1{{else}}없음{{end}}</div><div class="s">노드 인증서 발급용 · 키 노드 안에 보관</div></div>
+<div class="stat"><div class="l">유효한 노드 인증서</div><div class="n">{{.Good}}</div><div class="s">수명 24시간 · 자동 갱신</div></div>
+<div class="stat"><div class="l">다시 등록할 노드</div><div class="n">{{.Shut}}</div><div class="s">폐기됐거나 만료된 노드</div></div>
+</div>
+<section class="sec"><h2>CA 계층</h2>
+<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">이름</th><th scope="col">종류</th><th scope="col">보관 위치</th><th scope="col">유효 기간</th><th scope="col">서명하는 대상</th><th scope="col">상태</th></tr></thead><tbody>
+{{if .HasCA}}<tr><th scope="row"><span class="mono">{{.RootName}}</span></th><td>루트 CA</td><td>오프라인</td><td>{{.RootUntil}} 까지</td><td>중간 CA</td><td><span class="chip">오프라인</span></td></tr>
+<tr><th scope="row"><span class="mono">{{.CAName}}</span></th><td>중간 CA</td><td>키 노드 내부 · node-ca 키 v{{.KeyVersion}}</td><td>{{.CAUntil}} 까지</td><td>노드 인증서</td><td><span class="chip {{.CAKind}}">{{.CAState}}</span></td></tr>
+{{else}}<tr><td class="none" colspan="6">아직 넣은 인증서가 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">루트 CA는 중간 CA의 인증서를 새로 만들 때만 꺼냅니다. 키 노드가 장악돼도 루트 CA로 중간 CA를 다시 만들 수 있습니다.{{if .HasCA}} 루트 CA 인증서의 SHA-256: <span class="mono">{{.RootPrint}}</span>{{end}}{{if .Own}} 키 노드 자신의 인증서는 {{.Own}}까지이고 스스로 갱신합니다.{{end}}</p>
+</section>
+<section class="sec"><h2>노드 인증서</h2>
+<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">노드</th><th scope="col">상태</th><th scope="col">일련번호</th><th scope="col">발급</th><th scope="col">만료</th><th scope="col">비고</th></tr></thead><tbody>
+{{range .Rows}}<tr><th scope="row"><span class="mono">{{.Name}}</span></th><td><span class="chip{{if .StateKind}} {{.StateKind}}{{end}}">{{.State}}</span></td><td><span class="mono">{{.Serial}}</span></td><td><span class="mono">{{.From}}</span></td><td><span class="mono">{{.Until}}</span></td><td>{{.Note}}</td></tr>
+{{else}}<tr><td class="none" colspan="6">키 노드의 설정에 노드가 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">노드는 8시간마다 새 개인 키를 만들어 스스로 갱신합니다. 이미 바꾼 인증서가 다시 쓰이면 두 곳에 있다는 뜻이므로 키 노드가 그 노드를 막고 메일로 알립니다. 24시간과 8시간은 가정한 값입니다.</p>
+</section>
+<section class="sec"><h2>폐기된 인증서</h2>
+<div class="tbox"><table class="t w1060"><thead><tr><th scope="col">일련번호</th><th scope="col">대상 노드</th><th scope="col">폐기 시각</th><th scope="col">사유</th><th scope="col">폐기한 사람</th></tr></thead><tbody>
+{{range .Revoked}}<tr><th scope="row"><span class="mono">{{.Serial}}</span></th><td><span class="mono">{{.Name}}</span></td><td><span class="mono">{{.At}}</span></td><td>{{.Reason}}</td><td>{{.By}}</td></tr>
+{{else}}<tr><td class="none" colspan="5">폐기된 채로 있는 노드가 없습니다.</td></tr>
+{{end}}</tbody></table></div>
+<p class="note">노드마다 지금 막혀 있는 까닭만 보입니다. 다시 등록하면 이 표에서 빠지고, 지난 기록은 감사 로그에 남습니다.</p>
+</section>
+<section class="sec"><h2>등록과 폐기</h2>
+<div class="cards">
+<div class="panel p6"><div class="s">노드 등록</div><div class="b">키 노드 서버에서</div><div class="s">kmsd node enroll 로 한 번만 쓰는 코드를 만들어 그 서버에서 입력합니다. 결재자 1명의 OTP가 필요하고, 코드는 1시간 동안 쓸 수 있습니다</div></div>
+<div class="panel p6"><div class="s">폐기</div><div class="b">승인 없이 즉시</div><div class="s">키 노드 서버에서 kmsd node revoke 로 막습니다. 결재자 · 보안 관리자 · 감사자에게 메일이 갑니다</div></div>
+<div class="panel p6"><div class="s">폐기 목록</div><div class="b">나눠 주지 않음</div><div class="s">노드는 키 노드하고만 인증서로 만나고, 키 노드가 연결마다 자기 기록과 맞춰 봅니다. 목록이 닿지 않은 노드가 생기지 않습니다</div></div>
+</div>
+</section>
+{{end}}{{end}}{{end}}

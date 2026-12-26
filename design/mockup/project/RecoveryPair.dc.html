@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>복구 저장 서버 · 서버에서 쓰는 명령</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;font-family:'Noto Sans KR',system-ui,sans-serif;color:#161A22;background:#F4F5F7}
+a{color:#1D4ED8;text-decoration:none}a:hover{color:#1E3A8A}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 1130px; box-sizing: border-box; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 32px; width: 100%">
+<main style="width: 100%; max-width: 560px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">서버의 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">두 서버를 잇기</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">두 서버가 서로의 공개 키를 기억하게 합니다. 처음 한 번, 그리고 어느 한 쪽을 새로 세웠을 때 합니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-rec-01]# dvc-recovery pair
+
+K7QF2M-9TXAEN-…
+
+On the key node, run
+
+  kmsd recovery set kms-rec-01:8300
+
+with the address the key node reaches this
+server by, and type this code. It works once,
+until 10:40, and is not shown again.</pre>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-kr-01]# kmsd recovery set kms-rec-01:8300
+Code, from "dvc-recovery pair" there:
+Why is this needed? It is mailed and recorded: 처음 설치
+Send everything this key node has, encrypted, to
+kms-rec-01:8300? Type yes: yes
+Approver's mail address: park.sec@corp.example
+Their OTP:
+
+Paired with kms-rec-01. The first whole copy is
+on its way.
+It is there. From now on every change follows
+within a moment.</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">시안의 "노드 인증서"를 쓰지 않습니다. 복구 저장 서버가 필요한 날은 키 노드와 그 CA가 없어진 날이기 때문입니다. 이은 사실은 결재자 · 보안 관리자 · 감사자에게 메일로 갑니다.</p>
+</main>
+<section aria-label="다른 상태" style="width: 100%; max-width: 560px; background: #FFFFFF; border: 1px solid #DFE3EA; border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M16 7l3 3"></path></svg>the DVC Gate KMS<span style="margin-left: auto"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; white-space: nowrap; background: #F3F4F6; color: #374151">서버의 로컬 터미널</span></span></div>
+<div><h1 style="margin: 0; font-size: 24px; font-weight: 700">키 노드가 없어졌을 때</h1><p style="margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: #4B5563">되살리는 것은 사람이 합니다. 이전 키 노드가 켜져 있으면 먼저 끕니다.</p></div>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[kms-rec-01]# dvc-recovery export kr.recovery
+kr.recovery holds the key node as it was at
+2026-12-24 09:41:07:
+the whole copy that came at 2026-12-24 02:00:03,
+412 changes and 1893 entries of the audit log
+after it. It opens with the key shares of the
+set be1f9211.
+
+Take it to the server that is to be the key
+node, and run
+
+  kmsd restore kr.recovery</pre>
+<pre style="margin: 0; background: #0B1220; color: #D1D5DB; border-radius: 12px; padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-x: auto">[새 서버]# kmsd restore kr.recovery
+Key share, 1 of 3:
+Key share, 2 of 3:
+Key share, 3 of 3:</pre>
+<p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4B5563">-before 로 시각을 정하면 그때의 상태로 만듭니다. 기록이 빠지거나 바뀌었으면 복원하지 않습니다. -check 를 붙이면 아무것도 바꾸지 않고 끝까지 열어 봅니다.</p>
+</section>
+</div>
+<p style="margin: 0; width: 100%; max-width: 1152px; box-sizing: border-box; padding: 0 4px; font-size: 13px; line-height: 1.6; color: #4B5563">설명: 시안에는 없던 "잇기" 명령과, 시안의 복원 절차 가운데 서버에서 치는 부분입니다. 코드와 숫자는 예시입니다.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1130}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

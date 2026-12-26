@@ -70,7 +70,12 @@ func (p *Password) Set(a kms.Actor, password string) error {
 	if err != nil {
 		return err
 	}
-	return p.change(a, "mail.password.set", func(tx *storage.Tx) error { return tx.Put(storage.BucketMail, storeKeyPassword, raw) })
+	return p.change(a, "mail.password.set", func(tx *storage.Tx) error {
+		if err := tx.Scrub(); err != nil { // of the one before
+			return err
+		}
+		return tx.Put(storage.BucketMail, storeKeyPassword, raw)
+	})
 }
 
 // Clear removes the stored password.
@@ -96,7 +101,7 @@ func (p *Password) change(a kms.Actor, action string, fn func(tx *storage.Tx) er
 		return nil
 	})
 	if err != nil && recorded {
-		ev.Action, ev.Outcome, ev.Detail = action+".reverted", audit.OutcomeError, map[string]string{"error": err.Error()}
+		ev.Action, ev.Outcome, ev.Detail = storage.Undone(action, err), audit.OutcomeError, map[string]string{"error": err.Error()}
 		p.Audit.Append(ev)
 	}
 	return err

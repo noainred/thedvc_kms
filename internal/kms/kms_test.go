@@ -3,6 +3,7 @@ package kms
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -163,7 +164,7 @@ func TestInitUnsealSeal(t *testing.T) {
 	for _, k := range keys {
 		names = append(names, k.Name)
 	}
-	if got := strings.Join(names, ","); got != "audit-sign,mail-cred,otp-seed,vault-cred-kr" {
+	if got := strings.Join(names, ","); got != "audit-sign,mail-cred,node-ca,otp-seed,recovery,vault-cred-kr" {
 		t.Fatalf("keys after init: %s", got)
 	}
 
@@ -181,6 +182,7 @@ func TestInitUnsealSeal(t *testing.T) {
 func TestUnsealWithWrongShares(t *testing.T) {
 	n := newNode(t)
 	n.init()
+	n.older() // nothing tells it a wrong share before all are entered
 	other := newNode(t)
 	other.init()
 
@@ -208,6 +210,80 @@ func TestUnsealWithWrongShares(t *testing.T) {
 	}
 	// The real shares still work afterwards.
 	n.unseal(4, 3, 2)
+}
+
+func TestQuorum(t *testing.T) {
+	t.Run("now", func(t *testing.T) { testQuorum(t, false) })
+	t.Run("initialized by an earlier version", func(t *testing.T) { testQuorum(t, true) })
+}
+
+func testQuorum(t *testing.T, older bool) {
+	n := newNode(t)
+	mustErr(t, n.core.Quorum(tester, "a test", nil), ErrNotInitialized)
+	n.init()
+	wrong := ErrInvalid // told by itself
+	if older {
+		n.older()
+		wrong = ErrUnsealFailed // told when all are put together
+	}
+	mustErr(t, n.core.Quorum(tester, "a test", n.shares[:3]), ErrSealed)
+	n.unseal(0, 1, 2)
+	other := newNode(t)
+	other.init()
+
+	pick := func(idx ...int) (out [][]byte) {
+		for _, i := range idx {
+			out = append(out, append([]byte{}, n.shares[i]...))
+		}
+		return out
+	}
+	for _, good := range [][][]byte{pick(0, 1, 2), pick(4, 2, 3), pick(0, 1, 2, 3, 4)} {
+		if err := n.core.Quorum(tester, "a test", good); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bent := pick(0, 1, 2)
+	bent[1][7] ^= 1
+	for name, c := range map[string]struct {
+		shares [][]byte
+		err    error
+	}{
+		"none":                      {nil, ErrInvalid},
+		"one short":                 {pick(0, 1), ErrInvalid},
+		"the same twice":            {append(pick(0, 1), pick(1)...), ErrInvalid},
+		"one of another key node":   {append(pick(0, 1), other.shares[2]), wrong},
+		"all of another key node":   {other.shares[:3], wrong},
+		"one bit off":               {bent, wrong},
+		"a wrong one beyond enough": {append(pick(0, 1, 2), other.shares[3]), wrong},
+		"not a share":               {append(pick(0, 1), []byte{1, 2, 3}), ErrInvalid},
+		"number zero":               {append(pick(0, 1), append([]byte{0}, n.shares[2][1:]...)), ErrInvalid},
+		"a number never given out":  {append(pick(0, 1), append([]byte{9}, n.shares[2][1:]...)), ErrInvalid},
+	} {
+		if err := n.core.Quorum(tester, "a test", c.shares); !errors.Is(err, c.err) {
+			t.Errorf("%s: %v, want %v", name, err, c.err)
+		}
+	}
+	// It leaves the key node as it was: unsealed, with no share entered.
+	if st := n.core.Status(); st.Sealed || st.Progress != 0 {
+		t.Fatalf("after asking: %+v", st)
+	}
+	raw, err := os.ReadFile(filepath.Join(n.dir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"action":"sys.quorum","target":"a test","outcome":"ok","detail":{"shares":"5,3,4"}`, `"action":"sys.quorum","target":"a test","outcome":"error"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("the audit log lacks %s", want)
+		}
+	}
+	for i, s := range n.shares {
+		if strings.Contains(string(raw), hex.EncodeToString(s[1:])) {
+			t.Errorf("the audit log holds share %d", i+1)
+		}
+	}
+	// Without its record a quorum does not count.
+	n.log.Close()
+	mustErr(t, n.core.Quorum(tester, "a test", pick(0, 1, 2)), ErrAudit)
 }
 
 func TestStateSurvivesRestart(t *testing.T) {

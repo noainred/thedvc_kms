@@ -5,27 +5,30 @@
   "admin_socket": "/run/dvc-kms/admin.sock",
   "listen": "10.20.0.11:8200",
   "tls": {
-    "cert": "/etc/dvc-kms/tls/kms-kr-01.pem",
-    "key": "/etc/dvc-kms/tls/kms-kr-01.key",
-    "client_ca": "/etc/dvc-kms/tls/node-ca.pem"
+    "names": ["kms-kr-01.corp.example", "10.20.0.11"]
   },
   "clients": [
     {
       "name": "gate-kr-01",
-      "allow": ["sys.status", "keys.encrypt", "keys.decrypt", "vault.read", "vault.write",
-                "accounts.login", "accounts.read", "accounts.decide", "accounts.manage"],
-      "keys": ["vault-cred-*"],
+      "allow": ["accounts.login", "accounts.read", "accounts.self",
+                "accounts.decide", "accounts.manage"],
       "door": "console"
     },
     {
-      "name": "portal-kr-01",
-      "allow": ["accounts.apply"]
+      "name": "gate-kr-01-fw",
+      "allow": ["accounts.ips"]
     },
     {
-      "name": "monitor",
-      "allow": ["sys.status"]
+      "name": "portal-kr-01",
+      "allow": ["accounts.apply", "accounts.login", "accounts.self"],
+      "door": "portal"
     }
   ],
+  "backup": {
+    "dir": "/var/lib/dvc-kms-backup",
+    "at": "02:00",
+    "keep": 30
+  },
   "accounts": {
     "domains": ["corp.example"],
     "management_nets": ["10.20.0.0/16"]

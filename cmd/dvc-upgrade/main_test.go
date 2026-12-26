@@ -146,6 +146,24 @@ func TestRefusesTrustedKeysOthersCanWrite(t *testing.T) {
 	}
 }
 
+// The settings say where the trusted keys are and what is run as root:
+// they are as good as the keys. So is the directory they are in.
+func TestRefusesSettingsOthersCanChange(t *testing.T) {
+	for what, spoil := range map[string]func(s *site){
+		"the settings":                  func(s *site) { os.Chmod(s.config, 0o620) },
+		"the directory of the settings": func(s *site) { os.Chmod(s.dir, 0o775) },
+	} {
+		s, _ := newSite(t)
+		if out, err := s.run("status"); err != nil {
+			t.Fatalf("before: %v %s", err, out)
+		}
+		spoil(s)
+		if _, err := s.run("status"); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
 // An expired release is refused by the installed program too, with the
 // real clock, and changes nothing.
 func TestInstallRefusesAnExpiredRelease(t *testing.T) {
@@ -207,8 +225,91 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestExampleConfigLoads(t *testing.T) {
-	if _, err := loadConfig("../../configs/upgrade.example.json"); err != nil {
+func TestExampleConfigsLoad(t *testing.T) {
+	for _, name := range []string{"upgrade", "upgrade-gate", "upgrade-portal", "upgrade-recovery"} {
+		if _, err := loadConfig("../../configs/" + name + ".example.json"); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Which node is meant is not guessed.
+func TestFindConfig(t *testing.T) {
+	dir := t.TempDir()
+	a, b, c := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c")
+	all := []string{a, b, c}
+	if p, err := findConfig(all); err == nil {
+		t.Errorf("no file: %q", p)
+	}
+	if err := os.WriteFile(b, nil, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if p, err := findConfig(all); err != nil || p != b {
+		t.Errorf("one file: %q %v", p, err)
+	}
+	if err := os.WriteFile(c, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := findConfig(all); err == nil {
+		t.Errorf("two files: %q", p)
+	}
+}
+
+// What is run as root and what root writes to: a script the restart
+// command is given, and the directory of the log.
+func TestRefusesAScriptOrALogOthersCanChange(t *testing.T) {
+	s, make := newSite(t)
+	var cfg map[string]any
+	raw, err := os.ReadFile(s.config)
+	if err == nil {
+		err = json.Unmarshal(raw, &cfg)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(key string, v any) {
+		t.Helper()
+		next := map[string]any{}
+		for k, was := range cfg {
+			next[k] = was
+		}
+		next[key] = v
+		raw, _ := json.Marshal(next)
+		if err := os.WriteFile(s.config, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := filepath.Join(s.dir, "open")
+	if err := os.Mkdir(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(open, 0o777)
+	script := filepath.Join(open, "restart.sh")
+	if err := os.WriteFile(script, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	set("restart", []string{"/bin/sh", script})
+	if _, err := s.run("status"); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Errorf("a script everybody can change: %v", err)
+	}
+	a := make("1.4.2")
+	install := []string{"install", "-manifest", a.Manifest, "-sig", a.Signatures, "-bundle", a.Bundle}
+	for what, log := range map[string]string{
+		"there already":      filepath.Join(open, "audit.log"),
+		"still to be made":   filepath.Join(open, "log", "deep", "audit.log"),
+		"by way of a link":   filepath.Join(s.dir, "to-open", "audit.log"),
+		"a log that is open": filepath.Join(s.dir, "ours", "audit.log"),
+	} {
+		os.Symlink(open, filepath.Join(s.dir, "to-open"))
+		os.Mkdir(filepath.Join(s.dir, "ours"), 0o755)
+		os.WriteFile(filepath.Join(s.dir, "ours", "audit.log"), nil, 0o600)
+		os.Chmod(filepath.Join(s.dir, "ours", "audit.log"), 0o666)
+		set("audit_log", log)
+		if _, err := s.run(install...); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+			t.Errorf("a log directory %s: %v", what, err)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(open, "*")); len(left) != 1 {
+		t.Errorf("something was made there: %v", left)
 	}
 }

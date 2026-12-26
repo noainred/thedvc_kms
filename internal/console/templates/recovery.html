@@ -1,0 +1,38 @@
+{{define "body"}}<div>
+<h1>실시간 복구 저장</h1>
+<p class="lead">키 노드가 죽어도 새 서버에 설치해 되살릴 수 있도록, 복원에 필요한 데이터를 변경 즉시 다른 서버에 저장합니다.</p>
+</div>
+{{template "alert" .}}
+{{if .Allowed}}{{if not .On}}<div class="err" role="alert">복구 저장 서버가 정해져 있지 않습니다. 키 노드의 디스크가 고장 나면 마지막 백업 뒤의 변경을 모두 잃습니다. 키 노드 서버에서 kmsd recovery set 으로 정합니다.</div>
+{{else}}{{if .Problem}}<div class="err" role="alert">{{.Problem}}</div>
+{{end}}<div class="stats">
+<div class="stat"><div class="l">복구 저장 서버</div><div class="n">{{.State}}</div><div class="s"><span class="mono">{{.Name}}</span> · {{.Set}}부터</div></div>
+<div class="stat"><div class="l">키 노드에만 있는 변경</div><div class="n">{{.Waiting}}건</div><div class="s">마지막 확인 {{.Sent}} · 1분마다 확인</div></div>
+<div class="stat"><div class="l">마지막 전체 사본</div><div class="n">{{.Copy}}</div><div class="s">하루 1회 · 이후는 변경 기록 · {{.Size}}</div></div>
+<div class="stat"><div class="l">새 키 만들기 · 회전</div><div class="n">{{if .Keys}}가능{{else}}멈춤{{end}}</div><div class="s">복구 저장 서버가 받았다고 답해야 만들어집니다</div></div>
+</div>
+<section class="sec"><h2>실시간으로 보내는 데이터</h2>
+<div class="tbox"><table class="t w1000"><thead><tr><th scope="col">데이터</th><th scope="col">내용</th><th scope="col">전송</th><th scope="col">상태</th></tr></thead><tbody>
+{{range .Rows}}<tr><th scope="row">{{.What}}</th><td>{{.Holds}}</td><td>{{.How}}</td><td><span class="chip {{$.StateKind}}">{{$.State}}</span></td></tr>
+{{end}}</tbody></table></div>
+<p class="note">키를 만들거나 회전하는 작업은 복구 저장 서버가 받았다고 확인해야 완료됩니다. 새 키 버전이 저장되기 전에 서버가 죽으면 그 키로 감싼 데이터를 영영 풀 수 없기 때문입니다. 나머지는 요청을 먼저 처리하고 바로 뒤따라 보냅니다. 복구 저장 서버에 남은 자리: {{.Free}}</p>
+</section>
+<section class="sec"><h2>보내지 않는 것 · 안전 장치</h2>
+<div class="cards">
+<div class="panel p6"><div class="s">루트 키 · 키 조각</div><div class="b">보내지 않음</div><div class="s">복구 저장 서버는 암호문만 갖고 있어 혼자서는 아무것도 풀 수 없습니다</div></div>
+<div class="panel p6"><div class="s">지우기 · 고치기</div><div class="b">불가</div><div class="s">읽거나 지우는 통로가 없어, 키 노드가 장악돼도 이미 보낸 기록은 남습니다</div></div>
+<div class="panel p6"><div class="s">연결이 끊기면</div><div class="b">쌓아 두고 다시 전송</div><div class="s">풀기 요청은 계속 처리하고 30초가 넘으면 메일로 알림 · 키 생성과 회전은 멈춤</div></div>
+<div class="panel p6"><div class="s">전송 구간</div><div class="b">서로 고정한 키 · TLS 1.3</div><div class="s">키 노드에서 저장 서버 쪽으로만 연결합니다. 한 번 쓰는 코드로 이으면서 서로의 공개 키를 기억합니다</div></div>
+</div>
+<p class="note">30초는 가정한 값입니다.</p>
+</section>
+{{end}}<section class="sec"><h2>복구 저장 서버에서 복원하는 절차</h2>
+<div class="panel"><ol class="howto">
+<li>복구 저장 서버에서 dvc-recovery export 로 되살릴 파일을 만듭니다. 시각을 정하면 그때의 상태로 만듭니다.</li>
+<li>새 서버에 키 노드를 설치하고, 그 파일을 옮겨 kmsd restore 를 실행합니다. 전체 사본과 그 뒤의 변경 기록, 감사 로그의 해시 체인을 모두 확인합니다.</li>
+<li>키 조각 보유자가 조각을 입력합니다. 조각이 없으면 열리지 않습니다.</li>
+<li>노드 인증서를 다시 발급하고, 게이트 노드와 포털이 새 키 노드에 닿는지 확인합니다.</li>
+</ol></div>
+<p class="note">확인하지 않은 백업은 믿을 수 없습니다. kmsd restore -check 는 아무것도 바꾸지 않고 끝까지 열어 봅니다. 분기에 한 번을 권합니다.</p>
+</section>
+{{end}}{{end}}

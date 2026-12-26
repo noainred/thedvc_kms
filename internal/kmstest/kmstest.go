@@ -5,6 +5,7 @@
 package kmstest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -36,6 +37,7 @@ import (
 	"github.com/noainred/thedvc_kms/internal/kms"
 	"github.com/noainred/thedvc_kms/internal/mailer"
 	"github.com/noainred/thedvc_kms/internal/mailer/mailtest"
+	"github.com/noainred/thedvc_kms/internal/nodes"
 	"github.com/noainred/thedvc_kms/internal/storage"
 )
 
@@ -49,17 +51,24 @@ type Node struct {
 	Addr, CAFile string
 	// Dir holds the data files: kms.db and audit.log.
 	Dir string
+	// Shares are the key shares, any 3 of which unseal it.
+	Shares [][]byte
 
 	Core      *kms.Core
 	Directory *account.Directory
 	Mail      *mailtest.Server
+	Nodes     *nodes.Directory // nil unless the key node certifies its callers
 
+	store  *storage.Store
+	srv    *api.Server
+	signed int // certificates for the node CA
 	mu     sync.Mutex
 	clock  time.Time
 	caCert *x509.Certificate
 	caKey  *ecdsa.PrivateKey
 	serial int64
 	uris   map[string]string // the OTP address of each activated account
+	pass   map[string]string // and its password
 	read   int               // how many mails WaitMail has gone past
 }
 
@@ -70,26 +79,38 @@ var Admin = kms.Actor{Name: "local-admin", Source: "test"}
 // and unsealed, and has no accounts yet.
 func Start(t *testing.T, clients ...api.Client) *Node {
 	t.Helper()
-	n := &Node{t: t, Dir: t.TempDir(), clock: time.Now().UTC().Truncate(time.Second), serial: 1, uris: map[string]string{}}
+	return start(t, false, clients)
+}
+
+func start(t *testing.T, issuing bool, clients []api.Client) *Node {
+	t.Helper()
+	n := &Node{t: t, Dir: t.TempDir(), clock: time.Now().UTC().Truncate(time.Second), serial: 1, uris: map[string]string{}, pass: map[string]string{}}
 	store, err := storage.Open(filepath.Join(n.Dir, "kms.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.store = store
 	t.Cleanup(func() { store.Close() })
 	log, err := audit.Open(filepath.Join(n.Dir, "audit.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { log.Close() })
+	t.Cleanup(func() {
+		// An answer does not say why something was refused; the log does.
+		if raw, err := os.ReadFile(filepath.Join(n.Dir, "audit.log")); t.Failed() && err == nil {
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			t.Logf("the end of the audit log:\n%s", strings.Join(lines[max(0, len(lines)-12):], "\n"))
+		}
+	})
 	if n.Core, err = kms.New(kms.Config{Store: store, Audit: log, Region: "kr"}); err != nil {
 		t.Fatal(err)
 	}
-	shares, err := n.Core.Init(Admin, 5, 3)
-	if err != nil {
+	if n.Shares, err = n.Core.Init(Admin, 5, 3); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range shares[:3] {
-		if _, err := n.Core.Unseal(Admin, s); err != nil {
+	for _, s := range n.Shares[:3] {
+		if _, err := n.Core.Unseal(Admin, bytes.Clone(s)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -97,18 +118,20 @@ func Start(t *testing.T, clients ...api.Client) *Node {
 	n.Mail = &mailtest.Server{StartTLS: true}
 	mailAddr, mailCA := mailtest.Start(t, n.Mail)
 	mails, err := mailer.New(mailer.Config{Server: mailAddr, CAFile: mailCA, From: "dvc-gate@" + Domain,
-		Contact: "보안팀(내선 1234)", Audit: log, Logf: t.Logf})
+		Contact: "보안팀(내선 1234)", Audit: log, Logf: t.Logf,
+		Report: func(m account.Mail, state string, tries int) { n.Directory.MailReport(m, state, tries) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	go mails.Run(ctx)
 	n.Directory, err = account.New(account.Config{Store: store, Audit: log, Keys: n.Core, Mail: mails,
 		Domains: []string{Domain}, Now: n.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); mails.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
 
 	n.newCA()
 	srv, err := api.New(n.Core, clients, api.Hardening{})
@@ -116,17 +139,25 @@ func Start(t *testing.T, clients ...api.Client) *Node {
 		t.Fatal(err)
 	}
 	srv.SetAccounts(n.Directory)
-	certFile, keyFile := n.issue("kms-kr-01", x509.ExtKeyUsageServerAuth)
-	tlsCfg, err := api.TLSConfig(certFile, keyFile, n.CAFile)
-	if err != nil {
-		t.Fatal(err)
+	n.srv = srv
+	hs := &http.Server{ReadHeaderTimeout: 5 * time.Second, ErrorLog: nil}
+	var tlsCfg *tls.Config
+	if issuing {
+		n.issuing(store, log, clients)
+		srv.SetNodes(n.Nodes)
+		tlsCfg, hs.TLSNextProto = n.Nodes.TLS(), n.Nodes.Protocols()
+	} else {
+		certFile, keyFile := n.issue("kms-kr-01", x509.ExtKeyUsageServerAuth)
+		if tlsCfg, err = api.TLSConfig(certFile, keyFile, n.CAFile); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.Addr = ln.Addr().String()
-	hs := &http.Server{Handler: srv.NetworkHandler(), ReadHeaderTimeout: 5 * time.Second, ErrorLog: nil}
+	hs.Handler = srv.NetworkHandler()
 	go hs.Serve(ln)
 	t.Cleanup(func() { hs.Close() })
 	return n
@@ -168,7 +199,7 @@ func (n *Node) newCA() {
 	n.caKey = n.newKey()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "node-ca"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(5, 0, 0),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &n.caKey.PublicKey, n.caKey)
@@ -304,7 +335,7 @@ func (n *Node) Approvers() []string {
 			n.t.Fatal(err)
 		}
 		n.mu.Lock()
-		n.uris[a.Email] = act.URI
+		n.uris[a.Email], n.pass[a.Email] = act.URI, fmt.Sprintf("Admin-Pass-%d!x", i)
 		n.mu.Unlock()
 		emails = append(emails, a.Email)
 	}
@@ -327,6 +358,71 @@ func (n *Node) Approve(id, approver string) {
 	}
 }
 
+// Password is the password of an account this fixture activated.
+func (n *Node) Password(email string) string {
+	n.t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.pass[email] == "" {
+		n.t.Fatalf("%s is not an account this test activated", email)
+	}
+	return n.pass[email]
+}
+
+// NextOTP is what the authenticator app of an activated account shows
+// at the next step. The clock is moved there: an OTP is good once, so
+// each one asked for is new.
+func (n *Node) NextOTP(email string) string {
+	n.t.Helper()
+	n.Advance(30 * time.Second)
+	n.mu.Lock()
+	uri := n.uris[email]
+	n.mu.Unlock()
+	if uri == "" {
+		n.t.Fatalf("%s is not an account this test activated", email)
+	}
+	return OTP(n.t, uri, n.Now())
+}
+
+// Apply files an application and proves its mail address, as a person
+// does at the portal. It returns the number of the application.
+func (n *Node) Apply(app account.Application) string {
+	n.t.Helper()
+	handle, err := n.Directory.Signup(Admin, app)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	rc, err := n.Directory.VerifyEmail(Admin, handle, n.WaitMail(app.Email, `인증번호 · (\d{6})`))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return rc.ID
+}
+
+// Activate sets the password and the OTP of an account whose
+// application was approved, with the activation code it was mailed.
+func (n *Node) Activate(email, password string) {
+	n.t.Helper()
+	code := n.WaitMail(email, ActivationCodeRE)
+	act, err := n.Directory.ActivationStart(Admin, code)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if _, err := n.Directory.ActivationFinish(Admin, code, password, OTP(n.t, act.URI, n.Now())); err != nil {
+		n.t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.uris[email], n.pass[email] = act.URI, password
+	n.mu.Unlock()
+}
+
+// UseOTP tells the fixture that an account registered another OTP app.
+func (n *Node) UseOTP(email, uri string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.uris[email] = uri
+}
+
 // Audit returns the audit log as it is on disk.
 func (n *Node) Audit() string {
 	n.t.Helper()
@@ -335,4 +431,25 @@ func (n *Node) Audit() string {
 		n.t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// Confirm has new keys confirmed by c before they count.
+func (n *Node) Confirm(c storage.Confirmer) {
+	n.t.Helper()
+	n.store.SetConfirmer(c)
+	if err := n.store.Update(func(tx *storage.Tx) error { _, err := tx.KeepJournal(true); return err }); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// SetRecovery gives the key node a way to a recovery server.
+func (n *Node) SetRecovery(r api.Recovery) { n.srv.SetRecovery(r) }
+
+// SetCluster gives the key node others it works with.
+func (n *Node) SetCluster(c api.Cluster) { n.srv.SetCluster(c) }
+
+// FollowerHandler is what its local admin socket answers while another one
+// leads.
+func (n *Node) FollowerHandler(leader func() string) http.Handler {
+	return n.srv.FollowerHandler(leader)
 }

@@ -4,8 +4,8 @@
 #
 #   server-test.sh RPMS RELEASES V1 V2
 #
-# RPMS      directory with the keynode and release-tools packages
-# RELEASES  directory with release-keys.json and, for each of the two
+# RPMS      directory with the upgrade, keynode and release-tools packages
+# RELEASES  directory with release-keys.json, dvc-release.json and, for each of the two
 #           versions, r<version>/manifest.json, manifest.json.sig and
 #           dvc-gate-kms-<version>-linux-amd64.tar.gz, signed by the key
 #           release-keys.json names. V2 is the newer version.
@@ -16,7 +16,7 @@
 RPMS=$1 REL=$2 V1=$3 V2=$4
 say() { echo; echo "## $*"; }
 say "install the package"
-rpm -i $RPMS/dvc-gate-kms-keynode-*.rpm && echo installed
+rpm -i $RPMS/dvc-gate-kms-{upgrade,keynode}-[0-9]*.rpm && echo installed
 getent passwd dvc-kms
 stat -c "%a %U:%G %n" /etc/dvc-kms /etc/dvc-kms/tls /etc/dvc-kms/upgrade.json /opt/dvc-kms /var/log/dvc-upgrade /var/lib/dvc-kms /var/log/dvc-kms
 echo "enabled: $(systemctl is-enabled dvc-kmsd)"
@@ -40,7 +40,7 @@ grep -E "core file|locked memory" /proc/$pid/limits
 say "the service account cannot change the program or read the installer's log"
 runuser -u dvc-kms -- sh -c 'touch /opt/dvc-kms/current/bin/kmsd.new 2>&1; echo x >> /opt/dvc-kms/current/bin/kmsd; ls /var/log/dvc-upgrade' 2>&1 | sed 's/^/  /'
 say "init and unseal"
-out=$(kmsd init); mapfile -t shares < <(echo "$out" | sed -n 's/^ *share [0-9]*: //p'); echo "shares made: ${#shares[@]}"
+out=$(kmsd init -print-all); mapfile -t shares < <(echo "$out" | sed -n 's/^ *share [0-9]*: //p'); echo "shares made: ${#shares[@]}"
 for i in 0 1 2; do echo "${shares[$i]}" | kmsd unseal >/dev/null; done
 kmsd status | grep -E "initialized|sealed"
 stat -c "%a %U:%G %n" /var/lib/dvc-kms/* /var/log/dvc-kms/* /run/dvc-kms/admin.sock
@@ -56,7 +56,7 @@ cd $REL/r$V1 && dvc-upgrade install -manifest manifest.json -sig manifest.json.s
 say "rollback"
 dvc-upgrade rollback; echo "exit $?"; dvc-upgrade status | head -2; kmsd status | grep -E "version|initialized"
 say "package files as installed"
-rpm -V dvc-gate-kms-keynode; echo "rpm -V exit $?"
+rpm -V dvc-gate-kms-keynode dvc-gate-kms-upgrade; echo "rpm -V exit $?"
 say "signing tool package"
 rpm -i $RPMS/dvc-gate-kms-release-tools-*.rpm && cd $REL && dvc-release verify -trust release-keys.json -manifest r$V2/manifest.json -bundle r$V2/dvc-gate-kms-$V2-linux-amd64.tar.gz | tail -2
 say "remove the package: the keys and the audit log stay"

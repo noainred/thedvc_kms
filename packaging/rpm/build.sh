@@ -34,14 +34,15 @@ sources() {
 	git -C "$top" archive --format=tar --prefix="$name/" HEAD | tar -x -C "$work"
 	git -C "$top" archive --format=tar.gz --prefix="$name/" -o "$dir/$name.tar.gz" HEAD
 	(cd "$work/$name" && go mod vendor)
-	tar -czf "$dir/$name-vendor.tar.gz" -C "$work/$name" vendor
-	cp "$top/packaging/systemd/dvc-kms.sysusers" "$dir/"
+	"$top/scripts/licenses.sh" --go > "$work/$name/LICENSE-golang"
+	tar -czf "$dir/$name-vendor.tar.gz" -C "$work/$name" vendor LICENSE-golang
+	cp "$top"/packaging/systemd/*.sysusers "$dir/"
 	cp "$top/packaging/rpm/dvc-gate-kms.spec" "$dir/"
 	echo "sources for $version are in $dir"
 }
 
 rpm() {
-	for f in "$name.tar.gz" "$name-vendor.tar.gz" dvc-kms.sysusers dvc-gate-kms.spec; do
+	for f in "$name.tar.gz" "$name-vendor.tar.gz" dvc-kms.sysusers dvc-gate.sysusers dvc-portal.sysusers dvc-recovery.sysusers dvc-gate-kms.spec; do
 		[ -f "$dir/$f" ] || { echo "$dir/$f is missing; run the sources step first" >&2; exit 1; }
 	done
 	rpmbuild -ba "$dir/dvc-gate-kms.spec" \

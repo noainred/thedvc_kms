@@ -41,11 +41,16 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 	bad := map[string]map[string]any{
-		"no data_dir":          {"region": "kr"},
-		"no region":            {"data_dir": "/x"},
-		"unknown field":        {"region": "kr", "data_dir": "/x", "lisen": ":8200"},
-		"listen without TLS":   {"region": "kr", "data_dir": "/x", "listen": ":8200"},
-		"listen with half TLS": {"region": "kr", "data_dir": "/x", "listen": ":8200", "tls": map[string]string{"cert": "a", "key": "b"}},
+		"no data_dir":                  {"region": "kr"},
+		"no region":                    {"data_dir": "/x"},
+		"unknown field":                {"region": "kr", "data_dir": "/x", "lisen": ":8200"},
+		"listen without TLS":           {"region": "kr", "data_dir": "/x", "listen": ":8200"},
+		"a cluster without a name":     {"region": "kr", "data_dir": "/x", "cluster": map[string]string{"address": "10.0.0.1:8201"}},
+		"a cluster without a place":    {"region": "kr", "data_dir": "/x", "cluster": map[string]string{"name": "kms-kr-01"}},
+		"a cluster on all addresses":   {"region": "kr", "data_dir": "/x", "cluster": map[string]string{"name": "kms-kr-01", "address": "0.0.0.0:8201"}},
+		"a cluster without a port":     {"region": "kr", "data_dir": "/x", "cluster": map[string]string{"name": "kms-kr-01", "address": "10.0.0.1"}},
+		"a cluster that listens badly": {"region": "kr", "data_dir": "/x", "cluster": map[string]string{"name": "kms-kr-01", "address": "10.0.0.1:8201", "listen": "8201"}},
+		"listen with half TLS":         {"region": "kr", "data_dir": "/x", "listen": ":8200", "tls": map[string]string{"cert": "a", "key": "b"}},
 	}
 	for name, c := range bad {
 		if _, err := loadConfig(writeConfig(t, c)); err == nil {

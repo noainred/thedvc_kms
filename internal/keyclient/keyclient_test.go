@@ -16,7 +16,10 @@ import (
 func start(t *testing.T) *kmstest.Node {
 	return kmstest.Start(t,
 		api.Client{Name: "portal-kr-01", Allow: []string{api.PermAccountsApply}},
-		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"})
+		api.Client{Name: "gate-kr-01", Allow: []string{api.PermAccountsLogin}, Door: "console"},
+		api.Client{Name: "gate-kr-02-fw", Allow: []string{api.PermAccountsIPs}},
+		api.Client{Name: "gate-kr-02", Door: "console",
+			Allow: []string{api.PermAccountsLogin, api.PermAccountsRead, api.PermAccountsSelf, api.PermAccountsDecide, api.PermAccountsManage}})
 }
 
 func client(t *testing.T, n *kmstest.Node, name string) *keyclient.Client {
@@ -38,7 +41,7 @@ func TestAnApplicationThroughTheClient(t *testing.T) {
 	c := client(t, n, "portal-kr-01")
 	ctx := context.Background()
 
-	handle, err := c.Signup(ctx, han)
+	handle, err := c.Signup(ctx, han, "10.20.2.31")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,14 +50,14 @@ func TestAnApplicationThroughTheClient(t *testing.T) {
 	if code == wrong {
 		wrong = "000001"
 	}
-	if _, err := c.SignupVerify(ctx, handle, wrong); !keyclient.Mismatch(err) {
+	if _, err := c.SignupVerify(ctx, handle, wrong, "10.20.2.31"); !keyclient.Mismatch(err) {
 		t.Fatalf("a wrong mail code: %v", err)
 	}
-	if err := c.SignupResend(ctx, handle); err != nil {
+	if err := c.SignupResend(ctx, handle, "10.20.2.31"); err != nil {
 		t.Fatal(err)
 	}
 	code = n.WaitMail(han.Email, `인증번호 · (\d{6})`)
-	rc, err := c.SignupVerify(ctx, handle, code)
+	rc, err := c.SignupVerify(ctx, handle, code, "10.20.2.31")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,15 +79,15 @@ func TestAnApplicationThroughTheClient(t *testing.T) {
 		app := han
 		app.Email = "lee.new@" + kmstest.Domain
 		change(&app)
-		_, err := c.Signup(ctx, app)
+		_, err := c.Signup(ctx, app, "10.20.2.31")
 		if !keyclient.Invalid(err) || keyclient.Reason(err) != reason {
 			t.Errorf("%s: %v (reason %q)", reason, err, keyclient.Reason(err))
 		}
 	}
-	if _, err := c.ActivationStart(ctx, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"); !keyclient.Mismatch(err) {
+	if _, err := c.ActivationStart(ctx, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "10.20.2.31"); !keyclient.Mismatch(err) {
 		t.Errorf("an activation code that does not exist: %v", err)
 	}
-	if _, err := c.ActivationFinish(ctx, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "weak", "123456"); !keyclient.Invalid(err) || keyclient.Reason(err) != "password" {
+	if _, err := c.ActivationFinish(ctx, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "weak", "123456", "10.20.2.31"); !keyclient.Invalid(err) || keyclient.Reason(err) != "password" {
 		t.Errorf("a weak password: %v", err)
 	}
 }
@@ -95,13 +98,13 @@ func TestWhoIsBelieved(t *testing.T) {
 	ctx := context.Background()
 
 	// A node with another right is refused, and that is not a mismatch.
-	_, err := client(t, n, "gate-kr-01").Signup(ctx, han)
+	_, err := client(t, n, "gate-kr-01").Signup(ctx, han, "10.20.2.31")
 	var ke *keyclient.Error
 	if !errors.As(err, &ke) || ke.Status != http.StatusForbidden || keyclient.Mismatch(err) || keyclient.Unavailable(err) {
 		t.Errorf("a node without the right: %v", err)
 	}
 	// A node the key node does not list.
-	if _, err := client(t, n, "portal-kr-99").Signup(ctx, han); !errors.As(err, &ke) || keyclient.Mismatch(err) {
+	if _, err := client(t, n, "portal-kr-99").Signup(ctx, han, "10.20.2.31"); !errors.As(err, &ke) || keyclient.Mismatch(err) {
 		t.Errorf("a node that is not listed: %v", err)
 	}
 	// A certificate of another CA does not get as far as a request.
@@ -110,7 +113,7 @@ func TestWhoIsBelieved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Signup(ctx, han); !keyclient.Unavailable(err) {
+	if _, err := c.Signup(ctx, han, "10.20.2.31"); !keyclient.Unavailable(err) {
 		t.Errorf("a certificate of another CA: %v", err)
 	}
 	// A key node whose certificate another CA signed is not believed.
@@ -121,7 +124,7 @@ func TestWhoIsBelieved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Signup(ctx, han); !errors.Is(err, keyclient.ErrUnreachable) {
+	if _, err := c.Signup(ctx, han, "10.20.2.31"); !errors.Is(err, keyclient.ErrUnreachable) {
 		t.Errorf("a key node of another CA: %v", err)
 	}
 	// Nor one reached under a name its certificate does not hold.
@@ -130,14 +133,14 @@ func TestWhoIsBelieved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Signup(ctx, han); !errors.Is(err, keyclient.ErrUnreachable) {
+	if _, err := c.Signup(ctx, han, "10.20.2.31"); !errors.Is(err, keyclient.ErrUnreachable) {
 		t.Errorf("a key node under another name: %v", err)
 	}
 	// A sealed key node is one that cannot serve now.
 	if err := n.Core.Seal(kmstest.Admin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client(t, n, "portal-kr-01").Signup(ctx, han); !keyclient.Unavailable(err) || keyclient.Mismatch(err) {
+	if _, err := client(t, n, "portal-kr-01").Signup(ctx, han, "10.20.2.31"); !keyclient.Unavailable(err) || keyclient.Mismatch(err) {
 		t.Errorf("a sealed key node: %v", err)
 	}
 	// And one that is not there.
@@ -145,7 +148,7 @@ func TestWhoIsBelieved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Signup(ctx, han); !keyclient.Unavailable(err) {
+	if _, err := c.Signup(ctx, han, "10.20.2.31"); !keyclient.Unavailable(err) {
 		t.Errorf("no key node: %v", err)
 	}
 }
