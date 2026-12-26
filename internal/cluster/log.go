@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,8 @@ type logFile struct {
 	fail   func(error)
 	failed atomic.Bool
 	commit func(*bolt.Tx) error // a test puts a failing disk in its place
+	// raft is nil as long as nobody else is heard; see GetLog.
+	raft atomic.Pointer[raft.Raft]
 
 	known struct { // the list of members
 		sync.Mutex
@@ -126,7 +129,7 @@ func (l *logFile) roll() (roll, error) {
 // rollAt returns the list of members that the entry with that number made.
 func (l *logFile) rollAt(index uint64) (roll, error) {
 	var e raft.Log
-	if err := l.GetLog(index, &e); errors.Is(err, raft.ErrLogNotFound) {
+	if err := l.entry(index, &e); errors.Is(err, raft.ErrLogNotFound) {
 		// It was cut off since. What stands for it was decided too.
 		m, err := l.snap()
 		if err != nil || m == nil || m.Index < index {
@@ -238,7 +241,38 @@ func (l *logFile) LastIndex() (uint64, error) { return edge(l, true) }
 // what is in it.
 const entryHead = 8 + 1 + 8 + 4
 
+// stand is in what GetLog returns for the last entry that was cut off, of
+// which only the term is still known.
+var stand = []byte("dvc: the entry itself was cut off")
+
+// GetLog returns an entry. A member that follows is asked for the one before
+// what the leader sends, to see whether both have the same up to there. The
+// library looks up the term of the last one that was cut off by itself, but
+// not if there is an entry after it. If that one was never decided, because
+// its leader was cut off at that moment, the two would never agree: the
+// leader would send all it has again and again, and this member would not
+// count. So here it gets the term. A leader does not: it would send the
+// entry on, instead of everything as it is now.
 func (l *logFile) GetLog(index uint64, out *raft.Log) error {
+	err := l.entry(index, out)
+	if !errors.Is(err, raft.ErrLogNotFound) {
+		return err
+	}
+	if r := l.raft.Load(); r == nil || r.State() == raft.Leader {
+		return err
+	}
+	m, err2 := l.snap()
+	if err2 != nil {
+		return err2
+	}
+	if m == nil || m.Index != index {
+		return err
+	}
+	*out = raft.Log{Index: index, Term: m.Term, Type: raft.LogNoop, Extensions: stand}
+	return nil
+}
+
+func (l *logFile) entry(index uint64, out *raft.Log) error {
 	return l.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketLogs).Get(place(index))
 		if b == nil {
@@ -269,6 +303,10 @@ func (l *logFile) StoreLogs(list []*raft.Log) error {
 	return l.update(func(tx *bolt.Tx) error {
 		logs := tx.Bucket(bucketLogs)
 		for _, e := range list {
+			if bytes.Equal(e.Extensions, stand) {
+				// Whoever sent it lost the lead while it looked it up.
+				return fmt.Errorf("cluster: entry %d came without what is in it", e.Index)
+			}
 			b := make([]byte, 0, entryHead+len(e.Extensions)+len(e.Data))
 			b = binary.BigEndian.AppendUint64(b, e.Term)
 			b = append(b, byte(e.Type))
@@ -356,6 +394,10 @@ func (l *logFile) snap() (m *snapMeta, err error) {
 	return m, err
 }
 
+// errOlder is the answer to a store and a log of another member that go less
+// far than those here.
+var errOlder = errors.New("cluster: what another member sent is older than what is here")
+
 // setSnap never goes back: the entries before what is stored may be gone.
 func (l *logFile) setSnap(m snapMeta) error {
 	defer l.forget()
@@ -365,6 +407,9 @@ func (l *logFile) setSnap(m snapMeta) error {
 			return err
 		}
 		if was != nil && was.Index > m.Index {
+			if m.Received != "" {
+				return errOlder
+			}
 			return nil
 		}
 		return writeMeta(tx, keySnap, m)

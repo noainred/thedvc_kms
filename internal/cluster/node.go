@@ -665,6 +665,7 @@ func (n *Node) start() (err error) {
 		n.port.close()
 		return fmt.Errorf("cluster: %w", err)
 	}
+	n.log.raft.Store(n.raft)
 	n.peers.sees(func() (string, bool) {
 		if n.raft.State() == raft.Leader {
 			return n.own.Pin, true

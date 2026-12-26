@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/noainred/thedvc_kms/internal/audit"
@@ -471,6 +472,96 @@ func TestFarBehind(t *testing.T) {
 	same(t, list...)
 }
 
+// cleared says that nothing is left in the replicated log.
+func cleared(b *box) func() bool {
+	return func() bool {
+		var due bool
+		err := b.node.log.view(func(tx *bolt.Tx) error { due = tx.Bucket(bucketMeta).Get(keyScrub) != nil; return nil })
+		first, err2 := b.node.log.FirstIndex()
+		return err == nil && err2 == nil && !due && first == 0
+	}
+}
+
+// The logs were just cleared, the leader is cut off, and what it writes at
+// that moment nobody else has. After it is back, it has to count again.
+func TestUndecidedAfterScrub(t *testing.T) {
+	list := three(t)
+	a := leader(t, list...)
+	must(t, a.put("k", "1"))
+	must(t, a.store.Update(func(tx *storage.Tx) error {
+		if err := tx.Delete(storage.BucketVault, "k"); err != nil {
+			return err
+		}
+		return tx.Scrub()
+	}))
+	same(t, list...)
+	for _, b := range list {
+		until(t, b.name+" has cleared its log", cleared(b))
+	}
+	at, err := a.node.log.snap()
+	must(t, err)
+	a.w.set(true)
+	if err := a.put("k", "nobody has it"); err == nil {
+		t.Fatal("it was decided by one of three")
+	}
+	if last, err := a.node.log.LastIndex(); err != nil || last != at.Index+1 {
+		t.Fatalf("the last entry is %d, and the log was cut off at %d: %v", last, at.Index, err)
+	}
+	b := leader(t, others(a, list)...)
+	must(t, b.put("k", "2"))
+	received := a.changed.Load()
+	a.w.set(false)
+	same(t, list...)
+	others(b, others(a, list))[0].down()
+	done := make(chan error, 1)
+	go func() { done <- b.put("k", "with the one that was cut off") }()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("two of three are there, and nothing is decided")
+	}
+	same(t, a, b)
+	if n := a.changed.Load(); n != received {
+		t.Errorf("it was given everything, %d time(s)", n-received)
+	}
+}
+
+// What stands for an entry that was cut off is for a member that follows
+// and for nobody else, and is never kept as an entry.
+func TestCutOffEntry(t *testing.T) {
+	list := three(t)
+	a := leader(t, list...)
+	must(t, a.put("k", "1"))
+	same(t, list...)
+	for _, b := range others(a, list) {
+		until(t, "the log is written anew", cleared(b))
+	}
+	b := others(a, list)[0]
+	m, err := b.node.log.snap()
+	must(t, err)
+	var e raft.Log
+	must(t, b.node.log.GetLog(m.Index, &e))
+	if e.Term != m.Term || e.Index != m.Index || len(e.Data) != 0 {
+		t.Errorf("%+v stands for the entry at %+v", e, m)
+	}
+	if err := b.node.log.GetLog(m.Index-1, new(raft.Log)); err != raft.ErrLogNotFound {
+		t.Errorf("the entry before it: %v", err)
+	}
+	if err := b.node.log.StoreLog(&e); err == nil {
+		t.Error("it was kept as an entry")
+	}
+	if err := b.node.log.entry(m.Index, new(raft.Log)); err != raft.ErrLogNotFound {
+		t.Errorf("the entry itself: %v", err)
+	}
+	if m, err = a.node.log.snap(); err != nil || m.Index != 1 {
+		t.Fatalf("the leader is at %+v, %v", m, err)
+	}
+	if err := a.node.log.GetLog(1, new(raft.Log)); err != raft.ErrLogNotFound {
+		t.Errorf("the leader: %v", err)
+	}
+}
+
 func TestScrub(t *testing.T) {
 	list := three(t)
 	a := leader(t, list...)
@@ -808,6 +899,8 @@ func TestUnfinishedInstall(t *testing.T) {
 	}
 	must(t, a.put("k", "1"))
 	same(t, list...)
+	// It has its own place by then, ahead of the one of the leader.
+	until(t, "the log is written anew", cleared(b))
 	b.down()
 	b.files()
 	must(t, b.store.Close())
@@ -837,7 +930,25 @@ func TestUnfinishedInstall(t *testing.T) {
 		t.Errorf("it is noted as received: %+v, %v", m, err)
 	}
 	raw[len(raw)/2] ^= 1
+	// One that goes less far than what is here is not taken, nor kept.
+	was, err := log.snap()
+	must(t, err)
+	if was.Index <= meta.Index {
+		t.Fatalf("it is at %d, and the leader at %d", was.Index, meta.Index)
+	}
 	s, _ = (copies{f}).Create(1, meta.Index, meta.Term, meta.Configuration, meta.ConfigurationIndex, nil)
+	_, err = s.Write(raw)
+	must(t, err)
+	if err := s.Close(); !errors.Is(err, errOlder) {
+		t.Errorf("an older one was received: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(b.dir, fileCopy)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an older one is still there: %v", err)
+	}
+	if m, err := log.snap(); err != nil || m.Received != "" || m.Index != was.Index {
+		t.Errorf("an older one is noted: %+v, %v", m, err)
+	}
+	s, _ = (copies{f}).Create(1, was.Index, was.Term, was.Members, was.MembersI, nil)
 	_, err = s.Write(raw)
 	must(t, err)
 	must(t, s.Close())

@@ -141,7 +141,11 @@ func (s *sink) Close() error {
 		}
 		s.m.Received = fileCopy
 	}
-	return s.c.log.setSnap(s.m)
+	err := s.c.log.setSnap(s.m)
+	if errors.Is(err, errOlder) {
+		return errors.Join(err, discard(filepath.Join(s.c.dir, fileCopy)))
+	}
+	return err
 }
 
 func (s *sink) Cancel() error {

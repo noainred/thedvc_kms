@@ -377,13 +377,11 @@ func TestNewKeyEachTime(t *testing.T) {
 		t.Error("the key of before is good")
 	}
 	until(t, "it is on record that it gave up what it had", func() bool { return strings.Contains(a.log(), `"cluster.discard"`) })
-	left, err := os.ReadDir(c.dir)
-	must(t, err)
-	for _, f := range left {
-		if strings.HasSuffix(f.Name(), ".new") {
-			t.Errorf("%s was left", f.Name())
-		}
-	}
+	until(t, "nothing is left of what was written anew", func() bool {
+		left, err := os.ReadDir(c.dir)
+		must(t, err)
+		return !slices.ContainsFunc(left, func(f os.DirEntry) bool { return strings.HasSuffix(f.Name(), ".new") })
+	})
 }
 
 // Whoever took a member over cannot fill the disks of all with records, nor
