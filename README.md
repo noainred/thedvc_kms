@@ -34,6 +34,8 @@
 | `scripts/bundle.sh`, `licenses.sh` | 릴리스 묶음과 그 안의 라이선스 문서를 만드는 스크립트 |
 | `packaging/` | 키 노드 · 게이트 노드 · 포털 · 복구 저장 서버용 설치 패키지: 서비스 등록 파일(`systemd/`), rpm 명세와 빌드 스크립트(`rpm/`), 설치 시험(`rpm/test/`) |
 | `docs/the_DVC_Gate_KMS_all.pdf` | 안내서, 설계 내용, 시안 화면 전체, 저장소 문서를 한 파일로 묶은 것. `docs/all/`의 스크립트로 만듭니다 |
+| `docs/obsidian/` | 이 저장소의 문서를 데이터 흐름, API, 운영, 설계와 결정으로 나눠 서로 이어 놓은 노트. Obsidian에서 이 폴더를 보관함으로 열거나, 쓰던 보관함에 복사해 봅니다. `시작하기`부터 읽습니다 |
+| `docs/notes/` | 위 노트를 만드는 스크립트와, 노트에만 있는 글(데이터 흐름, API, 명령, 설정) |
 
 ## 키 노드
 
@@ -1101,6 +1103,14 @@ node docs/guide/render.js docs/the_DVC_Gate_KMS_process_guide.pdf
 ```bash
 python3 docs/all/build.py
 ```
+
+Obsidian 노트 (`pypdf`가 필요합니다). 화면의 쪽 번호를 위 PDF에서 읽으므로 그 뒤에 실행합니다:
+
+```bash
+python3 docs/notes/build.py
+```
+
+이 문서와 `docs/`의 문서를 노트로 나누므로, 문서를 고치면 다시 만듭니다. 끊어진 링크가 있거나, 노트의 API · 설정 · 명령이 코드와 다르면 멈추고 무엇이 다른지 말합니다. `--zip 파일`을 붙이면 노트와 PDF 두 개를 한 파일로 묶습니다.
 
 ## 라이선스
 

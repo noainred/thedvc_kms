@@ -183,7 +183,8 @@ func usage() {
   node ...      the other nodes and their certificates  (enroll, list, revoke)
   recovery ...  the server every change goes to at once (set, off, status)
   cluster ...   several key nodes that work as one     (begin, invite, join,
-                                                        status, hand-over, remove)
+                                                        status, hand-over, remove,
+                                                        promote)
   backup        make a backup now
   restore FILE  put a key node back from a backup, or from what the recovery
                 server gives out                       (-check only tries it)
